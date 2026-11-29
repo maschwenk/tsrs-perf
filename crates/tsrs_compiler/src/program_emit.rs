@@ -181,20 +181,20 @@ impl EmitTimes {
 
 impl Program {
     // program.go:1875
-    pub fn emit(&'static self, ctx: &Context, options: &EmitOptions) -> EmitResult {
+    pub fn emit(&self, ctx: &Context, options: &EmitOptions) -> EmitResult {
         self.emit_with_map_data(ctx, options, true)
     }
 
     /// Set `collect_map_data` when the caller consumes the raw maps in `EmitResult::source_maps`.
     pub fn emit_with_map_data(
-        &'static self,
+        &self,
         ctx: &Context,
         options: &EmitOptions,
         collect_map_data: bool,
     ) -> EmitResult {
         if !options.force_emit && options.emit_only != EmitOnly::EmitOnlyBuilderSignature {
             let result =
-                handle_no_emit_options(ctx, &self, options.target_source_files.as_deref(), None);
+                handle_no_emit_options(ctx, &self.this(), options.target_source_files.as_deref(), None);
             if let Some(result) = result {
                 return result;
             }
@@ -211,7 +211,7 @@ impl Program {
     /// `noEmitOnError` handling (`handle_no_emit_options`), which the caller applies. The files run on their checkers'
     /// threads, so one call over many files is the parallel equivalent of a call per file (the incremental emit).
     pub fn emit_each_file(
-        &'static self,
+        &self,
         ctx: &Context,
         options: &EmitOptions,
     ) -> Vec<(P<SourceFile>, EmitResult)> {
@@ -219,7 +219,7 @@ impl Program {
     }
 
     fn emit_each_file_with_map_data(
-        &'static self,
+        &self,
         ctx: &Context,
         options: &EmitOptions,
         collect_map_data: bool,
@@ -253,7 +253,7 @@ impl Program {
                     let emit_context = tsrs_printer::new_scratch_emit_context();
                     let emit_resolver = c.new_emit_resolver(emit_context);
                     let checker_slot = P::new(tsrs_checker::CheckerSlot::default());
-                    let host = crate::emithost::new_emit_host(self, emit_resolver, checker_slot);
+                    let host = crate::emithost::new_emit_host(self.this(), emit_resolver, checker_slot);
                     let paths = outputpaths::get_output_paths_for(
                         source_file,
                         &self.options(),

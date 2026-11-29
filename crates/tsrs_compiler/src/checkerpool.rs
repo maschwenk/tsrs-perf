@@ -27,13 +27,17 @@ fn new_checker(program: &'static Program) -> Box<Checker> {
 // Go returns `(*checker.Checker, func())`; the Rust pool returns a `CheckerHandle` that derefs to the checker
 // and runs the release function when dropped (or on `release()`).
 pub trait CheckerPool: Send + Sync {
-    fn get_checker(&self, ctx: &Context, file: Option<P<SourceFile>>) -> CheckerHandle;
+    fn get_checker(&self, ctx: &Context, file: Option<P<SourceFile>>) -> CheckerHandle<'_>;
 }
 
 // Go's `(*checker.Checker, func())` pair. Dropping the handle is Go's `done()`; like Go's `sync.OnceFunc`
 // releases it runs exactly once.
-pub struct CheckerHandle {
+//
+// A lease: it borrows the pool it came from, and so the program that owns the pool (`OwnedProgram`), for `'a`. The
+// checker it lends keeps the program, so a handle may not outlive the program.
+pub struct CheckerHandle<'a> {
     kind: CheckerHandleKind,
+    _pool: std::marker::PhantomData<&'a ()>,
 }
 
 enum CheckerHandleKind {
@@ -44,11 +48,12 @@ enum CheckerHandleKind {
     External { checker: NonNull<Checker>, release: Option<Box<dyn FnOnce()>> },
 }
 
-impl CheckerHandle {
-    fn locked(guard: MutexGuard<'static, SlotChecker>) -> CheckerHandle {
+impl<'a> CheckerHandle<'a> {
+    // `'a`: the borrow of the pool that holds `guard`'s checker.
+    fn locked(guard: MutexGuard<'static, SlotChecker>) -> CheckerHandle<'a> {
         let scope = guard.enter();
         crate::sharedgraph::enter_checker(&guard);
-        CheckerHandle { kind: CheckerHandleKind::Locked { guard, _scope: scope } }
+        CheckerHandle::of(CheckerHandleKind::Locked { guard, _scope: scope })
     }
 
     /// Hands out a checker owned by a pool outside this crate; `release` runs when the handle is dropped.
@@ -59,16 +64,18 @@ impl CheckerHandle {
     pub unsafe fn from_raw(
         checker: NonNull<Checker>,
         release: impl FnOnce() + 'static,
-    ) -> CheckerHandle {
-        CheckerHandle {
-            kind: CheckerHandleKind::External { checker, release: Some(Box::new(release)) },
-        }
+    ) -> CheckerHandle<'a> {
+        CheckerHandle::of(CheckerHandleKind::External { checker, release: Some(Box::new(release)) })
+    }
+
+    fn of(kind: CheckerHandleKind) -> CheckerHandle<'a> {
+        CheckerHandle { kind, _pool: std::marker::PhantomData }
     }
 
     // Go `done()`.
 }
 
-impl std::ops::Deref for CheckerHandle {
+impl std::ops::Deref for CheckerHandle<'_> {
     type Target = Checker;
     fn deref(&self) -> &Checker {
         match &self.kind {
@@ -79,7 +86,7 @@ impl std::ops::Deref for CheckerHandle {
     }
 }
 
-impl std::ops::DerefMut for CheckerHandle {
+impl std::ops::DerefMut for CheckerHandle<'_> {
     fn deref_mut(&mut self) -> &mut Checker {
         match &mut self.kind {
             CheckerHandleKind::Locked { guard, .. } => &mut guard.checker,
@@ -89,7 +96,7 @@ impl std::ops::DerefMut for CheckerHandle {
     }
 }
 
-impl Drop for CheckerHandle {
+impl Drop for CheckerHandle<'_> {
     fn drop(&mut self) {
         if let CheckerHandleKind::External { release, .. } = &mut self.kind
             && let Some(release) = release.take()
@@ -849,7 +856,7 @@ impl CheckerPoolImpl {
     // checkerpool.go:331
     // GetChecker implements CheckerPool. When file is non-nil, returns the checker
     // associated with that file; otherwise returns the first checker.
-    fn get_checker_exclusive(&self, file: Option<P<SourceFile>>) -> CheckerHandle {
+    fn get_checker_exclusive(&self, file: Option<P<SourceFile>>) -> CheckerHandle<'_> {
         if let Some(file) = file {
             return self.get_checker_for_file_exclusive(file);
         }
@@ -862,12 +869,12 @@ impl CheckerPoolImpl {
     // This is only safe when the caller guarantees no concurrent access to the same checker,
     // e.g. for read-only operations like obtaining an emit resolver.
     // Rust hands out `&mut Checker` only under the checker's lock, so this locks like the exclusive variant.
-    pub(crate) fn get_checker_for_file_non_exclusive(&self, file: P<SourceFile>) -> CheckerHandle {
+    pub(crate) fn get_checker_for_file_non_exclusive(&self, file: P<SourceFile>) -> CheckerHandle<'_> {
         self.get_checker_for_file_exclusive(file)
     }
 
     // checkerpool.go:351
-    pub(crate) fn get_checker_for_file_exclusive(&self, file: P<SourceFile>) -> CheckerHandle {
+    pub(crate) fn get_checker_for_file_exclusive(&self, file: P<SourceFile>) -> CheckerHandle<'_> {
         let state = self.create_checkers();
         let idx = state.owner_of(file).expect("a file of the program");
         CheckerHandle::locked(state.checkers[idx].0.lock().unwrap())
@@ -875,7 +882,7 @@ impl CheckerPoolImpl {
 
     // checkerpool.go:362
     // getCheckerNonExclusive returns the first checker without locking (locks in Rust, see above).
-    pub(crate) fn get_checker_non_exclusive(&self) -> CheckerHandle {
+    pub(crate) fn get_checker_non_exclusive(&self) -> CheckerHandle<'_> {
         let state = self.create_checkers();
         CheckerHandle::locked(state.checkers[0].0.lock().unwrap())
     }
@@ -1748,7 +1755,7 @@ pub fn queues_next(
 }
 
 impl CheckerPool for CheckerPoolImpl {
-    fn get_checker(&self, _ctx: &Context, file: Option<P<SourceFile>>) -> CheckerHandle {
+    fn get_checker(&self, _ctx: &Context, file: Option<P<SourceFile>>) -> CheckerHandle<'_> {
         self.get_checker_exclusive(file)
     }
 }

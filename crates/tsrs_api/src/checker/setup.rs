@@ -117,7 +117,9 @@ impl<'h> SnapshotCtx<'h> {
 
 /// Go `checkerSetup`. Field order matters: the checker handle is released before the snapshot scope.
 pub(crate) struct Setup<'h> {
-    checker: CheckerHandle,
+    // `'static` as the program `Project::get_program` gives: the language server's program getter is not yet a borrow
+    // (notes/safety-owners-1129.md).
+    checker: CheckerHandle<'static>,
     // Dropped after `checker`: the gate is released only once the checker slot is free again.
     _lease: super::lease::ApiCheckerLease,
     pub(crate) checker_id: u32,

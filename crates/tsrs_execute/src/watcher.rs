@@ -978,12 +978,10 @@ impl Watcher {
             }
             // The snapshot that kept them is gone, and the new one keeps copies.
             drop(old_snapshot_diagnostics);
-            if let Some(shared) = shared {
-                // SAFETY: every program since the previous full build shared this data, and each was freed when the
-                // next one replaced it (above, for the last one, after the earlier ones: the frees run in order);
-                // the new full build has its own.
-                unsafe { shared.free() };
-            }
+            // Every program since the previous full build shared this data, and each was freed when the next one
+            // replaced it (above, for the last one, after the earlier ones: the frees run in order); the new full
+            // build has its own. It goes with its last holder, before the regions below.
+            drop(shared);
             // The programs that referred to these files are freed (above, or by earlier jobs), and nothing that is
             // read again does (`live_files`).
             drop(dead_files);

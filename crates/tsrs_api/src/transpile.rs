@@ -205,7 +205,7 @@ fn transpile_in_current_region(
     // Single-threaded: parsing, binding and checking must allocate on this thread so everything lands in the
     // scratch region (worker threads would allocate into their own never-freed arenas).
     program_options.single_threaded = Tristate::True;
-    let program = tsrs_compiler::new_program(program_options);
+    let program = tsrs_compiler::new_owned_program(program_options);
 
     let ctx = Context::background();
     let mut all = Vec::new();
@@ -243,8 +243,8 @@ fn transpile_in_current_region(
     let diagnostics: Vec<Value> =
         all.iter().map(|&d| crate::diagnostics::diagnostic_response(d)).collect();
     drop(all);
-    // SAFETY: nothing derived from the program (diagnostics are serialized above) is used after this.
-    unsafe { tsrs_compiler::free_unshared_program(program) };
+    // Diagnostics are serialized above; the program goes before the caller's region.
+    drop(program);
     let unexpected = fs.unexpected.lock().unwrap().take();
     if let Some(err) = unexpected {
         return Err(ApiError::internal(format!("transpile: {err}")));

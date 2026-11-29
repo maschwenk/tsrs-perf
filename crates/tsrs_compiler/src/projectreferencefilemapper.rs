@@ -29,8 +29,35 @@ pub struct ProjectReferenceFileMapper {
     pub(crate) dts_faking_host: OnceLock<&'static dyn ResolutionHost>,
     // The leaked `resolution_host_for` host the file loader created for this mapper's program build
     // (it keeps the compiler host, and with it the build's file system, alive). Freed with the mapper
-    // (`SharedProgramData::free`).
+    // (`MapperOwner`).
     pub(crate) loader_host: Option<&'static dyn ResolutionHost>,
+}
+
+/// Owns the mapper the file loader leaked, with its loader and dts-faking resolution hosts; dropping it frees them.
+///
+/// Made by the file loader as soon as the mapper is leaked, and kept in the program's processed files
+/// (`ProcessedFiles::mapper_owner`), which every program built from them holds by reference count
+/// (`SharedProgramData`). Everything else that refers to the mapper is owned by those programs (their copies of the
+/// reference, resolvers made from its hosts) or by the loader (its builder and resolver, dropped before this owner
+/// when loading unwinds: `process_all_program_files` declares it first).
+pub(crate) struct MapperOwner(&'static ProjectReferenceFileMapper);
+
+impl MapperOwner {
+    pub(crate) fn new(mapper: &'static ProjectReferenceFileMapper) -> MapperOwner {
+        MapperOwner(mapper)
+    }
+}
+
+impl Drop for MapperOwner {
+    fn drop(&mut self) {
+        // SAFETY: the mapper came from `Box::leak` in the file loader, this is its only owner, and nothing that
+        // refers to it outlives this owner (see above).
+        unsafe {
+            crate::program::free_project_reference_file_mapper(
+                std::ptr::from_ref::<ProjectReferenceFileMapper>(self.0).cast_mut(),
+            );
+        };
+    }
 }
 
 pub(crate) struct ProjectReferenceFileMapperBuilder {

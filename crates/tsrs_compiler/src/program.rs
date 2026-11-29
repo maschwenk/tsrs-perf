@@ -213,7 +213,9 @@ pub struct Program {
     // the rest is shared by the programs ReuseProgram derives from this one, as Go's shallow struct copy shares it.
     pub(crate) files: &'static [P<SourceFile>],
     pub(crate) files_by_path: FxHashMap<Path, P<SourceFile>>,
-    processed: &'static ProcessedFiles,
+    // Shared with the programs `reuse_program` derives from this one, and with a `SharedProgramData` that keeps it
+    // for a region's lifetime (the language server's base region, watch mode's full build).
+    processed: Arc<ProcessedFiles>,
     project_reference_file_mapper: &'static ProjectReferenceFileMapper,
     processing_diagnostics: Mutex<Vec<ProcessingDiagnostic>>,
 
@@ -277,7 +279,80 @@ pub struct Program {
 impl std::ops::Deref for Program {
     type Target = ProcessedFiles;
     fn deref(&self) -> &ProcessedFiles {
-        self.processed
+        &self.processed
+    }
+}
+
+/// A program the caller owns: dropping it frees the program (the language server, lint and API one-shot programs).
+///
+/// The program is reachable only through borrows of this value: `get` and `Deref` give `&Program`, and what the
+/// program hands out (checker handles, see `CheckerHandle`) borrows it too. So no reference can outlive the
+/// program, which is what makes freeing it here safe. `leak` gives up ownership for programs that live until the
+/// process exits (the batch CLI), where `&'static` is simply true.
+pub struct OwnedProgram {
+    // Leaked from a `Box` by `OwnedProgram::new` and freed by `drop`; never handed out with this lifetime except
+    // to the program's own parts (`Program::this`).
+    program: &'static Program,
+}
+
+impl OwnedProgram {
+    fn new(program: Box<Program>) -> OwnedProgram {
+        OwnedProgram { program: Box::leak(program) }
+    }
+
+    /// The program, borrowed from its owner.
+    pub fn get(&self) -> &Program {
+        self.program
+    }
+
+    /// Never frees the program: for programs that live until the process exits.
+    pub fn leak(self) -> &'static Program {
+        std::mem::ManuallyDrop::new(self).program
+    }
+
+    /// `update_program`, for an owned program: the result is owned too.
+    pub fn update_program(
+        &self,
+        changed_file_path: &Path,
+        new_host: Arc<dyn CompilerHost>,
+        create_checker_pool: Option<CreateCheckerPool>,
+        create_module_resolver: Option<CreateModuleResolver>,
+    ) -> (OwnedProgram, Option<P<SourceFile>>, bool) {
+        self.program.update_program_owned(
+            changed_file_path,
+            new_host,
+            create_checker_pool,
+            create_module_resolver,
+        )
+    }
+}
+
+impl std::ops::Deref for OwnedProgram {
+    type Target = Program;
+    fn deref(&self) -> &Program {
+        self.program
+    }
+}
+
+impl Drop for OwnedProgram {
+    fn drop(&mut self) {
+        // SAFETY: `new` leaked the program from a `Box`, and this owner is its only holder: every reference to it
+        // borrows this owner (`get`, `Deref`, checker handles), except those its own checker pool and checkers keep
+        // (`Program::this`), which are dropped with it. Its processed files and project reference file mapper are
+        // reference-counted (`SharedProgramData`) and outlive it while another program or region holds them.
+        unsafe { free_program(self.program) };
+    }
+}
+
+impl Program {
+    // The program as `'static`, for what it owns: its checker pool and checkers (which keep it), and the worker jobs
+    // its methods start and join. Never returned to a caller: public methods take `&self` and give out only values
+    // that borrow `self` or own their data.
+    pub(crate) fn this(&self) -> &'static Program {
+        // SAFETY: every `Program` is boxed and leaked by `OwnedProgram::new` before a method can run (`new_program`
+        // and `reuse_program` build it, its fields are private), and it is freed only by its owner's `drop`, which
+        // first drops the pool and checkers that keep this reference.
+        unsafe { &*std::ptr::from_ref::<Program>(self) }
     }
 }
 
@@ -520,7 +595,13 @@ pub fn worker_pool() -> &'static rayon::ThreadPool {
 }
 
 // program.go:305
+/// A program that lives until the process exits (the batch CLI, tests): `new_owned_program`, leaked.
 pub fn new_program(opts: ProgramOptions) -> &'static Program {
+    new_owned_program(opts).leak()
+}
+
+/// A program the caller owns and frees by dropping it (language server, lint, API).
+pub fn new_owned_program(opts: ProgramOptions) -> OwnedProgram {
     let single_threaded = tsrs_core::NO_THREADS
         || opts
             .single_threaded
@@ -551,7 +632,7 @@ pub fn new_program(opts: ProgramOptions) -> &'static Program {
         module_resolution_error,
         files,
         files_by_path,
-        processed: Box::leak(Box::new(processed)),
+        processed: Arc::new(processed),
         project_reference_file_mapper,
         processing_diagnostics: Mutex::new(processing_diagnostics),
         uses_uri_style_node_core_modules: Tristate::Unknown,
@@ -587,7 +668,7 @@ pub fn new_program(opts: ProgramOptions) -> &'static Program {
         p.verify_compiler_options();
     });
     p.collect_content_mapper_option_diagnostics();
-    let p: &'static Program = Box::leak(Box::new(p));
+    let p = OwnedProgram::new(Box::new(p));
     p.init_checker_pool(opts.create_checker_pool, None);
     p
 }
@@ -610,54 +691,19 @@ pub unsafe fn free_program(program: &'static Program) {
     drop(unsafe { Box::from_raw(resolution_host as *mut dyn ResolutionHost) });
 }
 
-/// Releases a program that never shared data with another version.
+/// Keeps data shared between program versions alive.
 ///
-/// Frees a program from `new_program` that never shared data with another version (it was not the source or
-/// the result of `update_program`), including its processed-file data and project reference file mapper,
-/// which `free_program` keeps because language-server program versions share them. Used for one-shot programs
-/// (the native API's transpileModule / transpileDeclaration).
-///
-/// # Safety
-/// As `free_program`, and additionally: no other program refers to `program`'s processed files or mapper.
-pub unsafe fn free_unshared_program(program: &'static Program) {
-    let shared = shared_program_data(program);
-    // SAFETY: this function's contract includes `free_program`'s.
-    unsafe { free_program(program) };
-    // SAFETY: the only program that shared this data was just freed (this function's contract).
-    unsafe { shared.free() };
-}
-
-/// Keeps data shared between program versions alive together.
-///
-/// The data program versions share (`processed`, the project reference file mapper, the file loader's
-/// resolution host and the mapper's dts-faking host), as an address pair that can be moved into a region's
-/// `on_free` hook.
+/// The data program versions share (`processed`, which owns the project reference file mapper with the file
+/// loader's resolution host and the mapper's dts-faking host), held by reference count. Every program holds it,
+/// so it outlives them; a region's `on_free` hook (the language server's base region) or watch mode's last full
+/// build may hold it longer.
 pub struct SharedProgramData {
-    processed: usize,
-    mapper: usize,
+    _processed: Arc<ProcessedFiles>,
 }
 
 /// See `SharedProgramData`.
-pub fn shared_program_data(program: &'static Program) -> SharedProgramData {
-    SharedProgramData {
-        processed: std::ptr::from_ref::<ProcessedFiles>(program.processed) as usize,
-        mapper: std::ptr::from_ref::<ProjectReferenceFileMapper>(
-            program.project_reference_file_mapper,
-        ) as usize,
-    }
-}
-
-impl SharedProgramData {
-    /// # Safety
-    /// Every program that shares this data has been freed, and nothing else refers to it.
-    pub unsafe fn free(self) {
-        // SAFETY: the file loader leaked the mapper from a `Box`, and nothing refers to it (this function's contract).
-        unsafe {
-            free_project_reference_file_mapper(self.mapper as *mut ProjectReferenceFileMapper);
-        };
-        // SAFETY: `new_program` leaked `processed` from a `Box`, and nothing refers to it (this function's contract).
-        drop(unsafe { Box::from_raw(self.processed as *mut ProcessedFiles) });
-    }
+pub fn shared_program_data(program: &Program) -> SharedProgramData {
+    SharedProgramData { _processed: Arc::clone(&program.processed) }
 }
 
 /// Frees a leaked project reference file mapper with its loader and dts-faking resolution hosts.
@@ -693,13 +739,30 @@ impl Program {
     // host-side parse caches must release this exact pointer when the old program could not be
     // reused, since it was acquired speculatively before that decision was made.
     pub fn update_program(
-        &'static self,
+        &self,
         changed_file_path: &Path,
         new_host: Arc<dyn CompilerHost>,
         create_checker_pool: Option<CreateCheckerPool>,
         create_module_resolver: Option<CreateModuleResolver>,
     ) -> (&'static Program, Option<P<SourceFile>>, bool) {
-        let (result, new_file, reused) = self.reuse_program(
+        let (result, new_file, reused) = self.update_program_owned(
+            changed_file_path,
+            new_host,
+            create_checker_pool,
+            create_module_resolver,
+        );
+        (result.leak(), new_file, reused)
+    }
+
+    /// `update_program` with an owned result (`OwnedProgram::update_program`).
+    pub(crate) fn update_program_owned(
+        &self,
+        changed_file_path: &Path,
+        new_host: Arc<dyn CompilerHost>,
+        create_checker_pool: Option<CreateCheckerPool>,
+        create_module_resolver: Option<CreateModuleResolver>,
+    ) -> (OwnedProgram, Option<P<SourceFile>>, bool) {
+        let (result, new_file, reused) = self.reuse_program_owned(
             changed_file_path,
             Arc::clone(&new_host),
             create_checker_pool.clone(),
@@ -716,7 +779,7 @@ impl Program {
             );
             opts.canonical_diagnostics = self.canonical_diagnostics;
             opts.reuse_synthetic_imports = self.reuse_synthetic_imports;
-            (new_program(opts), new_file, false)
+            (new_owned_program(opts), new_file, false)
         }
     }
 
@@ -728,12 +791,29 @@ impl Program {
     // full fallback program, so callers that build their own fallback (e.g. with a
     // different host) do not pay for a discarded program build.
     pub fn reuse_program(
-        &'static self,
+        &self,
+        changed_file_path: &Path,
+        new_host: Arc<dyn CompilerHost>,
+        create_checker_pool: Option<CreateCheckerPool>,
+        create_module_resolver: Option<CreateModuleResolver>,
+    ) -> (Option<&'static Program>, Option<P<SourceFile>>, bool) {
+        let (result, new_file, reused) = self.reuse_program_owned(
+            changed_file_path,
+            new_host,
+            create_checker_pool,
+            create_module_resolver,
+        );
+        (result.map(OwnedProgram::leak), new_file, reused)
+    }
+
+    /// `reuse_program` with an owned result.
+    pub fn reuse_program_owned(
+        &self,
         changed_file_path: &Path,
         new_host: Arc<dyn CompilerHost>,
         create_checker_pool: Option<CreateCheckerPool>,
         _create_module_resolver: Option<CreateModuleResolver>,
-    ) -> (Option<&'static Program>, Option<P<SourceFile>>, bool) {
+    ) -> (Option<OwnedProgram>, Option<P<SourceFile>>, bool) {
         let old_file = self.files_by_path[changed_file_path];
         let new_file;
         let mut old_supplemental_files: &[P<SourceFile>] = &[];
@@ -830,7 +910,7 @@ impl Program {
             compare_paths_options: self.compare_paths_options.clone(),
             files: self.files,
             files_by_path: FxHashMap::default(),
-            processed: self.processed,
+            processed: Arc::clone(&self.processed),
             project_reference_file_mapper: self.project_reference_file_mapper,
             processing_diagnostics: Mutex::new(self.processing_diagnostics().clone()),
             uses_uri_style_node_core_modules: self.uses_uri_style_node_core_modules,
@@ -881,7 +961,7 @@ impl Program {
             let _scope = result.own_region.as_ref().map(tsrs_core::arena::Region::enter);
             tsrs_core::alloc_vec(files)
         };
-        let result: &'static Program = Box::leak(Box::new(result));
+        let result = OwnedProgram::new(Box::new(result));
         result.init_checker_pool(create_checker_pool, self.compiler_checker_pool());
         (Some(result), new_file, true)
     }
@@ -901,7 +981,7 @@ impl Program {
     // program.go:443
     // `previous`: the pool of the program this one reuses (`reuse_program`), whose file assignment it may take over.
     fn init_checker_pool(
-        &'static self,
+        &self,
         create: Option<CreateCheckerPool>,
         previous: Option<&CheckerPoolImpl>,
     ) {
@@ -911,8 +991,8 @@ impl Program {
         );
 
         let pool = match create {
-            Some(create) => ProgramCheckerPool::External(create(self)),
-            None => ProgramCheckerPool::Compiler(CheckerPoolImpl::new(self, previous)),
+            Some(create) => ProgramCheckerPool::External(create(self.this())),
+            None => ProgramCheckerPool::Compiler(CheckerPoolImpl::new(self.this(), previous)),
         };
         assert!(self.checker_pool.set(pool).is_ok(), "checker pool initialized twice");
     }
@@ -1173,7 +1253,7 @@ impl Program {
 
     // program.go:598
     // Return the type checker associated with the program.
-    pub fn get_type_checker(&self, ctx: &Context) -> CheckerHandle {
+    pub fn get_type_checker(&self, ctx: &Context) -> CheckerHandle<'_> {
         if let Some(pool) = self.compiler_checker_pool() {
             return pool.get_checker_non_exclusive();
         }
@@ -1207,7 +1287,7 @@ impl Program {
     // method returns the checker that was tasked with checking the file. Note that it isn't possible to mix
     // types obtained from different checkers, so only non-type data (such as diagnostics or string
     // representations of types) should be obtained from checkers returned by this method.
-    pub fn get_type_checker_for_file(&self, ctx: &Context, file: P<SourceFile>) -> CheckerHandle {
+    pub fn get_type_checker_for_file(&self, ctx: &Context, file: P<SourceFile>) -> CheckerHandle<'_> {
         if let Some(pool) = self.compiler_checker_pool() {
             return pool.get_checker_for_file_non_exclusive(file);
         }
@@ -1221,7 +1301,7 @@ impl Program {
         &self,
         ctx: &Context,
         file: P<SourceFile>,
-    ) -> CheckerHandle {
+    ) -> CheckerHandle<'_> {
         if let Some(pool) = self.compiler_checker_pool() {
             return pool.get_checker_for_file_exclusive(file);
         }
@@ -1336,7 +1416,7 @@ impl Program {
     // processed in parallel with one task per checker, reducing contention and improving
     // cache locality. Otherwise, falls back to per-file concurrent collection.
     fn collect_checker_diagnostics(
-        &'static self,
+        &self,
         ctx: &Context,
         source_file: Option<P<SourceFile>>,
         collect: impl Fn(&Context, &mut Checker, P<SourceFile>) -> Vec<P<Diagnostic>> + Sync,
@@ -1359,7 +1439,7 @@ impl Program {
     // program.go:728
     // collectCheckerDiagnosticsFromFiles collects checker diagnostics for a list of files.
     fn collect_checker_diagnostics_from_files(
-        &'static self,
+        &self,
         ctx: &Context,
         source_files: &[P<SourceFile>],
         collect: &(impl Fn(&Context, &mut Checker, P<SourceFile>) -> Vec<P<Diagnostic>> + Sync),
@@ -1369,7 +1449,7 @@ impl Program {
 
     // `allow_steal`: files may move between checkers while they are checked (checkerPool::for_each_checker_group_do_ex).
     fn collect_checker_diagnostics_from_files_ex(
-        &'static self,
+        &self,
         ctx: &Context,
         source_files: &[P<SourceFile>],
         allow_steal: bool,
@@ -1446,7 +1526,7 @@ impl Program {
 
     // program.go:806
     pub fn get_semantic_diagnostics(
-        &'static self,
+        &self,
         ctx: &Context,
         source_file: Option<P<SourceFile>>,
     ) -> Vec<P<Diagnostic>> {
@@ -1486,7 +1566,7 @@ impl Program {
     // GetSemanticDiagnosticsForIncremental includes newly discovered globals in each
     // file's cached diagnostics and leaves noEmit filtering to the builder.
     pub fn get_semantic_diagnostics_for_incremental(
-        &'static self,
+        &self,
         ctx: &Context,
         source_files: &[P<SourceFile>],
     ) -> FxHashMap<P<SourceFile>, Vec<P<Diagnostic>>> {
@@ -1512,7 +1592,7 @@ impl Program {
 
     // program.go:823
     pub fn get_suggestion_diagnostics(
-        &'static self,
+        &self,
         ctx: &Context,
         source_file: Option<P<SourceFile>>,
     ) -> Vec<P<Diagnostic>> {
@@ -1522,7 +1602,7 @@ impl Program {
     }
 
     // program.go:827
-    pub fn get_program_diagnostics(&'static self) -> Vec<P<Diagnostic>> {
+    pub fn get_program_diagnostics(&self) -> Vec<P<Diagnostic>> {
         let mut all = self.program_diagnostics.clone();
         all.extend_from_slice(&self.content_mapper_diagnostics);
         all.extend_from_slice(&self.content_mapper_option_diagnostics);
@@ -1560,7 +1640,7 @@ impl Program {
     }
 
     pub fn get_include_processor_diagnostics(
-        &'static self,
+        &self,
         source_file: P<SourceFile>,
     ) -> Vec<P<Diagnostic>> {
         if self.skip_type_checking(source_file, false) {
@@ -2571,7 +2651,7 @@ impl Program {
     }
 
     // program.go:1463
-    pub fn get_global_diagnostics(&'static self, _ctx: &Context) -> Vec<P<Diagnostic>> {
+    pub fn get_global_diagnostics(&self, _ctx: &Context) -> Vec<P<Diagnostic>> {
         if self.files.is_empty() {
             return Vec::new();
         }
@@ -2588,7 +2668,7 @@ impl Program {
     // grouped by checker on the checker threads (in file order within a checker), like the other checker-backed
     // diagnostics. With an external pool each file takes its checker from the pool, as in Go.
     pub fn get_declaration_diagnostics(
-        &'static self,
+        &self,
         ctx: &Context,
         source_file: Option<P<SourceFile>>,
     ) -> Vec<P<Diagnostic>> {
@@ -2626,7 +2706,7 @@ impl Program {
     // checker that owns it.
     /// Collects a file's declaration diagnostics using an exclusively borrowed checker for this program.
     pub fn get_declaration_diagnostics_with_checker(
-        &'static self,
+        &self,
         ctx: &Context,
         c: &mut Checker,
         source_file: P<SourceFile>,
@@ -2641,7 +2721,7 @@ impl Program {
     // program.go:1626. `c` is the file's checker when the caller already holds it (Go `newEmitHost` takes it from
     // the pool); with `None` it is taken here.
     fn get_declaration_diagnostics_for_file(
-        &'static self,
+        &self,
         ctx: &Context,
         c: Option<&mut Checker>,
         source_file: P<SourceFile>,
@@ -2670,7 +2750,7 @@ impl Program {
             let emit_context = tsrs_printer::new_scratch_emit_context();
             let emit_resolver = c.new_emit_resolver(emit_context);
             let checker_slot = P::new(tsrs_checker::CheckerSlot::default());
-            let host = crate::emithost::new_emit_host(self, emit_resolver, checker_slot);
+            let host = crate::emithost::new_emit_host(self.this(), emit_resolver, checker_slot);
             checker_slot
                 .lend(c, || crate::emitter::get_declaration_diagnostics(host, self, source_file))
         };
@@ -2689,7 +2769,7 @@ impl Program {
     // program.go:1488
     /// Collects a file's semantic diagnostics using an exclusively borrowed checker for this program.
     pub fn get_semantic_diagnostics_with_checker(
-        &'static self,
+        &self,
         ctx: &Context,
         c: &mut Checker,
         source_file: P<SourceFile>,
@@ -2860,7 +2940,7 @@ impl Program {
         self.files.iter().map(|f| f.identifier_count.get()).sum()
     }
 
-    pub fn symbol_count(&'static self) -> usize {
+    pub fn symbol_count(&self) -> usize {
         let count: usize = self.files.iter().map(|f| f.symbol_count.get()).sum();
         let val =
             std::sync::atomic::AtomicUsize::new(count + self.retired_checkers(|r| r.symbol_count));
@@ -2870,7 +2950,7 @@ impl Program {
         val.into_inner()
     }
 
-    pub fn type_count(&'static self) -> usize {
+    pub fn type_count(&self) -> usize {
         let val = std::sync::atomic::AtomicUsize::new(self.retired_checkers(|r| r.type_count));
         self.for_each_checker_parallel(|_, c| {
             val.fetch_add(c.type_count as usize, std::sync::atomic::Ordering::Relaxed);
@@ -2878,7 +2958,7 @@ impl Program {
         val.into_inner()
     }
 
-    pub fn instantiation_count(&'static self) -> usize {
+    pub fn instantiation_count(&self) -> usize {
         let val =
             std::sync::atomic::AtomicUsize::new(self.retired_checkers(|r| r.instantiation_count));
         self.for_each_checker_parallel(|_, c| {
@@ -2890,7 +2970,7 @@ impl Program {
         val.into_inner()
     }
 
-    pub fn lazy_member_stats(&'static self) -> tsrs_core::lazymembers::LazyMemberStats {
+    pub fn lazy_member_stats(&self) -> tsrs_core::lazymembers::LazyMemberStats {
         let mut retired = tsrs_core::lazymembers::LazyMemberStats::default();
         if let Some(pool) = self.compiler_checker_pool() {
             retired.add(&pool.state().retired.lock().unwrap().lazy_member_stats);
@@ -3405,7 +3485,7 @@ impl Program {
         // `UpdateProgram` hands the cache to the next program version, which shares `processed`: in the language
         // server it lives in the region that owns `processed` (the full build's), not in this version's.
         let _region = tsrs_core::arena::enter_owner(std::ptr::from_ref::<ProcessedFiles>(
-            self.processed,
+            &*self.processed,
         ) as usize);
         *self.known_symlinks.get_or_init(|| {
             let resolver = self.new_resolver();

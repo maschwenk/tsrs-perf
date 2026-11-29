@@ -530,9 +530,10 @@ impl BuildTask {
             }
             drop(old_snapshot_diagnostics);
             if let Some(old_full_build) = old_full_build {
-                // SAFETY: every program since that full build shared this data, and each was freed when the next one
-                // replaced it (above, for the last one, after the earlier ones); the new full build has its own.
-                unsafe { old_full_build.shared.free() };
+                // Every program since that full build shared this data, and each was freed when the next one
+                // replaced it (above, for the last one, after the earlier ones); the new full build has its own. The
+                // data goes with its last holder, before the regions it points into.
+                drop(old_full_build.shared);
                 // Last: the programs and the shared data above point into them.
                 drop(old_full_build.regions);
             }
@@ -573,9 +574,9 @@ impl BuildTask {
         // SAFETY: nothing reads the incremental program or its snapshot again (see above; it was not made for the test
         // harness, `frees_built_programs`).
         unsafe { tsrs_incremental::Program::drop_replaced(program) };
-        // SAFETY: a full build (`new_program`; batch builds never reuse a program), so it shares nothing with another
-        // version, and no checker handle of it is held once its task is built.
-        unsafe { tsrs_compiler::free_unshared_program(compiler_program) };
+        // SAFETY: nothing reads the program again, and no checker handle of it is held once its task is built. A full
+        // build (`new_program`; batch builds never reuse a program): its processed files go with it.
+        unsafe { tsrs_compiler::free_program(compiler_program) };
         // The diagnostics were detached in `build_or_clean_project` before this runs, so the loader regions can be
         // dropped regardless of whether any diagnostics were reported.
         drop(regions);

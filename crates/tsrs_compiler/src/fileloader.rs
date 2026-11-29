@@ -134,6 +134,8 @@ pub struct ProcessedFiles {
     pub(crate) duplicate_source_files: Vec<DuplicateSourceFile>,
     pub(crate) files_by_path: FxHashMap<Path, P<SourceFile>>,
     pub(crate) project_reference_file_mapper: Option<&'static ProjectReferenceFileMapper>,
+    // Frees the mapper when the last program sharing these files is gone.
+    pub(crate) mapper_owner: Option<crate::projectreferencefilemapper::MapperOwner>,
     pub(crate) missing_files: Vec<String>,
     pub(crate) resolved_modules: FxHashMap<Path, ModeAwareCache<P<ResolvedModule>>>,
     pub(crate) type_resolutions_in_file:
@@ -192,25 +194,6 @@ pub(crate) fn process_all_program_files(
     opts: &ProgramOptions,
     single_threaded: bool,
 ) -> (ProcessedFiles, P<module::ResolutionData>, Option<String>) {
-    // The mapper (with its resolution hosts) is leaked for the program to own (`SharedProgramData`). If loading
-    // unwinds (a panic while loading, e.g. the module resolver's `Unexpected moduleResolution`, which the API turns
-    // into an error), no program will own it: free it then. Declared before the resolver and loader, so it is
-    // dropped after them.
-    struct FreeMapperOnUnwind(&'static ProjectReferenceFileMapper);
-    impl Drop for FreeMapperOnUnwind {
-        fn drop(&mut self) {
-            if std::thread::panicking() {
-                // SAFETY: loading unwound, so no program was created from this mapper; the resolver and loader that
-                // referred to it were dropped first.
-                unsafe {
-                    crate::program::free_project_reference_file_mapper(
-                        std::ptr::from_ref::<ProjectReferenceFileMapper>(self.0).cast_mut(),
-                    );
-                };
-            }
-        }
-    }
-
     let _regions = crate::programregions::enter(opts.regions.as_deref());
     let compiler_options = opts.config.compiler_options().unwrap();
     let root_files = opts.config.file_names();
@@ -226,7 +209,12 @@ pub(crate) fn process_all_program_files(
     let host = Arc::clone(&opts.host);
     let project_references =
         add_project_reference_tasks(&opts.program_config(), &host, single_threaded);
-    let _free_mapper_on_unwind = FreeMapperOnUnwind(project_references.mapper);
+    // The mapper (with its resolution hosts) is leaked for the program to own: its owner goes into the processed
+    // files. If loading unwinds (a panic while loading, e.g. the module resolver's `Unexpected moduleResolution`,
+    // which the API turns into an error), no program will own it and this local frees it. Declared before the
+    // resolver and loader, so it is dropped after them.
+    let mut mapper_owner =
+        Some(crate::projectreferencefilemapper::MapperOwner::new(project_references.mapper));
     let resolver_options = module::ResolverOptions {
         host: project_references.host,
         compiler_options,
@@ -350,11 +338,12 @@ pub(crate) fn process_all_program_files(
         },
     );
 
-    let processed = tsrs_core::phases::time(
+    let mut processed = tsrs_core::phases::time(
         compiler_options.diagnostics_enabled(),
         "Program: collect files",
         || FilesParser::get_processed_files(&mut loader),
     );
+    processed.mapper_owner = mapper_owner.take();
     let resolution_data = loader.resolver.get_resolution_data();
     let module_resolution_error = loader.module_resolution_error.take();
     // tsrs-only: the loader's tasks and maps and the resolver's caches (heap only; nothing the program refers to) are

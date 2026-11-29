@@ -1425,6 +1425,7 @@ impl FilesParser {
             duplicate_source_files,
             files_by_path,
             project_reference_file_mapper: Some(loader.project_references.take_mapper()),
+            mapper_owner: None,
             resolved_modules,
             type_resolutions_in_file,
             source_file_meta_datas,

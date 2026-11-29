@@ -264,19 +264,12 @@ pub fn run(
 }
 
 struct ProgramOwner {
-    program: &'static Program,
+    // Created once here and never shared with another version; dropped (freed) first.
+    program: tsrs_compiler::OwnedProgram,
     // Dropped after the program is freed.
     _content_mappers: Option<ContentMappers>,
 }
 
-impl Drop for ProgramOwner {
-    fn drop(&mut self) {
-        // SAFETY: each program is created once here, is never shared with another version, and all checker handles have been dropped.
-        unsafe {
-            tsrs_compiler::free_unshared_program(self.program);
-        }
-    }
-}
 
 // A program's content mapper project and host, closed in that order as the CLI's `ContentMapperCloser` does: a host
 // that is still open keeps its mapper processes running.
@@ -452,7 +445,7 @@ fn run_in_region(
         );
         let program = create_program(config, fs, cwd, false, Arc::clone(&regions.loaders), &shared);
         run_program(
-            program.program,
+            &program.program,
             &unmatched,
             payload,
             options,
@@ -569,7 +562,7 @@ fn lint_program(
         Arc::clone(&regions.loaders),
         shared,
     );
-    let program_ref = program.program;
+    let program_ref = &program.program;
     let mut program_files = Vec::with_capacity(files.len());
     for (name, shadowed) in files {
         if *shadowed && program_ref.get_source_file(name).is_none() {
@@ -620,9 +613,12 @@ fn create_program(
     let mut options = ProgramOptions::new(config, host);
     options.use_source_of_project_reference = references;
     options.regions = Some(loader_regions);
-    // The checkers' memory goes back with the program (`free_unshared_program`), before the next program's is built.
+    // The checkers' memory goes back with the program (`OwnedProgram`), before the next program's is built.
     options.checker_regions = true;
-    ProgramOwner { program: tsrs_compiler::new_program(options), _content_mappers: content_mappers }
+    ProgramOwner {
+        program: tsrs_compiler::new_owned_program(options),
+        _content_mappers: content_mappers,
+    }
 }
 
 /// `RAYON_NUM_THREADS` (oxlint's thread count) caps the checkers as well as the loader threads, else the compiler's
@@ -635,7 +631,7 @@ fn checker_count() -> Option<i64> {
 // it (by import-graph locality under the fast preset), so a checker resolves the types of its own corner of the
 // program instead of nearly all of it. Output keeps the order of `files`.
 fn run_program(
-    program: &'static Program,
+    program: &Program,
     files: &[String],
     payload: &Payload,
     options: Options,
@@ -759,7 +755,7 @@ fn merge_timings(into: &mut BTreeMap<String, (u64, u64)>, from: BTreeMap<String,
 }
 
 fn lint_file(
-    program: &'static Program,
+    program: &Program,
     file: P<SourceFile>,
     configured: &[ConfiguredRule],
     options: Options,

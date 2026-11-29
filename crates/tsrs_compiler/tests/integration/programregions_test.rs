@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use tsrs_compiler::{
-    ProgramOptions, ProgramRegions, free_unshared_program, new_compiler_host, new_program,
+    ProgramOptions, ProgramRegions, new_compiler_host, new_owned_program,
 };
 use tsrs_core::{CompilerOptions, P, Tristate, tspath};
 use tsrs_tsoptions::new_parsed_command_line;
@@ -32,7 +32,7 @@ fn deferred_binding_uses_program_regions() {
         let mut options = ProgramOptions::new(P::new(config), host);
         options.single_threaded = single_threaded;
         options.regions = Some(Arc::clone(&regions));
-        let program = new_program(options);
+        let program = new_owned_program(options);
         let file = program.get_source_file("/index.ts").unwrap();
         assert!(!file.is_bound());
         program.bind_source_files();
@@ -40,7 +40,7 @@ fn deferred_binding_uses_program_regions() {
         assert!(regions.0.lock().unwrap().values().any(|region| {
             region.chunks().iter().any(|&(start, size)| (start..start + size).contains(&locals))
         }));
-        // SAFETY: this program has no shared versions or live checker handles; regions remain owned here.
-        unsafe { free_unshared_program(program) };
+        // Regions remain owned here.
+        drop(program);
     }
 }
