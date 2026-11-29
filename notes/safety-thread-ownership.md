@@ -37,6 +37,8 @@ The mapped-type cache publishes its completed index slice once. Its relaxed atom
 
 External Rust pool implementations must migrate from `CheckerHandle::from_raw` and `PooledChecker::as_non_null` to `CheckerHandle::from_owned(checker, release)`. The release callback receives the checker by value. The language-server pool records a held checker's address only for existing identity queries. Cancellation disposes of the returned checker through the existing region and data-lease rules.
 
+The project pool also holds its program owner while it waits for a checker. Previously it dropped its first reference before acquiring the semaphore, then tried to take another reference after constructing the checker. The request handle now acquires its reference before the first reference goes out of scope. The program's teardown operation still relies on all users having finished with any escaped arena data.
+
 ## What still needs a proof
 
 | Remaining declaration | Count | Why a hand-written promise remains |
@@ -50,6 +52,8 @@ External Rust pool implementations must migrate from `CheckerHandle::from_raw` a
 
 The other four declarations cover macOS file-event stream and callback handles. Across the whole tree the declaration count goes from 24 to 13.
 
+The seed is the one remaining declaration outside the core allocator, cell and handle modules. A fork keeps references to the seed's lookup maps after construction. Putting the whole seed behind a mutex would make those references outlive its guard. Removing this declaration requires a separately typed, immutable owner for the maps that outlive construction.
+
 ## Cost on real projects
 
 Each step was paired against the same starting commit on one 16-vCPU Graviton4 instance. Each pair used release binaries with the same flags, a fresh home and temporary directory, and no incremental or emitted files. The order alternated. After one warmup pair, there were five pairs per project for single-threaded instructions, five separate pairs for default-checker peak RSS, and ten pairs for 16-checker fast-mode wall time. Every measured pair matched on exit status, stdout and stderr.
@@ -59,20 +63,34 @@ Each step was paired against the same starting commit on one 16-vCPU Graviton4 i
 | Movable checkers | +0.002% | +0.100% | −0.017% | +0.95% | +0.09% |
 | With owned symbol tables | −0.163% | −0.018% | −0.240% | +0.76% | +0.21% |
 | With owned request handles | −0.169% | −0.019% | −0.239% | +1.33% | +0.97% |
+| With the program held across checkout | −0.166% | −0.023% | −0.238% | +0.98% | +0.45% |
+| With checked reads of frozen seed pages | −0.163% | −0.016% | −0.243% | +0.31% | +0.36% |
 
 | Project | Single instructions before | After | Default peak RSS before | After | Paired RSS change |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| webpack | 10,032,856,714 | 10,016,111,932 | 417,200 KiB | 419,980 KiB | +0.87% |
-| typeorm | 5,765,281,912 | 5,764,266,435 | 243,784 KiB | 246,104 KiB | +0.61% |
-| t3code-server | 45,511,935,519 | 45,402,947,311 | 1,875,764 KiB | 1,898,056 KiB | +1.19% |
+| webpack | 10,032,554,183 | 10,016,311,460 | 416,920 KiB | 419,496 KiB | +0.62% |
+| typeorm | 5,765,323,824 | 5,764,303,338 | 246,372 KiB | 244,732 KiB | +0.98% |
+| t3code-server | 45,511,827,608 | 45,401,772,356 | 1,875,632 KiB | 1,898,888 KiB | +1.29% |
 
-Fast-mode median wall time rose from 1.838 s to 1.864 s on t3code-server and from 1.201 s to 1.211 s on vscode. The percentages are medians of the paired changes. The individual before and after columns are medians within each arm. The largest single-threaded instruction increase at any step was 0.10% and the largest default peak RSS increase was 1.61%.
+Fast-mode median wall time was 1.842 s before and 1.854 s after on t3code-server, and 1.199 s before and 1.203 s after on vscode. The percentages are medians of the paired changes. The individual before and after columns are medians within each arm. The largest single-threaded instruction increase at any step was +0.10% and the largest default peak RSS increase was +1.61%.
+
+Three separate builds of the starting code changed just one mapped-type cache field apiece. With lazy members enabled and one checker, t3code-server performed 99,520 mapped member lookups and 3,118 mapped index queries. Five alternating pairs per change gave instruction differences of −0.001% for the relaxed recursion marker, +0.017% for locking the member map, and −0.002% for publishing the index slice once. Each pair matched on diagnostics and exit status.
 
 ## Testing both pointer formats
 
 The CI thread-sanitizer build uses native pointers. Its 13 cases passed with zero reports. With the shipping four-byte handle representation, the first instrumented binary aborted before the first workload because the shipping arena address falls in ThreadSanitizer's reserved address space. Linux x86-64 thread-sanitizer builds now reserve the same 32 GiB of eight-byte slots at 4 GiB. The shipping address stays at 64 TiB plus 4 GiB. The compressed build then passed the same 13 cases with zero reports. These workloads cover parallel checking, build, watch and the language server.
 
 The regression suite passed all 86 fixtures. Conformance passed 13,700 cases in each history and all 38 scheduling runs. The Go language-service harness reported 4,149 passing cases and 413 skipped cases. The compiler, language-server and project integration binaries passed 39, 81 and 147 tests respectively. Source lint and workspace Clippy passed.
+
+### Reads of the optional frozen checker graph
+
+The regular sanitizer gate leaves the optional shared graph off. In a checked build with it enabled, webpack aborted on the starting commit and on the branch before the final fix. The fault also occurred with region logging off. The Graviton backtrace showed an atomic compare-and-exchange in a symbol-table lookup. The reader was incrementing the checked borrow count on a page the seed had already made read-only.
+
+Only checked seed tables now allocate their borrow count separately. Readers still take and release counted borrows. The table stays on its read-only arena page, and a request for mutable access to a published seed table is rejected. In the default release configuration the optional count has no storage or instructions. A process-isolated integration case freezes a real region, reads the same table from two threads, and checks that a mutable borrow is rejected.
+
+On both Graviton and x86, the checked build then completed webpack with 16 checkers. The instrumented freeze log confirmed that a seed was published. Diagnostics and exit status matched a run of the same binary with sharing switched off. The protected-page regression passed in both pointer formats.
+
+The x86 ThreadSanitizer builds also ran this 16-checker workload with the graph on and off. Both pointer formats reported zero races, logged the freeze when enabled and returned the same diagnostics and exit status as their matching graph-off run. Before the fix, the extra compressed sanitizer run had stalled for more than five minutes after logging the freeze and was stopped. The non-sanitized checked build supplied the fault backtrace.
 
 On the same x86 machine, Miri passed 9 native-pointer arena cases, 14 compressed arena and packed cases, 5 syntax-tree and symbol cases, and 14 compressed cases under Tree Borrows, on both the starting and final code. These are 42 executions across four configurations. The separate negative control on each revision produced the expected strongly protected reference error.
 
@@ -106,4 +124,4 @@ for features in tsrs_core/plain-ptrs,tsrs_cli/system-alloc tsrs_cli/system-alloc
 done
 ```
 
-References: campaign `a43e95ed`, lane start `6397e178`, movable checker `83289f74`, symbol tables `7a99e443`, sanitizer arena `9a7a6b9e`, owned handles `f1043e22`. The sanitizer workload is in `tasks/thread_sanitizer` and its CI configuration is in `.github/workflows/ci.yml`.
+References: campaign `a43e95ed`, lane start `6397e178`, movable checker `83289f74`, symbol tables `7a99e443`, sanitizer arena `9a7a6b9e`, owned handles `f1043e22`, program keepalive `140f8be3`, protected-page fix `db7ba321`, feature-test lint `187e9f9b`. The sanitizer workload is in `tasks/thread_sanitizer` and its CI configuration is in `.github/workflows/ci.yml`.
