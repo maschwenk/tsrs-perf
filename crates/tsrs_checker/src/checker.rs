@@ -445,10 +445,10 @@ impl InferenceContext {
         CONTEXTS.with(|pool| pool.take(context))
     }
 
-    /// The arena handle of this context (contexts are only created in the arena and never moved).
-    fn as_p(&self) -> P<InferenceContext> {
-        // SAFETY: see above.
-        unsafe { P::from_arena(&*std::ptr::from_ref::<InferenceContext>(self)) }
+    /// The arena handle of this context (contexts are only created in the arena, `InferenceContext::alloc`; checked
+    /// by `P::from_static` in compressed mode).
+    fn as_p(&'static self) -> P<InferenceContext> {
+        P::from_static(self)
     }
 
     fn rare(&self) -> Option<P<InferenceContextRare>> {
@@ -487,7 +487,7 @@ impl InferenceContext {
 
     /// Go `context.mapper`, the mapper that fixes inferences. Go creates it with the context; here it may be created
     /// on the first call (candidate B2), once, so every caller gets the same mapper.
-    pub fn mapper(&self) -> Option<P<TypeMapper>> {
+    pub fn mapper(&'static self) -> Option<P<TypeMapper>> {
         if self.mapper.get().is_none() {
             let m = new_inference_type_mapper(self.as_p(), true /*fixing*/);
             if self.escaped() {
@@ -499,7 +499,7 @@ impl InferenceContext {
     }
 
     /// Go `context.nonFixingMapper` (created like `mapper()`).
-    pub fn non_fixing_mapper(&self) -> Option<P<TypeMapper>> {
+    pub fn non_fixing_mapper(&'static self) -> Option<P<TypeMapper>> {
         if self.non_fixing_mapper.get().is_none() {
             let m = new_inference_type_mapper(self.as_p(), false /*fixing*/);
             if self.escaped() {
