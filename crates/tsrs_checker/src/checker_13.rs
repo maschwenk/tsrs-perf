@@ -1044,6 +1044,10 @@ impl Checker {
     }
 }
 
+/// tsrs-only: nested base-constraint computations that start from an empty stack before the stack rule applies
+/// (`get_resolved_base_constraint`, inner-first under canonical history). Go's own safety stop is 50 levels.
+const BASE_CONSTRAINT_FRESH_DEPTH: u32 = 50;
+
 /// Go's `stack` of `getResolvedBaseConstraint`: the recursion identities of the enclosing calls, as a list through
 /// their frames (Go appends to a slice; this needs no copy per level).
 #[derive(Clone, Copy, Default)]
@@ -3661,6 +3665,21 @@ impl Checker {
         }
         if let Some(resolved) = self.resolved_base_constraint_of(t) {
             return resolved;
+        }
+        // tsrs-only: inner-first under canonical history (notes/determinism-limit-events.md). A nested request that
+        // misses the cache computes the type's own top-level answer, from an empty stack, so the stack-identity cut
+        // below never depends on where the chain was entered, and the result (uncut) is cached for every later
+        // request. Go caches whatever the first entry's stack produced (TanStack/router, open-history-dependence.md
+        // section 1). `BASE_CONSTRAINT_FRESH_DEPTH` nested fresh frames bound the recursion of an infinitely
+        // expanding constraint; past it the stack rule applies, and its cut is a limit event (not cached).
+        if stack.len != 0
+            && self.base_constraint_fresh_depth < BASE_CONSTRAINT_FRESH_DEPTH
+            && !tsrs_core::compat::go_compatible_history()
+        {
+            self.base_constraint_fresh_depth += 1;
+            let r = self.get_resolved_base_constraint(t, BaseConstraintStack::default());
+            self.base_constraint_fresh_depth -= 1;
+            return r;
         }
         if !self.push_type_resolution(
             TypeSystemEntity::Type(t),

@@ -1123,6 +1123,9 @@ pub struct Checker {
     /// tsrs-only: the `DeeplyNested` count already added to the process-wide count (it is frequent, so it is added
     /// once per checked file instead of per event; `Checker::attribute_limit_events`).
     pub(crate) deeply_nested_published: u32,
+    /// tsrs-only: nested base-constraint computations started from an empty stack (`get_resolved_base_constraint`,
+    /// inner-first under canonical history).
+    pub(crate) base_constraint_fresh_depth: u32,
     /// tsrs-only: marking limit events per checked file, attributed to the file being checked when they fired.
     pub(crate) limit_events_by_file: rustc_hash::FxHashMap<P<SourceFile>, u32>,
     /// tsrs-only: the TS2590 sites recorded since the last flush, reported when the file being checked is done
@@ -1653,6 +1656,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         limit_events: 0,
         limit_event_counts: [0; crate::limits::KINDS],
         deeply_nested_published: 0,
+        base_constraint_fresh_depth: 0,
         limit_events_by_file: rustc_hash::FxHashMap::default(),
         too_complex_nodes: Vec::new(),
         too_complex_reported: rustc_hash::FxHashSet::default(),
@@ -2203,6 +2207,7 @@ impl Checker {
             limit_events: base.limit_events,
             limit_event_counts: base.limit_event_counts,
             deeply_nested_published: base.deeply_nested_published,
+            base_constraint_fresh_depth: 0,
             limit_events_by_file: rustc_hash::FxHashMap::default(),
             too_complex_nodes: base.too_complex_nodes.clone(),
             too_complex_reported: base.too_complex_reported.clone(),

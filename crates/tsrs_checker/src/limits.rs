@@ -19,7 +19,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The kinds of limit event. `DeeplyNested` is counted but does not move the cache mark (see its doc).
+/// The kinds of limit event. `DeeplyNested` and `InferenceCycle` are counted but do not move the cache mark (see their
+/// docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum LimitEvent {
@@ -37,7 +38,9 @@ pub enum LimitEvent {
     RelationOverflow,
     /// `get_variances_worker` met a variance computation already in progress.
     VarianceCycle,
-    /// Inference stopped at duplicate recursion identities on both sides (`InferencePriority::CIRCULARITY`).
+    /// Inference stopped at duplicate recursion identities on both sides (`InferencePriority::CIRCULARITY`). Counted
+    /// for the record only: the stacks it measures belong to one inference walk, which starts empty, so the cut is a
+    /// function of the types inferred from, not of the caller (it is frequent: thousands per project).
     InferenceCycle,
     /// The flow walk reached `FLOW_DEPTH_LIMIT` (TS2563) and disabled flow analysis.
     FlowDepth,
@@ -81,7 +84,7 @@ impl LimitEvent {
 
     /// Whether the event moves the cache mark (`Checker::limit_events`).
     pub fn marks(self) -> bool {
-        self != LimitEvent::DeeplyNested
+        !matches!(self, LimitEvent::DeeplyNested | LimitEvent::InferenceCycle)
     }
 }
 
@@ -97,7 +100,7 @@ pub fn snapshot() -> [u64; KINDS] {
     std::array::from_fn(|i| COUNTS[i].load(Ordering::Relaxed))
 }
 
-/// Process-wide count of the events that move the cache mark (every kind but `DeeplyNested`). Zero after a check
+/// Process-wide count of the events that move the cache mark (`LimitEvent::marks`). Zero after a check
 /// means no checker computed a result that a fresh checker could have computed differently through a limit.
 pub fn total() -> u64 {
     LimitEvent::ALL.iter().filter(|k| k.marks()).map(|&k| count(k)).sum()
