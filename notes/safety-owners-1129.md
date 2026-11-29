@@ -1,5 +1,20 @@
 # Program ownership: owned programs, reference-counted shared data, checker leases (hill-climb 2026-11-29)
 
+## What was found
+
+A compiled program no longer has to be handed out as if it lived forever. A new owner type lends the program out
+only as a borrow, and dropping the owner frees it; the compiler checks that no borrow, and no checker taken from the
+program, outlives the owner. The data that successive versions of a program share is now freed by reference count
+instead of by hand. Together this removed 12 `unsafe` sites and added 3, so the campaign's count of `unsafe` sites
+outside the operating-system boundary fell from 356 to 347, at no measurable cost in instructions (a difference of
+0.001% on one project) or memory.
+
+The second finding matters more for the campaign's plan: giving programs and checkers a real lifetime does not spread
+through thousands of signatures. The compiler crate needed six edits once the program stopped demanding to be
+"forever" from its callers, and the other crates show tens of errors each, not thousands. The language server, which
+frees programs while it runs, is the next and largest step; it is not done yet, and its free stays `unsafe`.
+
+
 Safety lane "owners" of run-20261129. Goal: the ownership class of `unsafe` (41 scorer sites at the integration tip
 6fdd5f14) down by root cause, with the program lifecycle sound by construction where programs are freed.
 
@@ -100,5 +115,18 @@ owner, or is the program's own), `MapperOwner::drop`.
 
 ## Measurements
 
-See the forum task thread (m_anqfrf3sx) for the box numbers: single-threaded instructions and peak RSS of the batch
-CLI (the changed paths are construction and teardown), regressions, clippy, source lint and integration tests.
+All on one rented machine (an AWS m8g.4xlarge), comparing release builds of the integration branch before and after
+this change, alternating, three pairs:
+
+- Instructions, single-threaded check of the vite package: 2,926,483,960 after against 2,926,501,927 before, a
+  difference of 0.001%, well inside noise.
+- Peak memory, default mode on the same project: 126 to 133 MB after against 131 to 134 MB before; no growth.
+- The 86 regression fixtures pass. Clippy with warnings denied and the repository's source lint pass.
+- The four compile-fail fixtures behave as stated: three are rejected with the expected error, the control compiles.
+- Integration tests: the compiler, lint and execute crates pass except one test that fails the same way on the
+  baseline (a missing file on the test machine); the language-server crate fails the same 8 tests on the baseline
+  and after (missing test data). The project, API and incremental crates were not reached in that run, and the
+  conformance and fourslash suites were not run in this time box.
+
+References: lane safety-owners, forum task m_anqfrf3sx; branch hill-climb/safety-owners-1129; integration tip
+6fdd5f14; scorer components/unsafe.mjs --lexical-only.
