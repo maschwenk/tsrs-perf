@@ -91,5 +91,27 @@ is traced to an id tie.
 
 ## Gates and cost
 
-See the lane's forum task (m_7gbpke056) for the numbers: conformance in both histories, the regression sweep, the
-determinism regressions, the repeated-run matrix and paired single-threaded instructions.
+Commit 85dc473a against 6fdd5f14, both built on one m8g.4xlarge (2026-11-29):
+
+| gate | 6fdd5f14 | 85dc473a |
+| --- | --- | --- |
+| `tools/regressions.sh` | 86 / 86 | 87 / 87 (the new fixture) |
+| `tsrs_determinism regressions` (19 schedules per case) | 1,634 / 1,634 | 1,653 / 1,653 |
+| conformance error baselines, Go history and fast | 13,699 + 1 timeout, each | 13,699 + 1 timeout, each |
+
+The timeout is the same test in all four runs, `compiler/intersectionConstructorReductionCrash`, with two debug
+conformance runs sharing the box; alone it passes in both histories on both commits (329 s on the debug build), so both are 13,700 of 13,700.
+
+Repeated-run matrix (not the scorer's): mikro-orm, xstate, date-fns, drizzle-orm, typeorm, t3code-server, nuxt and
+supabase-studio, each at `--fast` with checkers 1, 2, 4, 8, 16 and 32 unseeded, plus 4, 8 and 16 under
+`taskset -c 0-3`, three repetitions: 0 of 216 cells differ on either commit, and the candidate prints the base's
+bytes on all eight. The scorer's dev matrix also finds 0 of 399 differing cells on the baseline, so the catalog has
+no cell for this change to fix; what it fixes is the E1 fixture's shape (any project with a top-level TS2563 followed
+by other files on its checker) and B1 by construction.
+
+Cost: `--fast --singleThreaded` instructions 0.9998x (geomean of t3code-server, mikro-orm, typeorm, drizzle-orm,
+rxjs; 7 pairs each, per project 0.9997 to 1.0000). `--fast` wall 1.0035x cand/base, inside the per-pair spread (up to
+4%), so no change.
+
+Known cases: rxjs is stable only with the rejected A4 change. TanStack/router (A1), sequelize (A3) and dify (A2) are
+the census's items 4 and 5 and are untouched here. The TS2430 pair (#1119) is fixed in the baseline already.
