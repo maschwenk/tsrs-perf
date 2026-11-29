@@ -149,7 +149,9 @@ pub(crate) use flow::*;
 pub mod basedmap;
 pub mod flowmemo;
 pub mod packedmap;
-pub use packedmap::{GoPackedMap, PackedMap, StringLiteralTypes};
+pub use packedmap::{
+    GoPackedMap, GoPackedMapIn, PackedMap, StringLiteralTypes, StringLiteralTypesIn,
+};
 pub mod inference;
 pub(crate) use inference::*;
 pub(crate) mod grammarchecks;
@@ -196,4 +198,12 @@ pub use utilities::{
     create_mode_mismatch_details, create_module_not_found_chain, get_set_accessor_value_parameter,
     is_external_module_symbol, is_in_type_query, is_known_symbol, is_type_any, skip_alias,
     value_to_string,
+};
+
+// The branded names the checker uses (tools/codemod/brand-checker.mjs).
+pub(crate) use tsrs_core::{
+    Cx, OptionSliceCellIn, OptionThinSliceCellIn, PChunkIn, PSliceCellIn, Ptr, SliceCellIn,
+    ThinSliceCellIn, ThinSliceIn,
+    packed::{PEitherIn, RefEitherIn},
+    sharedgraph::OvOptionThinSliceCellIn,
 };

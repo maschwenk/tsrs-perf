@@ -92,3 +92,25 @@ option that keeps behavior identical and the note says what the other option wou
    must stay in the process arena (they outlive any scratch region). The script routes `alloc_str` through the
    context; where the compiler then reports an escape, the hand fix is to allocate that string with the alias form
    (process arena), which is today's behavior.
+
+## Where it stopped (11:07 UTC, stopped by the parent for account budget)
+
+The tree on this branch is the script's output plus `tools/codemod/brand-checker-hand.mjs` (four hand fixes). It does
+not compile: 22 errors in tsrs_checker, of these kinds:
+
+- 9 from one script bug: the boxed-closure rule writes `TypeIn<'c + 'c>` inside a return type (mapper.rs, checker_09.rs).
+  Fix the rule's return-type pattern; these disappear.
+- 2 link-store `get` calls the script missed (`self.value_symbol_links.get` in jsx.rs, a method of a non-checker impl).
+- 5 in the emit resolver: link stores read through `self.links` with the checker's context; needs the resolver's links
+  to carry `'c` (one field type) or a context of its own.
+- 1 design question: `Type`'s packed word holds either an AST symbol (`'static`) or a checker alias record (`'c`) in one
+  `PEither`, which has one lifetime, so reading the symbol back gives `Ptr<'c, Symbol>` where callers want `P<Symbol>`.
+  Options: a two-lifetime packed either in the core, or store the symbol inside the alias record always.
+- 2 boundary (AST): synthetic expressions keep the checker's type in the AST as `dyn Any` (`'static`).
+- 2 boundary (AST): the node visitor hooks (`VisitNodeHook`, `VisitFn`) are `'static` closures.
+- 1 in `new_node_builder_impl` (invariance through a field still typed `'static`).
+
+Outside the checker, this branch also changes tsrs_binder (resolvers no longer require a `'static` host; the lazily
+made name resolver is boxed), and one line each in tsrs_declarations and tsrs_transformers (`SymbolTracker<'static>`).
+Those are decisions for Max. Unverified: no crate other than tsrs_checker was compiled against this tree, and no
+measurement or gate ran on step 2.

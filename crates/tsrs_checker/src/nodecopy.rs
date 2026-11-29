@@ -9,16 +9,16 @@ use tsrs_core::*;
 //   type originalRecoveryScopeState (nodecopy.go:116)
 //   type wrappingTracker (nodecopy.go:134)
 
-impl NodeBuilderImpl {
+impl<'c> NodeBuilderImplIn<'c> {
     // nodecopy.go:12
-    pub(crate) fn reuse_node(&self, c: &mut Checker, node: P<Node>) -> Option<P<Node>> {
+    pub(crate) fn reuse_node(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> Option<P<Node>> {
         self.try_reuse_existing_node_helper(c, node)
     }
 
     // nodecopy.go:20
     pub(crate) fn try_js_type_node_to_type_node(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
     ) -> Option<P<Node>> {
         self.reuse_node(c, node)
@@ -27,7 +27,7 @@ impl NodeBuilderImpl {
     // nodecopy.go:24
     pub(crate) fn reuse_name(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
         is_method: bool,
     ) -> Option<P<Node>> {
@@ -57,7 +57,7 @@ impl NodeBuilderImpl {
     }
 
     // nodecopy.go:56
-    pub(crate) fn reuse_type_node(&self, c: &mut Checker, node: P<Node>) -> Option<P<Node>> {
+    pub(crate) fn reuse_type_node(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> Option<P<Node>> {
         let r = self.reuse_node(c, node);
         if r.is_some() {
             // After successful reuse during hover, probe the reused AST for expandable
@@ -78,7 +78,7 @@ impl NodeBuilderImpl {
     // walkNodeForExpandability walks a reused AST node tree, calling checkTypeExpandability
     // on each type reference, type predicate, or import type node.
     // Short-circuits once canIncreaseExpansionDepth is set.
-    fn walk_node_for_expandability(&self, c: &mut Checker, node: Option<P<Node>>) {
+    fn walk_node_for_expandability(&self, c: &mut CheckerIn<'c>, node: Option<P<Node>>) {
         let Some(node) = node else {
             return;
         };
@@ -106,9 +106,9 @@ impl NodeBuilderImpl {
     }
 }
 
-impl RecoveryBoundary {
+impl<'c> RecoveryBoundaryIn<'c> {
     // nodecopy.go:109
-    fn mark_error(&self, f: Option<Box<dyn FnOnce()>>) {
+    fn mark_error(&self, f: Option<Box<dyn FnOnce() + 'c>>) {
         self.had_error.set(true);
         if let Some(f) = f {
             self.deferred_reports.borrow_mut().push(f);
@@ -134,7 +134,7 @@ impl RecoveryBoundary {
     }
 }
 
-impl WrappingTracker {
+impl<'c> WrappingTrackerIn<'c> {
     // nodecopy.go:139
     pub(crate) fn pop_error_fallback_node(&self) {
         self.wrapped.pop_error_fallback_node();
@@ -170,7 +170,7 @@ impl WrappingTracker {
     }
 
     // nodecopy.go:159
-    pub(crate) fn report_inference_fallback(&self, c: &mut Checker, node: P<Node>) {
+    pub(crate) fn report_inference_fallback(&self, c: &mut CheckerIn<'c>, node: P<Node>) {
         self.wrapped.report_inference_fallback(c, node); // Should this also be deferred?
     }
 
@@ -228,7 +228,7 @@ impl WrappingTracker {
     // nodecopy.go:183
     pub(crate) fn track_symbol(
         &self,
-        _c: &mut Checker,
+        _c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         enclosing_declaration: Option<P<Node>>,
         meaning: SymbolFlags,
@@ -243,19 +243,19 @@ impl WrappingTracker {
 }
 
 // nodecopy.go:188
-pub fn new_wrapping_tracker(
-    inner: &'static dyn SymbolTracker,
-    bound: P<RecoveryBoundary>,
-) -> P<WrappingTracker> {
-    P::new_scratch(WrappingTracker { wrapped: inner, bound })
+pub fn new_wrapping_tracker<'c>(
+    inner: &'c dyn SymbolTracker<'c>,
+    bound: Ptr<'c, RecoveryBoundaryIn<'c>>,
+) -> Ptr<'c, WrappingTrackerIn<'c>> {
+    Ptr::new_scratch(WrappingTrackerIn { wrapped: inner, bound })
 }
 
-impl NodeBuilderImpl {
+impl<'c> NodeBuilderImplIn<'c> {
     // nodecopy.go:195
-    fn create_recovery_boundary(&self, c: &Checker) -> P<RecoveryBoundary> {
+    fn create_recovery_boundary(&self, c: &CheckerIn<'c>) -> Ptr<'c, RecoveryBoundaryIn<'c>> {
         c.check_not_canceled();
         let ctx = self.ctx();
-        let bound = P::new_scratch(RecoveryBoundary {
+        let bound = Ptr::new_scratch(RecoveryBoundaryIn {
             ctx,
             had_error: Cell::new(false),
             deferred_reports: RefCell::new(Vec::new()),
@@ -275,7 +275,11 @@ impl NodeBuilderImpl {
     }
 
     // nodecopy.go:204
-    fn finalize_boundary(&self, c: &mut Checker, bound: P<RecoveryBoundary>) -> bool {
+    fn finalize_boundary(
+        &self,
+        c: &mut CheckerIn<'c>,
+        bound: Ptr<'c, RecoveryBoundaryIn<'c>>,
+    ) -> bool {
         let _ = c;
         let ctx = self.ctx();
         ctx.tracker.set(bound.old_tracker);
@@ -305,7 +309,7 @@ impl NodeBuilderImpl {
     // nodecopy.go:222
     pub(crate) fn try_reuse_existing_node_helper(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         existing: P<Node>,
     ) -> Option<P<Node>> {
         let bound = self.create_recovery_boundary(c);
@@ -324,7 +328,7 @@ impl NodeBuilderImpl {
     // nodecopy.go:234
     fn get_module_specifier_override(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         parent: P<Node>,
         lit: P<Node>,
     ) -> String {
@@ -380,7 +384,12 @@ impl NodeBuilderImpl {
     }
 
     // nodecopy.go:270
-    fn rewrite_module_specifier(&self, c: &mut Checker, parent: P<Node>, lit: P<Node>) -> P<Node> {
+    fn rewrite_module_specifier(
+        &self,
+        c: &mut CheckerIn<'c>,
+        parent: P<Node>,
+        lit: P<Node>,
+    ) -> P<Node> {
         let mut new_name = self.get_module_specifier_override(c, parent, lit);
         if new_name.is_empty() {
             let Some(rewritten) = self.rewrite_content_mapped_module_specifier(c, lit.text())
@@ -398,11 +407,11 @@ impl NodeBuilderImpl {
     }
 
     // nodecopy.go:280
-    fn get_enclosing_declaration_ignoring_fake_scope(&self, c: &Checker) -> Option<P<Node>> {
+    fn get_enclosing_declaration_ignoring_fake_scope(&self, c: &CheckerIn<'c>) -> Option<P<Node>> {
         let _ = c;
         let mut enc = self.ctx().enclosing_declaration.get();
         while let Some(e) = enc {
-            if self.links.get(e).fake_scope_for_signature_declaration.get().is_none() {
+            if self.links.get_in(c.cx, e).fake_scope_for_signature_declaration.get().is_none() {
                 break;
             }
             enc = e.parent();
@@ -412,10 +421,10 @@ impl NodeBuilderImpl {
 }
 
 // nodecopy.go:288
-pub fn get_existing_node_tree_visitor(
-    c: &Checker,
-    b: P<NodeBuilderImpl>,
-    bound: P<RecoveryBoundary>,
+pub fn get_existing_node_tree_visitor<'c>(
+    c: &CheckerIn<'c>,
+    b: Ptr<'c, NodeBuilderImplIn<'c>>,
+    bound: Ptr<'c, RecoveryBoundaryIn<'c>>,
 ) -> NodeVisitor {
     // TODO: wrap all these closures into methods on an object so we can guarantee we reuse the same memory on each invocation by reusing/resetting the object
     // instead of re-closing-over all of these each time we need a visitor. In theory the compiler could handle this, but in practice closure inlining hasn't been reliable
@@ -424,7 +433,7 @@ pub fn get_existing_node_tree_visitor(
     // visitor itself, which the Rust callbacks receive as `v`). The checker reaches the callbacks through
     // `b.checker_slot` (see `CheckerSlot`); the caller lends it around `v.visit_node(..)`.
     let _ = c;
-    let t = ExistingNodeTree { b, bound };
+    let t = ExistingNodeTreeIn { b, bound };
     let slot = b.checker_slot;
     let non_local_node = Rc::new(Cell::new(true));
     let visit: VisitFn =
@@ -470,15 +479,16 @@ pub fn get_existing_node_tree_visitor(
 /// The closures of `getExistingNodeTreeVisitor`. `v` is Go's `visitor` (the existing-node visitor itself); every
 /// re-entry into it re-lends the checker (`visit_node`, `visit_nodes`, `visit_modifiers`, `visit_each_child`).
 #[derive(Clone, Copy)]
-struct ExistingNodeTree {
-    b: P<NodeBuilderImpl>,
-    bound: P<RecoveryBoundary>,
+struct ExistingNodeTreeIn<'c> {
+    b: Ptr<'c, NodeBuilderImplIn<'c>>,
+    bound: Ptr<'c, RecoveryBoundaryIn<'c>>,
 }
+type ExistingNodeTree = ExistingNodeTreeIn<'static>;
 
-impl ExistingNodeTree {
+impl<'c> ExistingNodeTreeIn<'c> {
     fn visit_node(
         self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         v: &mut NodeVisitor,
         node: Option<P<Node>>,
     ) -> Option<P<Node>> {
@@ -487,7 +497,7 @@ impl ExistingNodeTree {
 
     fn visit_nodes(
         self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         v: &mut NodeVisitor,
         nodes: Option<P<NodeList>>,
     ) -> Option<P<NodeList>> {
@@ -496,7 +506,7 @@ impl ExistingNodeTree {
 
     fn visit_modifiers(
         self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         v: &mut NodeVisitor,
         nodes: Option<P<ModifierList>>,
     ) -> Option<P<ModifierList>> {
@@ -505,7 +515,7 @@ impl ExistingNodeTree {
 
     fn visit_each_child(
         self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         v: &mut NodeVisitor,
         node: P<Node>,
     ) -> Option<P<Node>> {
@@ -513,18 +523,18 @@ impl ExistingNodeTree {
     }
 
     /// `b.setTextRange(range, location)` with non-nil arguments (never returns nil).
-    fn set_text_range(self, c: &mut Checker, range_: P<Node>, location: P<Node>) -> P<Node> {
+    fn set_text_range(self, c: &mut CheckerIn<'c>, range_: P<Node>, location: P<Node>) -> P<Node> {
         self.b.set_text_range(c, range_, Some(location))
     }
 
-    fn tracker(self) -> &'static dyn SymbolTracker {
+    fn tracker(self) -> &'c dyn SymbolTracker<'c> {
         self.b.ctx().tracker.get().unwrap()
     }
 
     // note: also handles renaming type parameters renamed within the current context
     fn attach_symbol_to_leftmost_identifier(
         self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         leftmost: P<Node>,
         node: P<Node>,
         sym: Option<P<Symbol>>,
@@ -544,7 +554,7 @@ impl ExistingNodeTree {
     // visitorFunc of attachSymbolToLeftmostIdentifier
     fn attach_symbol_visitor_func(
         self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         vis: &mut NodeVisitor,
         leftmost: P<Node>,
         sym: Option<P<Symbol>>,
@@ -573,7 +583,7 @@ impl ExistingNodeTree {
 
     fn track_existing_entity_name(
         self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
         override_enclosing: Option<P<Node>>,
     ) -> (bool, P<Node>, Option<P<Symbol>>) {
@@ -607,7 +617,7 @@ impl ExistingNodeTree {
         if ast::is_this_identifier(leftmost) {
             // `this` isn't a bindable identifier - skip resolution, find a relevant `this` symbol directly and avoid exhaustive scope traversal
             let this_container =
-                checker::Checker::get_this_container(leftmost, false, false).unwrap();
+                checker::CheckerIn::get_this_container(leftmost, false, false).unwrap();
             sym = c.get_symbol_of_declaration(this_container);
             if !c.symbol_is_visible(sym, Some(leftmost), meaning, true) {
                 introduces_error = true;
@@ -678,7 +688,7 @@ impl ExistingNodeTree {
                     None,
                 );
             }
-            if !sym.flags().intersects(SymbolFlags::TypeParameter) /* Type parameters are visible in the current context if they are are resolvable */
+            if !sym.flags().intersects(SymbolFlags::TypeParameter) /* TypeIn parameters are visible in the current context if they are are resolvable */
                 && !ast::is_declaration_name(node)
                 && !c.symbol_is_visible(Some(sym), enclosing_declaration, meaning, true)
             {
@@ -702,7 +712,7 @@ impl ExistingNodeTree {
 
     fn try_visit_indexed_access(
         self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         v: &mut NodeVisitor,
         node: P<Node>,
     ) -> Option<P<Node>> {
@@ -717,7 +727,7 @@ impl ExistingNodeTree {
 
     fn try_visit_key_of(
         self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         v: &mut NodeVisitor,
         node: P<Node>,
     ) -> Option<P<Node>> {
@@ -729,7 +739,7 @@ impl ExistingNodeTree {
 
     fn try_visit_type_query(
         self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         v: &mut NodeVisitor,
         node: P<Node>,
     ) -> Option<P<Node>> {
@@ -752,7 +762,7 @@ impl ExistingNodeTree {
 
     fn try_visit_type_reference(
         self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         v: &mut NodeVisitor,
         node: P<Node>,
     ) -> Option<P<Node>> {
@@ -761,7 +771,7 @@ impl ExistingNodeTree {
             return None;
         }
         let s =
-            nodebuilder_types::NodeBuilderImpl::try_get_resolved_symbol_from_type_node(c, node)?; // ???
+            nodebuilder_types::NodeBuilderImplIn::try_get_resolved_symbol_from_type_node(c, node)?; // ???
         if s.flags().intersects(SymbolFlags::TypeParameter) {
             let declared_type = c.get_declared_type_of_symbol(s);
             if let Some(mapper) = b.ctx().mapper.get()
@@ -771,7 +781,7 @@ impl ExistingNodeTree {
             }
         }
         let t = b.get_type_from_type_node(c, node, false).unwrap();
-        if !nodebuilder_types::NodeBuilderImpl::can_reuse_existing_js_type_node(c, node, t) {
+        if !nodebuilder_types::NodeBuilderImplIn::can_reuse_existing_js_type_node(c, node, t) {
             // fallback to serialization for jsdoc types that have insufficient or incomplete type args, or are remapped by the checker in only jsdoc contexts
             // TODO: remappings like `promise` -> `Promise<any>` are static, we *could* statically remap the nodes, too. But that only matters for `isolatedDeclarations`
             // in JS, should we enable that.
@@ -795,7 +805,7 @@ impl ExistingNodeTree {
 
     fn try_visit_simple_type_node(
         self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         v: &mut NodeVisitor,
         node: P<Node>,
     ) -> Option<P<Node>> {
@@ -816,7 +826,7 @@ impl ExistingNodeTree {
 
     fn visit_existing_node_tree_symbols_worker(
         self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         v: &mut NodeVisitor,
         node: P<Node>,
     ) -> Option<P<Node>> {
@@ -1257,7 +1267,7 @@ impl ExistingNodeTree {
     }
 
     // The visit callback of getExistingNodeTreeVisitor.
-    fn visit(self, c: &mut Checker, v: &mut NodeVisitor, node: P<Node>) -> Option<P<Node>> {
+    fn visit(self, c: &mut CheckerIn<'c>, v: &mut NodeVisitor, node: P<Node>) -> Option<P<Node>> {
         let b = self.b;
         let bound = self.bound;
         // If there was an error in a sibling node bail early, the result will be discarded anyway
@@ -1266,10 +1276,10 @@ impl ExistingNodeTree {
         }
         let recover_ = bound.start_recovery_scope();
         let introduces_new_scope = ast::is_function_like(node) || ast::is_mapped_type_node(node);
-        let mut exit: Option<Box<dyn FnMut(&mut Checker)>> = None;
+        let mut exit: Option<Box<dyn FnMut(&mut CheckerIn<'c>) + 'c>> = None;
         if introduces_new_scope {
-            let mut params: &'static [P<Symbol>] = &[];
-            let mut type_params: Vec<P<Type>> = Vec::new();
+            let mut params: &'c [P<Symbol>] = &[];
+            let mut type_params: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
             if ast::is_function_like(node) {
                 let sig = c.get_signature_from_declaration(node);
                 params = sig.parameters.get();

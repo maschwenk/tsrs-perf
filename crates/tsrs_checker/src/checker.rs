@@ -30,31 +30,32 @@ bitflags! {
 
 /// Go `type TypeSystemEntity any` (always one of these in practice).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum TypeSystemEntity {
+pub enum TypeSystemEntityIn<'c> {
     Node(P<Node>),
     Symbol(P<Symbol>),
-    Type(P<Type>),
-    Signature(P<Signature>),
+    Type(Ptr<'c, TypeIn<'c>>),
+    Signature(Ptr<'c, SignatureIn<'c>>),
 }
+pub type TypeSystemEntity = TypeSystemEntityIn<'static>;
 
-impl From<P<Node>> for TypeSystemEntity {
+impl<'c> From<P<Node>> for TypeSystemEntityIn<'c> {
     fn from(v: P<Node>) -> Self {
-        TypeSystemEntity::Node(v)
+        TypeSystemEntityIn::Node(v)
     }
 }
-impl From<P<Symbol>> for TypeSystemEntity {
+impl<'c> From<P<Symbol>> for TypeSystemEntityIn<'c> {
     fn from(v: P<Symbol>) -> Self {
-        TypeSystemEntity::Symbol(v)
+        TypeSystemEntityIn::Symbol(v)
     }
 }
-impl From<P<Type>> for TypeSystemEntity {
-    fn from(v: P<Type>) -> Self {
-        TypeSystemEntity::Type(v)
+impl<'c> From<Ptr<'c, TypeIn<'c>>> for TypeSystemEntityIn<'c> {
+    fn from(v: Ptr<'c, TypeIn<'c>>) -> Self {
+        TypeSystemEntityIn::Type(v)
     }
 }
-impl From<P<Signature>> for TypeSystemEntity {
-    fn from(v: P<Signature>) -> Self {
-        TypeSystemEntity::Signature(v)
+impl<'c> From<Ptr<'c, SignatureIn<'c>>> for TypeSystemEntityIn<'c> {
+    fn from(v: Ptr<'c, SignatureIn<'c>>) -> Self {
+        TypeSystemEntityIn::Signature(v)
     }
 }
 
@@ -75,30 +76,33 @@ pub enum TypeSystemPropertyName {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct TypeResolution {
-    pub(crate) target: TypeSystemEntity,
+pub struct TypeResolutionIn<'c> {
+    pub(crate) target: TypeSystemEntityIn<'c>,
     pub(crate) property_name: TypeSystemPropertyName,
     pub(crate) result: bool,
     /// Flow memo taint source of what is computed while this resolution is in progress (flowmemo.rs).
     pub(crate) serial: u32,
 }
+pub type TypeResolution = TypeResolutionIn<'static>;
 
 // ContextualInfo
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct ContextualInfo {
+pub struct ContextualInfoIn<'c> {
     pub(crate) node: P<Node>,
-    pub(crate) t: Option<P<Type>>,
+    pub(crate) t: Option<Ptr<'c, TypeIn<'c>>>,
     pub(crate) is_cache: bool,
 }
+pub type ContextualInfo = ContextualInfoIn<'static>;
 
 // InferenceContextInfo
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct InferenceContextInfo {
+pub struct InferenceContextInfoIn<'c> {
     pub(crate) node: P<Node>,
-    pub(crate) context: Option<P<InferenceContext>>,
+    pub(crate) context: Option<Ptr<'c, InferenceContextIn<'c>>>,
 }
+pub type InferenceContextInfo = InferenceContextInfoIn<'static>;
 
 // WideningKind
 
@@ -171,12 +175,13 @@ pub struct CachedTypeKey {
 // NarrowedTypeKey
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct NarrowedTypeKey {
-    pub(crate) t: P<Type>,
-    pub(crate) candidate: P<Type>,
+pub struct NarrowedTypeKeyIn<'c> {
+    pub(crate) t: Ptr<'c, TypeIn<'c>>,
+    pub(crate) candidate: Ptr<'c, TypeIn<'c>>,
     pub(crate) assume_true: bool,
     pub(crate) check_derived: bool,
 }
+pub type NarrowedTypeKey = NarrowedTypeKeyIn<'static>;
 
 // UnionOfUnionKey
 
@@ -191,10 +196,11 @@ pub struct UnionOfUnionKey {
 // CachedSignatureKey
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct CachedSignatureKey {
-    pub(crate) sig: P<Signature>,
+pub struct CachedSignatureKeyIn<'c> {
+    pub(crate) sig: Ptr<'c, SignatureIn<'c>>,
     pub(crate) key: CacheHashKey, // Type list key or one of the special keys below
 }
+pub type CachedSignatureKey = CachedSignatureKeyIn<'static>;
 
 pub(crate) const SIGNATURE_KEY_ERASED: CacheHashKey = CacheHashKey::hash_string_128("-");
 pub(crate) const SIGNATURE_KEY_CANONICAL: CacheHashKey = CacheHashKey::hash_string_128("*");
@@ -205,10 +211,11 @@ pub(crate) const SIGNATURE_KEY_OUTER: CacheHashKey = CacheHashKey::hash_string_1
 // StringMappingKey
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct StringMappingKey {
+pub struct StringMappingKeyIn<'c> {
     pub(crate) s: P<Symbol>,
-    pub(crate) t: P<Type>,
+    pub(crate) t: Ptr<'c, TypeIn<'c>>,
 }
+pub type StringMappingKey = StringMappingKeyIn<'static>;
 
 // AssignmentReducedKey
 
@@ -271,11 +278,12 @@ pub struct PropertiesTypesKey {
 // NonExistentPropertyKey
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct NonExistentPropertyKey {
+pub struct NonExistentPropertyKeyIn<'c> {
     pub(crate) prop_node: P<Node>,
-    pub(crate) containing_type: P<Type>,
+    pub(crate) containing_type: Ptr<'c, TypeIn<'c>>,
     pub(crate) is_unchecked_js: bool,
 }
+pub type NonExistentPropertyKey = NonExistentPropertyKeyIn<'static>;
 
 // FlowLoopKey
 
@@ -286,12 +294,13 @@ pub struct FlowLoopKey {
 }
 
 #[derive(Clone, Debug)]
-pub struct FlowLoopInfo {
+pub struct FlowLoopInfoIn<'c> {
     pub(crate) key: FlowLoopKey,
-    pub(crate) types: Vec<P<Type>>,
+    pub(crate) types: Vec<Ptr<'c, TypeIn<'c>>>,
     /// Flow memo taint source of the in-process types (flowmemo.rs).
     pub(crate) serial: u32,
 }
+pub type FlowLoopInfo = FlowLoopInfoIn<'static>;
 
 // InferenceFlags
 
@@ -314,46 +323,48 @@ bitflags! {
 // 64 bytes instead of 128 (48 with compressed pointers, where `inferences` is a one-word `ThinSliceCell`).
 
 #[derive(Default)]
-pub struct InferenceContext {
-    pub inferences: PSliceCell<P<InferenceInfo>>, // Inferences made for each type parameter
-    pub(crate) flags: Cell<InferenceFlags>,       // Inference flags
-    pub(crate) signature: Cell<Option<P<Signature>>>, // Generic signature for which inferences are made (if any)
-    pub(crate) compare_types: Cell<Option<TypeComparer>>, // Type comparer function
+pub struct InferenceContextIn<'c> {
+    pub inferences: PSliceCellIn<'c, Ptr<'c, InferenceInfoIn<'c>>>, // Inferences made for each type parameter
+    pub(crate) flags: Cell<InferenceFlags>,                         // Inference flags
+    pub(crate) signature: Cell<Option<Ptr<'c, SignatureIn<'c>>>>, // Generic signature for which inferences are made (if any)
+    pub(crate) compare_types: Cell<Option<TypeComparerIn<'c>>>,   // Type comparer function
     // Mapper that fixes inferences / that doesn't: created on first use with `TSRS_LAZY_INFERENCE_MAPPERS` (`mapper()`,
     // `non_fixing_mapper()`), see notes/mem-round3.md.
-    mapper: Cell<Option<P<TypeMapper>>>,
-    non_fixing_mapper: Cell<Option<P<TypeMapper>>>,
+    mapper: Cell<Option<Ptr<'c, TypeMapper>>>,
+    non_fixing_mapper: Cell<Option<Ptr<'c, TypeMapper>>>,
     // The `InferenceContextRare`'s `P::to_bits` with the escaped bit (`RARE_ESCAPED`) in bit 0: set
     // when one of the context's inference mappers escapes (notes/mem-recycle.md), after which it is never recycled.
     rare: Cell<usize>,
 }
+pub type InferenceContext = InferenceContextIn<'static>;
 
 const RARE_ESCAPED: usize = 1;
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(
-    std::mem::size_of::<InferenceContext>() == if tsrs_core::COMPRESSED_PTRS { 48 } else { 64 }
+    std::mem::size_of::<InferenceContextIn>() == if tsrs_core::COMPRESSED_PTRS { 48 } else { 64 }
 );
 #[cfg(target_pointer_width = "32")]
-const _: () = assert!(std::mem::size_of::<InferenceContext>() == 36);
+const _: () = assert!(std::mem::size_of::<InferenceContextIn>() == 36);
 
 #[derive(Default)]
-pub(crate) struct InferenceContextRare {
-    return_mapper: Cell<Option<P<TypeMapper>>>, // Type mapper for inferences from return types (if any)
-    outer_return_mapper: Cell<Option<P<TypeMapper>>>, // Type mapper for inferences from return types of outer function (if any)
-    inferred_type_parameters: Cell<&'static [P<Type>]>, // Inferred type parameters for function result
-    intra_expression_inference_sites: RefCell<Vec<IntraExpressionInferenceSite>>,
+pub(crate) struct InferenceContextRareIn<'c> {
+    return_mapper: Cell<Option<Ptr<'c, TypeMapper>>>, // Type mapper for inferences from return types (if any)
+    outer_return_mapper: Cell<Option<Ptr<'c, TypeMapper>>>, // Type mapper for inferences from return types of outer function (if any)
+    inferred_type_parameters: Cell<&'c [Ptr<'c, TypeIn<'c>>]>, // Inferred type parameters for function result
+    intra_expression_inference_sites: RefCell<Vec<IntraExpressionInferenceSiteIn<'c>>>,
 }
+pub(crate) type InferenceContextRare = InferenceContextRareIn<'static>;
 
-impl InferenceContext {
+impl<'c> InferenceContextIn<'c> {
     pub(crate) fn new(
-        inferences: &'static [P<InferenceInfo>],
-        signature: Option<P<Signature>>,
+        inferences: &'c [Ptr<'c, InferenceInfoIn<'c>>],
+        signature: Option<Ptr<'c, SignatureIn<'c>>>,
         flags: InferenceFlags,
-        compare_types: TypeComparer,
-    ) -> InferenceContext {
-        InferenceContext {
-            inferences: PSliceCell::new(inferences),
+        compare_types: TypeComparerIn<'c>,
+    ) -> InferenceContextIn<'c> {
+        InferenceContextIn {
+            inferences: PSliceCellIn::new(inferences),
             signature: Cell::new(signature),
             flags: Cell::new(flags),
             compare_types: Cell::new(Some(compare_types)),
@@ -362,14 +373,14 @@ impl InferenceContext {
     }
 
     /// The arena handle of this context (contexts are only created in the arena and never moved).
-    fn as_p(&self) -> P<InferenceContext> {
+    fn as_p(&self) -> Ptr<'c, InferenceContextIn<'c>> {
         // SAFETY: see above.
-        unsafe { P::from_arena(&*std::ptr::from_ref::<InferenceContext>(self)) }
+        unsafe { Ptr::from_arena(&*std::ptr::from_ref::<InferenceContextIn>(self)) }
     }
 
-    fn rare(&self) -> Option<P<InferenceContextRare>> {
+    fn rare(&self) -> Option<Ptr<'c, InferenceContextRareIn<'c>>> {
         // SAFETY: nonzero bits were stored from a live `P<InferenceContextRare>` (`rare_for_write`).
-        unsafe { P::from_bits_opt(self.rare.get() & !RARE_ESCAPED) }
+        unsafe { Ptr::from_bits_opt(self.rare.get() & !RARE_ESCAPED) }
     }
 
     /// Whether one of the context's inference mappers escaped (it may be used after its creator is done).
@@ -398,13 +409,13 @@ impl InferenceContext {
     }
 
     /// The context's own inference mappers, when created (for recycling).
-    pub fn own_mappers(&self) -> [Option<P<TypeMapper>>; 2] {
+    pub fn own_mappers(&self) -> [Option<Ptr<'c, TypeMapper>>; 2] {
         [self.mapper.get(), self.non_fixing_mapper.get()]
     }
 
     /// Go `context.mapper`, the mapper that fixes inferences. Go creates it with the context; here it may be created
     /// on the first call (candidate B2), once, so every caller gets the same mapper.
-    pub fn mapper(&self) -> Option<P<TypeMapper>> {
+    pub fn mapper(&self) -> Option<Ptr<'c, TypeMapper>> {
         if self.mapper.get().is_none() {
             let m = new_inference_type_mapper(self.as_p(), true /*fixing*/);
             if self.escaped() {
@@ -416,7 +427,7 @@ impl InferenceContext {
     }
 
     /// Go `context.nonFixingMapper` (created like `mapper()`).
-    pub fn non_fixing_mapper(&self) -> Option<P<TypeMapper>> {
+    pub fn non_fixing_mapper(&self) -> Option<Ptr<'c, TypeMapper>> {
         if self.non_fixing_mapper.get().is_none() {
             let m = new_inference_type_mapper(self.as_p(), false /*fixing*/);
             if self.escaped() {
@@ -427,28 +438,28 @@ impl InferenceContext {
         self.non_fixing_mapper.get()
     }
 
-    pub(crate) fn set_non_fixing_mapper(&self, mapper: P<TypeMapper>) {
+    pub(crate) fn set_non_fixing_mapper(&self, mapper: Ptr<'c, TypeMapper>) {
         if self.escaped() {
             escape_mapper(mapper);
         }
         self.non_fixing_mapper.set(Some(mapper));
     }
 
-    fn rare_for_write(&self) -> P<InferenceContextRare> {
+    fn rare_for_write(&self) -> Ptr<'c, InferenceContextRareIn<'c>> {
         if let Some(rare) = self.rare() {
             rare
         } else {
-            let rare = P::new_recycled(InferenceContextRare::default());
+            let rare = Ptr::new_recycled(InferenceContextRareIn::default());
             self.rare.set(rare.to_bits() | (self.rare.get() & RARE_ESCAPED));
             rare
         }
     }
-    pub(crate) fn return_mapper(&self) -> Option<P<TypeMapper>> {
+    pub(crate) fn return_mapper(&self) -> Option<Ptr<'c, TypeMapper>> {
         self.rare()?.return_mapper.get()
     }
     // The return mappers live and die with the context: they escape when it does (`escape` walks them), and
     // `recycle` frees them with it (notes/mem-scoped-arenas.md).
-    pub(crate) fn set_return_mapper(&self, mapper: Option<P<TypeMapper>>) {
+    pub(crate) fn set_return_mapper(&self, mapper: Option<Ptr<'c, TypeMapper>>) {
         if mapper.is_some() || self.rare().is_some() {
             if let Some(m) = mapper
                 && self.escaped()
@@ -458,10 +469,10 @@ impl InferenceContext {
             self.rare_for_write().return_mapper.set(mapper);
         }
     }
-    pub(crate) fn outer_return_mapper(&self) -> Option<P<TypeMapper>> {
+    pub(crate) fn outer_return_mapper(&self) -> Option<Ptr<'c, TypeMapper>> {
         self.rare()?.outer_return_mapper.get()
     }
-    pub(crate) fn set_outer_return_mapper(&self, mapper: Option<P<TypeMapper>>) {
+    pub(crate) fn set_outer_return_mapper(&self, mapper: Option<Ptr<'c, TypeMapper>>) {
         if mapper.is_some() || self.rare().is_some() {
             if let Some(m) = mapper
                 && self.escaped()
@@ -471,10 +482,10 @@ impl InferenceContext {
             self.rare_for_write().outer_return_mapper.set(mapper);
         }
     }
-    pub(crate) fn inferred_type_parameters(&self) -> &'static [P<Type>] {
+    pub(crate) fn inferred_type_parameters(&self) -> &'c [Ptr<'c, TypeIn<'c>>] {
         self.rare().map_or(&[], |r| r.inferred_type_parameters.get())
     }
-    pub(crate) fn set_inferred_type_parameters(&self, type_parameters: &'static [P<Type>]) {
+    pub(crate) fn set_inferred_type_parameters(&self, type_parameters: &'c [Ptr<'c, TypeIn<'c>>]) {
         if !type_parameters.is_empty() || self.rare().is_some() {
             self.rare_for_write().inferred_type_parameters.set(type_parameters);
         }
@@ -482,10 +493,15 @@ impl InferenceContext {
     pub(crate) fn has_intra_expression_inference_sites(&self) -> bool {
         self.rare().is_some_and(|r| !r.intra_expression_inference_sites.borrow().is_empty())
     }
-    pub(crate) fn intra_expression_inference_sites(&self) -> Vec<IntraExpressionInferenceSite> {
+    pub(crate) fn intra_expression_inference_sites(
+        &self,
+    ) -> Vec<IntraExpressionInferenceSiteIn<'c>> {
         self.rare().map_or_else(Vec::new, |r| r.intra_expression_inference_sites.borrow().clone())
     }
-    pub(crate) fn push_intra_expression_inference_site(&self, site: IntraExpressionInferenceSite) {
+    pub(crate) fn push_intra_expression_inference_site(
+        &self,
+        site: IntraExpressionInferenceSiteIn<'c>,
+    ) {
         self.rare_for_write().intra_expression_inference_sites.borrow_mut().push(site);
     }
     pub(crate) fn clear_intra_expression_inference_sites(&self) {
@@ -498,12 +514,12 @@ impl InferenceContext {
     /// its own inference mappers, its inference infos and their candidate lists, its info slice and its tail. Its
     /// creator guarantees that nothing else holds it (no live inference-context stack entry, no clone that shares
     /// state: clones copy their infos). Contexts that escaped are kept.
-    pub fn recycle(n: P<InferenceContext>) {
+    pub fn recycle(n: Ptr<'c, InferenceContextIn<'c>>) {
         if n.escaped() {
             return;
         }
         for m in n.own_mappers().into_iter().flatten() {
-            if matches!(m.data(), TypeMapperData::Inference { n: owner, .. } if owner == n) {
+            if matches!(m.data(), TypeMapperDataIn::Inference { n: owner, .. } if owner == n) {
                 debug_assert!(!m.escaped());
                 // SAFETY: an inference mapper of `n` that never escaped is referenced only by `n` and by mappers
                 // that did not escape either (dead with their creators).
@@ -528,20 +544,20 @@ impl InferenceContext {
                 && !o.escaped()
             {
                 match o.data() {
-                    TypeMapperData::Merged { m1, m2 } => {
+                    TypeMapperDataIn::Merged { m1, m2 } => {
                         // SAFETY: made by `createOuterReturnMapper` for this context only.
                         unsafe { tsrs_core::free!(o) };
-                        InferenceContext::recycle_held_mapper(m2);
+                        InferenceContextIn::recycle_held_mapper(m2);
                         if Some(m1) != return_mapper {
                             // A replaced return mapper: `o` was its last holder.
-                            InferenceContext::recycle_held_mapper(m1);
+                            InferenceContextIn::recycle_held_mapper(m1);
                         }
                     }
-                    _ => InferenceContext::recycle_held_mapper(o),
+                    _ => InferenceContextIn::recycle_held_mapper(o),
                 }
             }
             if let Some(r) = return_mapper {
-                InferenceContext::recycle_held_mapper(r);
+                InferenceContextIn::recycle_held_mapper(r);
             }
             drop(std::mem::take(&mut *rare.intra_expression_inference_sites.borrow_mut()));
             // SAFETY: only `n` points to its tail (the type parameter list it holds is not freed).
@@ -553,13 +569,13 @@ impl InferenceContext {
 
     /// Recycles the clone behind `m`, the mapper (`InferenceContext::mapper`) of a context that only `m`'s holder,
     /// which is being recycled, refers to; with `m` itself (one of the clone's own mappers). Kept if `m` escaped.
-    fn recycle_held_mapper(m: P<TypeMapper>) {
+    fn recycle_held_mapper(m: Ptr<'c, TypeMapper>) {
         if m.escaped() {
             return;
         }
-        if let TypeMapperData::Inference { n, .. } = m.data() {
+        if let TypeMapperDataIn::Inference { n, .. } = m.data() {
             debug_assert_eq!(n.mapper.get(), Some(m));
-            InferenceContext::recycle(n);
+            InferenceContextIn::recycle(n);
         }
     }
 }
@@ -570,17 +586,18 @@ impl InferenceContext {
 /// `RefCell<Vec>` allocated by the first `push` or a non-empty `from_vec`.
 ///
 /// Reads of an absent list see it empty.
-pub struct LazyVec<T: 'static>(Cell<Option<P<RefCell<Vec<T>>>>>);
+pub struct LazyVecIn<'c, T: 'c>(Cell<Option<Ptr<'c, RefCell<Vec<T>>>>>);
+pub type LazyVec<T> = LazyVecIn<'static, T>;
 
-impl<T> Default for LazyVec<T> {
+impl<'c, T> Default for LazyVecIn<'c, T> {
     fn default() -> Self {
-        LazyVec(Cell::new(None))
+        LazyVecIn(Cell::new(None))
     }
 }
 
-impl<T: Copy + PartialEq> LazyVec<T> {
+impl<'c, T: Copy + PartialEq> LazyVecIn<'c, T> {
     pub(crate) fn from_vec(items: Vec<T>) -> Self {
-        LazyVec(Cell::new((!items.is_empty()).then(|| P::new_recycled(RefCell::new(items)))))
+        LazyVecIn(Cell::new((!items.is_empty()).then(|| Ptr::new_recycled(RefCell::new(items)))))
     }
     pub(crate) fn is_empty(&self) -> bool {
         self.0.get().is_none_or(|v| v.borrow().is_empty())
@@ -591,7 +608,7 @@ impl<T: Copy + PartialEq> LazyVec<T> {
     pub(crate) fn push(&self, item: T) {
         match self.0.get() {
             Some(v) => v.borrow_mut().push(item),
-            None => self.0.set(Some(P::new_recycled(RefCell::new(vec![item])))),
+            None => self.0.set(Some(Ptr::new_recycled(RefCell::new(vec![item])))),
         }
     }
     pub(crate) fn clear(&self) {
@@ -620,24 +637,25 @@ impl<T: Copy + PartialEq> LazyVec<T> {
 }
 
 #[derive(Default)]
-pub struct InferenceInfo {
-    pub type_parameter: Cell<Option<P<Type>>>, // Type parameter for which inferences are being made
-    pub(crate) candidates: LazyVec<P<Type>>, // Candidates in covariant positions in decreasing depth order
-    pub(crate) contra_candidates: LazyVec<P<Type>>, // Candidates in contravariant positions
-    pub(crate) inferred_type: Cell<Option<P<Type>>>, // Cache for resolved inferred type
+pub struct InferenceInfoIn<'c> {
+    pub type_parameter: Cell<Option<Ptr<'c, TypeIn<'c>>>>, // Type parameter for which inferences are being made
+    pub(crate) candidates: LazyVecIn<'c, Ptr<'c, TypeIn<'c>>>, // Candidates in covariant positions in decreasing depth order
+    pub(crate) contra_candidates: LazyVecIn<'c, Ptr<'c, TypeIn<'c>>>, // Candidates in contravariant positions
+    pub(crate) inferred_type: Cell<Option<Ptr<'c, TypeIn<'c>>>>, // Cache for resolved inferred type
     pub(crate) priority: Cell<InferencePriority>, // Priority of current inference set
-    pub(crate) top_level: Cell<bool>,        // True if all inferences are to top level occurrences
-    pub(crate) is_fixed: Cell<bool>,         // True if inferences are fixed
+    pub(crate) top_level: Cell<bool>, // True if all inferences are to top level occurrences
+    pub(crate) is_fixed: Cell<bool>,  // True if inferences are fixed
     pub(crate) implied_arity: OptionalCountCell,
 }
+pub type InferenceInfo = InferenceInfoIn<'static>;
 
 #[cfg(target_pointer_width = "64")]
 // Four pointer-sized fields plus eight bytes of priority, arity and flags.
 const _: () = assert!(
-    std::mem::size_of::<InferenceInfo>() == if tsrs_core::COMPRESSED_PTRS { 24 } else { 40 }
+    std::mem::size_of::<InferenceInfoIn>() == if tsrs_core::COMPRESSED_PTRS { 24 } else { 40 }
 );
 #[cfg(target_pointer_width = "32")]
-const _: () = assert!(std::mem::size_of::<InferenceInfo>() == 24);
+const _: () = assert!(std::mem::size_of::<InferenceInfoIn>() == 24);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum InferencePriorityRepr {
@@ -753,10 +771,11 @@ impl std::ops::BitOr for InferencePriority {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct IntraExpressionInferenceSite {
+pub struct IntraExpressionInferenceSiteIn<'c> {
     pub(crate) node: P<Node>,
-    pub(crate) t: P<Type>,
+    pub(crate) t: Ptr<'c, TypeIn<'c>>,
 }
+pub type IntraExpressionInferenceSite = IntraExpressionInferenceSiteIn<'static>;
 
 bitflags! {
     #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
@@ -951,11 +970,12 @@ bitflags! {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct IterationTypes {
-    pub(crate) yield_type: Option<P<Type>>,
-    pub(crate) return_type: Option<P<Type>>,
-    pub(crate) next_type: Option<P<Type>>,
+pub struct IterationTypesIn<'c> {
+    pub(crate) yield_type: Option<Ptr<'c, TypeIn<'c>>>,
+    pub(crate) return_type: Option<Ptr<'c, TypeIn<'c>>>,
+    pub(crate) next_type: Option<Ptr<'c, TypeIn<'c>>>,
 }
+pub type IterationTypes = IterationTypesIn<'static>;
 
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
@@ -977,56 +997,80 @@ pub struct IterationTypesResolver {
 }
 
 impl IterationTypesResolver {
-    pub(crate) fn get_global_iterator_type(&self, c: &mut Checker) -> P<Type> {
+    pub(crate) fn get_global_iterator_type<'c>(
+        &self,
+        c: &mut CheckerIn<'c>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if self.is_async {
             c.get_global_async_iterator_type()
         } else {
             c.get_global_iterator_type()
         }
     }
-    pub(crate) fn get_global_iterable_type(&self, c: &mut Checker) -> P<Type> {
+    pub(crate) fn get_global_iterable_type<'c>(
+        &self,
+        c: &mut CheckerIn<'c>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if self.is_async {
             c.get_global_async_iterable_type()
         } else {
             c.get_global_iterable_type()
         }
     }
-    pub(crate) fn get_global_iterable_type_checked(&self, c: &mut Checker) -> P<Type> {
+    pub(crate) fn get_global_iterable_type_checked<'c>(
+        &self,
+        c: &mut CheckerIn<'c>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if self.is_async {
             c.get_global_async_iterable_type_checked()
         } else {
             c.get_global_iterable_type_checked()
         }
     }
-    pub(crate) fn get_global_iterable_iterator_type(&self, c: &mut Checker) -> P<Type> {
+    pub(crate) fn get_global_iterable_iterator_type<'c>(
+        &self,
+        c: &mut CheckerIn<'c>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if self.is_async {
             c.get_global_async_iterable_iterator_type()
         } else {
             c.get_global_iterable_iterator_type()
         }
     }
-    pub(crate) fn get_global_iterable_iterator_type_checked(&self, c: &mut Checker) -> P<Type> {
+    pub(crate) fn get_global_iterable_iterator_type_checked<'c>(
+        &self,
+        c: &mut CheckerIn<'c>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if self.is_async {
             c.get_global_async_iterable_iterator_type_checked()
         } else {
             c.get_global_iterable_iterator_type_checked()
         }
     }
-    pub(crate) fn get_global_iterator_object_type(&self, c: &mut Checker) -> P<Type> {
+    pub(crate) fn get_global_iterator_object_type<'c>(
+        &self,
+        c: &mut CheckerIn<'c>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if self.is_async {
             c.get_global_async_iterator_object_type()
         } else {
             c.get_global_iterator_object_type()
         }
     }
-    pub(crate) fn get_global_generator_type(&self, c: &mut Checker) -> P<Type> {
+    pub(crate) fn get_global_generator_type<'c>(
+        &self,
+        c: &mut CheckerIn<'c>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if self.is_async {
             c.get_global_async_generator_type()
         } else {
             c.get_global_generator_type()
         }
     }
-    pub(crate) fn get_global_builtin_iterator_types(&self, c: &mut Checker) -> &'static [P<Type>] {
+    pub(crate) fn get_global_builtin_iterator_types<'c>(
+        &self,
+        c: &mut CheckerIn<'c>,
+    ) -> &'c [Ptr<'c, TypeIn<'c>>] {
         if self.is_async {
             if let Some(types) = c.global_builtin_async_iterator_types_cache {
                 return types;
@@ -1051,12 +1095,12 @@ impl IterationTypesResolver {
             types
         }
     }
-    pub(crate) fn resolve_iteration_type(
+    pub(crate) fn resolve_iteration_type<'c>(
         &self,
-        c: &mut Checker,
-        t: P<Type>,
+        c: &mut CheckerIn<'c>,
+        t: Ptr<'c, TypeIn<'c>>,
         error_node: Option<P<Node>>,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if self.is_async {
             return c.get_awaited_type_ex(
                 t,
@@ -1070,20 +1114,22 @@ impl IterationTypesResolver {
 }
 
 #[derive(Default)]
-pub struct WideningContext {
-    pub(crate) parent: Cell<Option<P<WideningContext>>>, // Parent context
-    pub(crate) property_name: Cell<&'static str>,        // Name of property in parent
-    pub(crate) siblings: Cell<Option<&'static [P<Type>]>>, // Types of siblings (nil = not computed)
-    pub(crate) resolved_properties: Cell<Option<&'static [P<Symbol>]>>, // Properties occurring in sibling object literals (nil = not computed)
-    pub(crate) child_contexts: GoMap<String, P<WideningContext>>,
-    pub(crate) widened_types: GoMap<P<Type>, P<Type>>,
+pub struct WideningContextIn<'c> {
+    pub(crate) parent: Cell<Option<Ptr<'c, WideningContextIn<'c>>>>, // Parent context
+    pub(crate) property_name: Cell<&'static str>,                    // Name of property in parent
+    pub(crate) siblings: Cell<Option<&'c [Ptr<'c, TypeIn<'c>>]>>, // Types of siblings (nil = not computed)
+    pub(crate) resolved_properties: Cell<Option<&'c [P<Symbol>]>>, // Properties occurring in sibling object literals (nil = not computed)
+    pub(crate) child_contexts: GoMapIn<'c, String, Ptr<'c, WideningContextIn<'c>>>,
+    pub(crate) widened_types: GoMapIn<'c, Ptr<'c, TypeIn<'c>>, Ptr<'c, TypeIn<'c>>>,
 }
+pub type WideningContext = WideningContextIn<'static>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct VarianceStackEntry {
+pub struct VarianceStackEntryIn<'c> {
     pub(crate) symbol: P<Symbol>,
-    pub(crate) type_parameters: &'static [P<Type>],
+    pub(crate) type_parameters: &'c [Ptr<'c, TypeIn<'c>>],
 }
+pub type VarianceStackEntry = VarianceStackEntryIn<'static>;
 
 pub(crate) const MAX_SERIALIZATION_LEVEL: u32 = 2;
 
@@ -1094,11 +1140,12 @@ static NEXT_CHECKER_ID: AtomicU32 = AtomicU32::new(0);
 /// Go `symbolTableID` (symbolaccessibility.go); the `stKind*` constants live with the printer port.
 pub type SymbolTableID = u64;
 
-pub struct Checker {
+pub struct CheckerIn<'c> {
+    pub(crate) cx: Cx<'c>,
     pub id: u32,
     pub(crate) program: &'static dyn Program,
     pub(crate) compiler_options: P<CompilerOptions>,
-    pub(crate) files: &'static [P<SourceFile>],
+    pub(crate) files: &'c [P<SourceFile>],
     pub(crate) file_index_map: FxHashMap<P<SourceFile>, usize>,
     /// `source_file_and_index_of_node` (utilities.rs): (node key, file key, file index); key 0 is an empty slot.
     pub(crate) node_file_cache: Vec<(tsrs_core::ptr::PKey, tsrs_core::ptr::PKey, usize)>,
@@ -1108,11 +1155,11 @@ pub struct Checker {
     pub total_instantiation_count: u32,
     pub(crate) instantiation_count: u32,
     /// `TSRS_WORK_CENSUS` (workcensus.rs); None unless the variable is set.
-    pub(crate) census: Option<Box<crate::workcensus::Census>>,
+    pub(crate) census: Option<Box<crate::workcensus::CensusIn<'c>>>,
     /// `TSRS_UNION_CACHE` (unioncache.rs; on by default, off under Go-compatible history).
-    pub(crate) union_front_cache: crate::unioncache::UnionFrontCache,
+    pub(crate) union_front_cache: crate::unioncache::UnionFrontCacheIn<'c>,
     /// `TSRS_INFER_MEMO` (infermemo.rs; on by default, off under Go-compatible history).
-    pub(crate) infer_memo: crate::infermemo::InferMemo,
+    pub(crate) infer_memo: crate::infermemo::InferMemoIn<'c>,
     /// Calls of `add_diagnostic` and `add_suggestion_diagnostic`, duplicates included (wrapping): the inference memo
     /// stores only walks that added none.
     pub(crate) diagnostic_adds: u32,
@@ -1126,7 +1173,7 @@ pub struct Checker {
     pub(crate) too_complex_reported: rustc_hash::FxHashSet<(P<SourceFile>, u64)>,
     /// Calls of `check_expression_ex`, each of which resets `instantiation_count` (wrapping; the inference memo).
     pub(crate) expression_checks: u32,
-    pub(crate) instantiation_stack: Vec<P<Type>>,
+    pub(crate) instantiation_stack: Vec<Ptr<'c, TypeIn<'c>>>,
     pub(crate) conditional_constraint_depth: u32,
     pub(crate) inline_level: u32,
     pub(crate) serialization_level: u32,
@@ -1139,12 +1186,12 @@ pub struct Checker {
     pub(crate) statements_checked_in_pieces: Option<P<SourceFile>>,
     /// tsrs-only: the type parameter and property name of element `i` of every tuple target
     /// (`create_tuple_target_type`).
-    pub(crate) tuple_elements: Vec<(P<Type>, &'static str)>,
+    pub(crate) tuple_elements: Vec<(Ptr<'c, TypeIn<'c>>, &'static str)>,
     /// tsrs-only: type references whose type-argument constraint check was reached while this checker computed a type
     /// in a file it had not started checking (`defer_type_argument_constraints`), by file. Run when this checker checks
     /// the file; dropped with the checker otherwise.
     pub(crate) deferred_type_argument_checks: FxHashMap<P<SourceFile>, Vec<P<Node>>>,
-    pub(crate) variance_type_parameter: Option<P<Type>>,
+    pub(crate) variance_type_parameter: Option<Ptr<'c, TypeIn<'c>>>,
     pub(crate) language_version: ScriptTarget,
     pub(crate) module_kind: ModuleKind,
     pub(crate) module_resolution_kind: ModuleResolutionKind,
@@ -1162,35 +1209,40 @@ pub struct Checker {
     pub(crate) exact_optional_property_types: bool,
     pub(crate) can_collect_symbol_alias_accessibility_data: bool,
     pub(crate) was_canceled: bool,
-    pub(crate) array_variances: &'static [VarianceFlags],
+    pub(crate) array_variances: &'c [VarianceFlags],
     pub(crate) globals: P<SymbolTable>,
-    pub(crate) string_literal_types: StringLiteralTypes,
-    pub(crate) number_literal_types: FxHashMap<Number, P<Type>>,
-    pub(crate) nan_type: Option<P<Type>>,
-    pub(crate) bigint_literal_types: FxHashMap<PseudoBigInt, P<Type>>,
-    pub(crate) enum_literal_types: FxHashMap<EnumLiteralKey, P<Type>>,
-    pub(crate) enum_nan_literal_types: FxHashMap<P<Symbol>, P<Type>>,
-    pub(crate) indexed_access_types: crate::basedmap::Based<PackedMap<CacheHashKey, P<Type>>>,
+    pub(crate) string_literal_types: StringLiteralTypesIn<'c>,
+    pub(crate) number_literal_types: FxHashMap<Number, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) nan_type: Option<Ptr<'c, TypeIn<'c>>>,
+    pub(crate) bigint_literal_types: FxHashMap<PseudoBigInt, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) enum_literal_types: FxHashMap<EnumLiteralKey, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) enum_nan_literal_types: FxHashMap<P<Symbol>, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) indexed_access_types:
+        crate::basedmap::BasedIn<'c, PackedMap<CacheHashKey, Ptr<'c, TypeIn<'c>>>>,
     /// `get_indexed_access_type_by_union_memoized` (`checker_13.rs`).
-    pub(crate) indexed_access_union_memo: FxHashMap<(P<Type>, P<Type>, u32), Option<P<Type>>>,
-    pub(crate) template_literal_types: PackedMap<CacheHashKey, P<Type>>,
-    pub(crate) string_mapping_types: FxHashMap<StringMappingKey, P<Type>>,
-    pub(crate) unique_es_symbol_types: FxHashMap<P<Symbol>, P<Type>>,
+    pub(crate) indexed_access_union_memo:
+        FxHashMap<(Ptr<'c, TypeIn<'c>>, Ptr<'c, TypeIn<'c>>, u32), Option<Ptr<'c, TypeIn<'c>>>>,
+    pub(crate) template_literal_types: PackedMap<CacheHashKey, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) string_mapping_types: FxHashMap<StringMappingKeyIn<'c>, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) unique_es_symbol_types: FxHashMap<P<Symbol>, Ptr<'c, TypeIn<'c>>>,
     pub(crate) this_expando_kinds: FxHashMap<P<Symbol>, ThisAssignmentDeclarationKind>,
     pub(crate) this_expando_locations: FxHashMap<P<Symbol>, Option<P<Node>>>,
-    pub(crate) subtype_reduction_cache: FxHashMap<CacheHashKey, &'static [P<Type>]>,
-    pub(crate) cached_types: FxHashMap<CachedTypeKey, P<Type>>,
-    pub(crate) cached_signatures: PackedMap<CachedSignatureKey, P<Signature>>,
+    pub(crate) subtype_reduction_cache: FxHashMap<CacheHashKey, &'c [Ptr<'c, TypeIn<'c>>]>,
+    pub(crate) cached_types: FxHashMap<CachedTypeKey, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) cached_signatures: PackedMap<CachedSignatureKeyIn<'c>, Ptr<'c, SignatureIn<'c>>>,
     pub(crate) undefined_properties: FxHashMap<P<Symbol>, P<Symbol>>,
-    pub(crate) narrowed_types: FxHashMap<NarrowedTypeKey, P<Type>>,
-    pub(crate) assignment_reduced_types: FxHashMap<AssignmentReducedKey, P<Type>>,
-    pub(crate) discriminated_contextual_types: FxHashMap<DiscriminatedContextualTypeKey, P<Type>>,
-    pub(crate) instantiation_expression_types: FxHashMap<InstantiationExpressionKey, P<Type>>,
-    pub(crate) substitution_types: FxHashMap<SubstitutionTypeKey, P<Type>>,
-    pub(crate) reverse_mapped_cache: FxHashMap<ReverseMappedTypeKey, Option<P<Type>>>, // Go stores nil results (lookup uses comma-ok)
-    pub(crate) reverse_homomorphic_mapped_cache: FxHashMap<ReverseMappedTypeKey, P<Type>>,
-    pub(crate) iteration_types_cache: FxHashMap<IterationTypesKey, IterationTypes>,
-    pub(crate) marker_types: Set<P<Type>>,
+    pub(crate) narrowed_types: FxHashMap<NarrowedTypeKeyIn<'c>, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) assignment_reduced_types: FxHashMap<AssignmentReducedKey, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) discriminated_contextual_types:
+        FxHashMap<DiscriminatedContextualTypeKey, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) instantiation_expression_types:
+        FxHashMap<InstantiationExpressionKey, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) substitution_types: FxHashMap<SubstitutionTypeKey, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) reverse_mapped_cache: FxHashMap<ReverseMappedTypeKey, Option<Ptr<'c, TypeIn<'c>>>>, // Go stores nil results (lookup uses comma-ok)
+    pub(crate) reverse_homomorphic_mapped_cache:
+        FxHashMap<ReverseMappedTypeKey, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) iteration_types_cache: FxHashMap<IterationTypesKey, IterationTypesIn<'c>>,
+    pub(crate) marker_types: Set<Ptr<'c, TypeIn<'c>>>,
     pub(crate) resolving_explicit_type_of_symbol: Set<P<Symbol>>,
     pub(crate) constructor_or_function_checked: Set<P<Symbol>>,
     pub(crate) undefined_symbol: P<Symbol>,
@@ -1198,73 +1250,90 @@ pub struct Checker {
     pub(crate) require_symbol: P<Symbol>,
     pub(crate) unknown_symbol: P<Symbol>,
     pub(crate) unresolved_symbols: FxHashMap<String, P<Symbol>>,
-    pub(crate) error_types: PackedMap<CacheHashKey, P<Type>>,
+    pub(crate) error_types: PackedMap<CacheHashKey, Ptr<'c, TypeIn<'c>>>,
     module_symbols: FxHashMap<P<Node>, P<Symbol>>,
     /// `Program::get_source_file_for_resolved_module` by the address and length of the resolved file name (the
     /// resolver's string, alive and unchanged as long as the program): `resolve_external_module`.
     pub(crate) resolved_module_source_files: FxHashMap<(usize, usize), Option<P<SourceFile>>>,
     pub(crate) global_this_symbol: P<Symbol>,
-    pub(crate) symbol_table_alias_cache: FxHashMap<SymbolTableID, &'static [P<Symbol>]>,
+    pub(crate) symbol_table_alias_cache: FxHashMap<SymbolTableID, &'c [P<Symbol>]>,
     pub(crate) class_expression_name_tables: FxHashMap<NodeId, P<SymbolTable>>,
     /// Go `resolveName = c.createNameResolver().Resolve`; call through `resolve_name`.
-    name_resolver: P<NameResolver<Checker>>,
+    name_resolver: Ptr<'c, NameResolver<CheckerIn<'c>>>,
     /// Go `resolveNameForSymbolSuggestion`; call through `resolve_name_for_symbol_suggestion`.
-    name_resolver_for_suggestion: P<NameResolver<Checker>>,
-    pub(crate) tuple_types: crate::basedmap::Based<PackedMap<CacheHashKey, P<Type>>>,
-    pub(crate) union_types: crate::basedmap::Based<PackedMap<CacheHashKey, P<Type>>>,
-    pub(crate) union_of_union_types:
-        crate::basedmap::Based<FxHashMap<UnionOfUnionKey, P<Type>>, UnionOfUnionKey>,
-    pub(crate) intersection_types: crate::basedmap::Based<PackedMap<CacheHashKey, P<Type>>>,
-    pub(crate) properties_types: FxHashMap<PropertiesTypesKey, P<Type>>,
+    name_resolver_for_suggestion: Ptr<'c, NameResolver<CheckerIn<'c>>>,
+    pub(crate) tuple_types:
+        crate::basedmap::BasedIn<'c, PackedMap<CacheHashKey, Ptr<'c, TypeIn<'c>>>>,
+    pub(crate) union_types:
+        crate::basedmap::BasedIn<'c, PackedMap<CacheHashKey, Ptr<'c, TypeIn<'c>>>>,
+    pub(crate) union_of_union_types: crate::basedmap::BasedIn<
+        'c,
+        FxHashMap<UnionOfUnionKey, Ptr<'c, TypeIn<'c>>>,
+        UnionOfUnionKey,
+    >,
+    pub(crate) intersection_types:
+        crate::basedmap::BasedIn<'c, PackedMap<CacheHashKey, Ptr<'c, TypeIn<'c>>>>,
+    pub(crate) properties_types: FxHashMap<PropertiesTypesKey, Ptr<'c, TypeIn<'c>>>,
     pub(crate) diagnostics: ast::DiagnosticsCollection,
     pub(crate) suggestion_diagnostics: ast::DiagnosticsCollection,
     pub(crate) merged_symbols: crate::merged_symbols::MergedSymbols,
     pub(crate) merged_exports_checked: Set<P<Symbol>>,
     pub(crate) factory: ast::NodeFactory,
-    pub(crate) node_links: LinkStore<Node, NodeLinks>,
-    pub(crate) signature_links: NodeValueLinkStore<SignatureLinks>,
-    pub(crate) symbol_node_links: NodeLinkStore<SymbolNodeLinks>,
-    pub(crate) type_node_links: NodeValueLinkStore<TypeNodeLinks>,
-    pub(crate) enum_member_links: LinkStore<Node, EnumMemberLinks>,
-    pub(crate) assertion_links: LinkStore<Node, AssertionLinks>,
-    pub(crate) array_literal_links: LinkStore<Node, ArrayLiteralLinks>,
-    pub(crate) switch_statement_links: LinkStore<Node, SwitchStatementLinks>,
-    pub(crate) jsx_element_links: LinkStore<Node, JsxElementLinks>,
-    pub(crate) computed_name_links: LinkStore<Node, ComputedNameNodeLinks>,
+    pub(crate) node_links: LinkStoreIn<'c, Node, NodeLinks>,
+    pub(crate) signature_links: NodeValueLinkStoreIn<'c, SignatureLinksIn<'c>>,
+    pub(crate) symbol_node_links: NodeLinkStoreIn<'c, SymbolNodeLinks>,
+    pub(crate) type_node_links: NodeValueLinkStoreIn<'c, TypeNodeLinksIn<'c>>,
+    pub(crate) enum_member_links: LinkStoreIn<'c, Node, EnumMemberLinks>,
+    pub(crate) assertion_links: LinkStoreIn<'c, Node, AssertionLinksIn<'c>>,
+    pub(crate) array_literal_links: LinkStoreIn<'c, Node, ArrayLiteralLinks>,
+    pub(crate) switch_statement_links: LinkStoreIn<'c, Node, SwitchStatementLinksIn<'c>>,
+    pub(crate) jsx_element_links: LinkStoreIn<'c, Node, JsxElementLinksIn<'c>>,
+    pub(crate) computed_name_links: LinkStoreIn<'c, Node, ComputedNameNodeLinks>,
     pub(crate) symbol_reference_links: SymbolReferenceLinkStore,
-    pub(crate) value_symbol_links: SymbolArenaLinkStore<ValueSymbolLinks>,
-    pub(crate) mapped_symbol_links: LinkStore<Symbol, MappedSymbolLinks>,
-    pub(crate) deferred_symbol_links: LinkStore<Symbol, DeferredSymbolLinks>,
-    pub(crate) alias_symbol_links: LinkStore<Symbol, AliasSymbolLinks>,
-    pub(crate) module_symbol_links: LinkStore<Symbol, ModuleSymbolLinks>,
-    pub(crate) late_bound_links: LinkStore<Symbol, LateBoundLinks>,
-    pub(crate) export_type_links: LinkStore<Symbol, ExportTypeLinks>,
-    pub(crate) members_and_exports_links: LinkStore<Symbol, MembersAndExportsLinks>,
-    pub(crate) type_alias_links: LinkStore<Symbol, TypeAliasLinks>,
-    pub(crate) declared_type_links: LinkStore<Symbol, DeclaredTypeLinks>,
-    pub(crate) spread_links: LinkStore<Symbol, SpreadLinks>,
-    pub(crate) variance_links: LinkStore<Symbol, VarianceLinks>,
-    pub(crate) reverse_mapped_symbol_links: LinkStore<Symbol, ReverseMappedSymbolLinks>,
-    pub(crate) marked_assignment_symbol_links: LinkStore<Symbol, MarkedAssignmentSymbolLinks>,
-    pub(crate) symbol_container_links: LinkStore<Symbol, ContainingSymbolLinks>,
-    pub(crate) source_file_links: LinkStore<SourceFile, SourceFileLinks>,
+    pub(crate) value_symbol_links: SymbolArenaLinkStoreIn<'c, ValueSymbolLinksIn<'c>>,
+    pub(crate) mapped_symbol_links: LinkStoreIn<'c, Symbol, MappedSymbolLinksIn<'c>>,
+    pub(crate) deferred_symbol_links: LinkStoreIn<'c, Symbol, DeferredSymbolLinksIn<'c>>,
+    pub(crate) alias_symbol_links: LinkStoreIn<'c, Symbol, AliasSymbolLinks>,
+    pub(crate) module_symbol_links: LinkStoreIn<'c, Symbol, ModuleSymbolLinks>,
+    pub(crate) late_bound_links: LinkStoreIn<'c, Symbol, LateBoundLinks>,
+    pub(crate) export_type_links: LinkStoreIn<'c, Symbol, ExportTypeLinks>,
+    pub(crate) members_and_exports_links: LinkStoreIn<'c, Symbol, MembersAndExportsLinks>,
+    pub(crate) type_alias_links: LinkStoreIn<'c, Symbol, TypeAliasLinksIn<'c>>,
+    pub(crate) declared_type_links: LinkStoreIn<'c, Symbol, DeclaredTypeLinksIn<'c>>,
+    pub(crate) spread_links: LinkStoreIn<'c, Symbol, SpreadLinks>,
+    pub(crate) variance_links: LinkStoreIn<'c, Symbol, VarianceLinks>,
+    pub(crate) reverse_mapped_symbol_links: LinkStoreIn<'c, Symbol, ReverseMappedSymbolLinksIn<'c>>,
+    pub(crate) marked_assignment_symbol_links: LinkStoreIn<'c, Symbol, MarkedAssignmentSymbolLinks>,
+    pub(crate) symbol_container_links: LinkStoreIn<'c, Symbol, ContainingSymbolLinksIn<'c>>,
+    pub(crate) source_file_links: LinkStoreIn<'c, SourceFile, SourceFileLinksIn<'c>>,
     pub(crate) reg_exp_scanner: Option<Box<Scanner>>,
-    pub(crate) pattern_for_type: FxHashMap<P<Type>, P<Node>>,
-    pub(crate) lazy_member_tables:
-        crate::basedmap::Based<FxHashMap<P<Type>, P<LazyMemberTable>>, P<Type>>,
+    pub(crate) pattern_for_type: FxHashMap<Ptr<'c, TypeIn<'c>>, P<Node>>,
+    pub(crate) lazy_member_tables: crate::basedmap::BasedIn<
+        'c,
+        FxHashMap<Ptr<'c, TypeIn<'c>>, Ptr<'c, LazyMemberTableIn<'c>>>,
+        Ptr<'c, TypeIn<'c>>,
+    >,
     /// Per generic target, what `prepare_lazy_members` learned about its declared members for good
     /// (`lazy_unaffected_members`).
-    pub(crate) lazy_unaffected: FxHashMap<P<Type>, crate::checker_09::LazyUnaffected>,
+    pub(crate) lazy_unaffected: FxHashMap<Ptr<'c, TypeIn<'c>>, crate::checker_09::LazyUnaffected>,
     // Go `StructuredType.objectTypeWithoutAbstractConstructSignatures`: set only by the node builder, for few types,
     // so kept here instead of in every object, union and intersection type.
-    pub(crate) object_types_without_abstract_construct_signatures: FxHashMap<P<Type>, P<Type>>,
+    pub(crate) object_types_without_abstract_construct_signatures:
+        FxHashMap<Ptr<'c, TypeIn<'c>>, Ptr<'c, TypeIn<'c>>>,
     // Go `StructuredType.resolvedBaseConstraint` (see `resolved_base_constraint_of`).
-    pub(crate) structured_type_base_constraints: FxHashMap<P<Type>, P<Type>>,
+    pub(crate) structured_type_base_constraints:
+        FxHashMap<Ptr<'c, TypeIn<'c>>, Ptr<'c, TypeIn<'c>>>,
     // Go `ObjectType.instantiations` of object types that are not interfaces or tuples (see `ObjectType`).
-    pub(crate) object_type_instantiations:
-        crate::basedmap::Based<FxHashMap<P<Type>, PackedMap<CacheHashKey, P<Type>>>, P<Type>>,
-    pub(crate) lazy_mapped_tables:
-        crate::basedmap::Based<FxHashMap<P<Type>, std::rc::Rc<LazyMappedTable>>, P<Type>>,
+    pub(crate) object_type_instantiations: crate::basedmap::BasedIn<
+        'c,
+        FxHashMap<Ptr<'c, TypeIn<'c>>, PackedMap<CacheHashKey, Ptr<'c, TypeIn<'c>>>>,
+        Ptr<'c, TypeIn<'c>>,
+    >,
+    pub(crate) lazy_mapped_tables: crate::basedmap::BasedIn<
+        'c,
+        FxHashMap<Ptr<'c, TypeIn<'c>>, std::rc::Rc<LazyMappedTableIn<'c>>>,
+        Ptr<'c, TypeIn<'c>>,
+    >,
     /// `tsrs_core::lazymembers::enabled()` (`--fast` / `--lazyMembers`; `TSRS_LAZY_MEMBERS` overrides the preset): no lazy
     /// table is created when false.
     pub(crate) lazy_members: bool,
@@ -1302,167 +1371,169 @@ pub struct Checker {
     )]
     pub(crate) unmatched_found_pool: Vec<Vec<Option<Option<P<Symbol>>>>>,
     /// Reused buffers for `some_property_reduces_to_never` (`checker_11.rs`), one per nested call.
-    pub(crate) name_counts_pool: Vec<crate::checker_11::NameCounts>,
+    pub(crate) name_counts_pool: Vec<crate::checker_11::NameCountsIn<'c>>,
     /// `contextual_property_type_of_large_union` (`checker_15.rs`): per (union, name hash), the name, the
     /// `members_reset_epoch` it was computed in and the positions of the constituents that can contribute.
     pub(crate) contextual_relevant:
-        FxHashMap<(P<Type>, u32), Vec<(&'static str, u32, std::rc::Rc<[u32]>)>>,
+        FxHashMap<(Ptr<'c, TypeIn<'c>>, u32), Vec<(&'static str, u32, std::rc::Rc<[u32]>)>>,
     /// `discriminant_property_types` (`relater_1.rs`): per (union, name hash), the name, the
     /// `members_reset_epoch` it was computed in and, by constituent, the property type when known for good.
-    pub(crate) discriminant_property_types:
-        FxHashMap<(P<Type>, u32), Vec<(&'static str, u32, std::rc::Rc<[Option<Option<P<Type>>>]>)>>,
+    pub(crate) discriminant_property_types: FxHashMap<
+        (Ptr<'c, TypeIn<'c>>, u32),
+        Vec<(&'static str, u32, std::rc::Rc<[Option<Option<Ptr<'c, TypeIn<'c>>>>]>)>,
+    >,
     /// `constituent_flags` (`checker_13.rs`): the flags of the constituents of a large union or intersection,
     /// nested ones included.
-    pub(crate) constituent_flags: FxHashMap<P<Type>, TypeFlags>,
+    pub(crate) constituent_flags: FxHashMap<Ptr<'c, TypeIn<'c>>, TypeFlags>,
     /// `intersection_recursion_ids` (`relater_1.rs`): the recursion identities of an intersection's
     /// constituents.
-    pub(crate) intersection_recursion_ids: FxHashMap<P<Type>, &'static [u64]>,
+    pub(crate) intersection_recursion_ids: FxHashMap<Ptr<'c, TypeIn<'c>>, &'c [u64]>,
     /// Bumped whenever a type's resolved members are reset (`get_base_types`, `canonicalize_base_type_cycles`).
     pub(crate) members_reset_epoch: u32,
     /// Structured type member resolutions in progress: while any is, a member table may be incomplete.
     pub(crate) members_resolving: u32,
     /// The last `program.get_emit_module_format_of_file` answer (`emit_module_format_of_file`).
     pub(crate) last_emit_module_format: Option<(P<SourceFile>, ModuleKind)>,
-    pub(crate) context_free_types: FxHashMap<P<Node>, P<Type>>,
-    pub(crate) any_type: P<Type>,
-    pub(crate) auto_type: P<Type>,
-    pub(crate) wildcard_type: P<Type>,
-    pub(crate) blocked_string_type: P<Type>,
-    pub(crate) error_type: P<Type>,
-    pub(crate) unresolved_type: P<Type>,
-    pub(crate) non_inferrable_any_type: P<Type>,
-    pub(crate) intrinsic_marker_type: P<Type>,
-    pub(crate) unknown_type: P<Type>,
-    pub(crate) undefined_type: P<Type>,
-    pub(crate) undefined_widening_type: P<Type>,
-    pub(crate) missing_type: P<Type>,
-    pub(crate) undefined_or_missing_type: P<Type>,
-    pub(crate) optional_type: P<Type>,
-    pub(crate) null_type: P<Type>,
-    pub(crate) null_widening_type: P<Type>,
-    pub string_type: P<Type>,
-    pub number_type: P<Type>,
-    pub(crate) bigint_type: P<Type>,
-    pub(crate) regular_false_type: P<Type>,
-    pub(crate) false_type: P<Type>,
-    pub(crate) regular_true_type: P<Type>,
-    pub(crate) true_type: P<Type>,
-    pub boolean_type: P<Type>,
-    pub(crate) es_symbol_type: P<Type>,
-    pub void_type: P<Type>,
-    pub(crate) never_type: P<Type>,
-    pub(crate) silent_never_type: P<Type>,
-    pub(crate) implicit_never_type: P<Type>,
-    pub(crate) unreachable_never_type: P<Type>,
-    pub(crate) non_primitive_type: P<Type>,
-    pub(crate) string_or_number_type: P<Type>,
-    pub(crate) string_number_symbol_type: P<Type>,
-    pub(crate) number_or_big_int_type: P<Type>,
-    pub(crate) template_constraint_type: P<Type>,
-    pub(crate) numeric_string_type: P<Type>,
-    pub(crate) unique_literal_type: P<Type>,
-    pub(crate) unique_literal_mapper: P<TypeMapper>,
+    pub(crate) context_free_types: FxHashMap<P<Node>, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) any_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) auto_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) wildcard_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) blocked_string_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) error_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) unresolved_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) non_inferrable_any_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) intrinsic_marker_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) unknown_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) undefined_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) undefined_widening_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) missing_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) undefined_or_missing_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) optional_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) null_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) null_widening_type: Ptr<'c, TypeIn<'c>>,
+    pub string_type: Ptr<'c, TypeIn<'c>>,
+    pub number_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) bigint_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) regular_false_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) false_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) regular_true_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) true_type: Ptr<'c, TypeIn<'c>>,
+    pub boolean_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) es_symbol_type: Ptr<'c, TypeIn<'c>>,
+    pub void_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) never_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) silent_never_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) implicit_never_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) unreachable_never_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) non_primitive_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) string_or_number_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) string_number_symbol_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) number_or_big_int_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) template_constraint_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) numeric_string_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) unique_literal_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) unique_literal_mapper: Ptr<'c, TypeMapper>,
     pub(crate) reliability_flags: RelationComparisonResult,
-    pub(crate) report_unreliable_mapper: P<TypeMapper>,
-    pub(crate) report_unmeasurable_mapper: P<TypeMapper>,
-    pub(crate) restrictive_mapper: P<TypeMapper>,
-    pub(crate) permissive_mapper: P<TypeMapper>,
-    pub(crate) empty_object_type: P<Type>,
-    pub(crate) empty_jsx_object_type: P<Type>,
-    pub(crate) empty_fresh_jsx_object_type: P<Type>,
-    pub(crate) empty_type_literal_type: P<Type>,
-    pub(crate) unknown_empty_object_type: P<Type>,
-    pub(crate) unknown_union_type: P<Type>,
-    pub(crate) empty_generic_type: P<Type>,
-    pub(crate) any_function_type: P<Type>,
-    pub(crate) no_constraint_type: P<Type>,
-    pub(crate) circular_constraint_type: P<Type>,
-    pub(crate) resolving_default_type: P<Type>,
-    pub(crate) marker_super_type: P<Type>,
-    pub(crate) marker_sub_type: P<Type>,
-    pub(crate) marker_other_type: P<Type>,
-    pub(crate) marker_super_type_for_check: P<Type>,
-    pub(crate) marker_sub_type_for_check: P<Type>,
-    pub(crate) no_type_predicate: P<TypePredicate>,
-    pub(crate) any_signature: P<Signature>,
-    pub(crate) unknown_signature: P<Signature>,
-    pub(crate) resolving_signature: P<Signature>,
-    pub(crate) silent_never_signature: P<Signature>,
+    pub(crate) report_unreliable_mapper: Ptr<'c, TypeMapper>,
+    pub(crate) report_unmeasurable_mapper: Ptr<'c, TypeMapper>,
+    pub(crate) restrictive_mapper: Ptr<'c, TypeMapper>,
+    pub(crate) permissive_mapper: Ptr<'c, TypeMapper>,
+    pub(crate) empty_object_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) empty_jsx_object_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) empty_fresh_jsx_object_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) empty_type_literal_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) unknown_empty_object_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) unknown_union_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) empty_generic_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) any_function_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) no_constraint_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) circular_constraint_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) resolving_default_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) marker_super_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) marker_sub_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) marker_other_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) marker_super_type_for_check: Ptr<'c, TypeIn<'c>>,
+    pub(crate) marker_sub_type_for_check: Ptr<'c, TypeIn<'c>>,
+    pub(crate) no_type_predicate: Ptr<'c, TypePredicateIn<'c>>,
+    pub(crate) any_signature: Ptr<'c, SignatureIn<'c>>,
+    pub(crate) unknown_signature: Ptr<'c, SignatureIn<'c>>,
+    pub(crate) resolving_signature: Ptr<'c, SignatureIn<'c>>,
+    pub(crate) silent_never_signature: Ptr<'c, SignatureIn<'c>>,
     pub(crate) cached_arguments_referenced: FxHashMap<P<Node>, bool>,
-    pub(crate) enum_number_index_info: P<IndexInfo>,
-    pub(crate) any_base_type_index_info: P<IndexInfo>,
+    pub(crate) enum_number_index_info: Ptr<'c, IndexInfoIn<'c>>,
+    pub(crate) any_base_type_index_info: Ptr<'c, IndexInfoIn<'c>>,
     pub(crate) pattern_ambient_modules: Vec<P<ast::PatternAmbientModule>>,
     pub(crate) pattern_ambient_module_augmentations: Option<P<SymbolTable>>,
     pub(crate) pattern_ambient_module_augmentation_targets: Option<P<SymbolTable>>,
-    pub(crate) module_import_attributes_types: FxHashMap<P<Symbol>, P<Type>>,
-    pub(crate) global_object_type: P<Type>,
-    pub(crate) global_function_type: P<Type>,
-    pub(crate) global_callable_function_type: P<Type>,
-    pub(crate) global_newable_function_type: P<Type>,
-    pub(crate) global_array_type: P<Type>,
-    pub(crate) global_readonly_array_type: P<Type>,
-    pub(crate) global_string_type: P<Type>,
-    pub(crate) global_number_type: P<Type>,
-    pub(crate) global_boolean_type: P<Type>,
-    pub global_reg_exp_type: P<Type>,
-    pub(crate) global_this_type: P<Type>,
-    pub(crate) any_array_type: P<Type>,
-    pub(crate) auto_array_type: P<Type>,
-    pub(crate) any_readonly_array_type: P<Type>,
-    pub(crate) deferred_global_import_meta_expression_type: Option<P<Type>>,
+    pub(crate) module_import_attributes_types: FxHashMap<P<Symbol>, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) global_object_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) global_function_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) global_callable_function_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) global_newable_function_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) global_array_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) global_readonly_array_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) global_string_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) global_number_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) global_boolean_type: Ptr<'c, TypeIn<'c>>,
+    pub global_reg_exp_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) global_this_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) any_array_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) auto_array_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) any_readonly_array_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) deferred_global_import_meta_expression_type: Option<Ptr<'c, TypeIn<'c>>>,
     pub(crate) contextual_binding_patterns: Vec<P<Node>>,
-    pub(crate) empty_string_type: P<Type>,
-    pub(crate) zero_type: P<Type>,
-    pub(crate) zero_big_int_type: P<Type>,
-    pub(crate) typeof_type: P<Type>,
-    pub(crate) type_resolutions: Vec<TypeResolution>,
+    pub(crate) empty_string_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) zero_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) zero_big_int_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) typeof_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) type_resolutions: Vec<TypeResolutionIn<'c>>,
     // Canonical base-type cycles (`canonicalize_base_type_cycles`): first resolutions of base types in progress, the
     // types they resolved, and the ones found circular.
     pub(crate) base_types_depth: u32,
-    pub(crate) base_types_resolved_log: Vec<P<Type>>,
-    pub(crate) base_types_circular: Vec<P<Type>>,
+    pub(crate) base_types_resolved_log: Vec<Ptr<'c, TypeIn<'c>>>,
+    pub(crate) base_types_circular: Vec<Ptr<'c, TypeIn<'c>>>,
     pub(crate) resolution_start: usize,
-    pub(crate) variance_stack: Vec<VarianceStackEntry>,
+    pub(crate) variance_stack: Vec<VarianceStackEntryIn<'c>>,
     pub(crate) call_resolution_stack: Vec<P<Node>>,
     pub(crate) apparent_argument_count: Option<usize>,
     pub(crate) last_get_combined_node_flags_node: Option<P<Node>>,
     pub(crate) last_get_combined_node_flags_result: NodeFlags,
     pub(crate) last_get_combined_modifier_flags_node: Option<P<Node>>,
     pub(crate) last_get_combined_modifier_flags_result: ModifierFlags,
-    pub(crate) freeinference_state: Option<P<InferenceState>>,
-    pub(crate) free_flow_state: Option<P<FlowState>>,
-    pub(crate) flow_loop_cache: FxHashMap<FlowLoopKey, P<Type>>,
-    pub(crate) flow_loop_stack: Vec<FlowLoopInfo>,
-    pub(crate) shared_flows: Vec<SharedFlow>,
-    pub(crate) antecedent_types: Vec<P<Type>>,
+    pub(crate) freeinference_state: Option<Ptr<'c, InferenceStateIn<'c>>>,
+    pub(crate) free_flow_state: Option<Ptr<'c, FlowStateIn<'c>>>,
+    pub(crate) flow_loop_cache: FxHashMap<FlowLoopKey, Ptr<'c, TypeIn<'c>>>,
+    pub(crate) flow_loop_stack: Vec<FlowLoopInfoIn<'c>>,
+    pub(crate) shared_flows: Vec<SharedFlowIn<'c>>,
+    pub(crate) antecedent_types: Vec<Ptr<'c, TypeIn<'c>>>,
     pub(crate) flow_analysis_disabled: bool,
     pub(crate) flow_invocation_count: u32,
-    pub(crate) flow_type_cache: Option<FxHashMap<P<Node>, P<Type>>>, // Go nil map, saved/restored as a whole
+    pub(crate) flow_type_cache: Option<FxHashMap<P<Node>, Ptr<'c, TypeIn<'c>>>>, // Go nil map, saved/restored as a whole
     /// The flow memo (flowmemo.rs). Boxed: the checker's hot fields keep their offsets.
-    pub(crate) flow_memo: Box<crate::flowmemo::FlowMemo>,
+    pub(crate) flow_memo: Box<crate::flowmemo::FlowMemoIn<'c>>,
     pub(crate) last_flow_node: Option<P<FlowNode>>,
     pub(crate) last_flow_node_reachable: bool,
     pub(crate) flow_node_reachable: FxHashMap<P<FlowNode>, bool>,
     pub(crate) flow_node_post_super: FxHashMap<P<FlowNode>, bool>,
     pub(crate) renamed_binding_elements_in_types: Vec<P<Node>>,
-    pub(crate) contextual_infos: Vec<ContextualInfo>,
-    pub(crate) inference_context_infos: Vec<InferenceContextInfo>,
-    pub(crate) awaited_type_stack: Vec<P<Type>>,
-    pub(crate) reverse_mapped_source_stack: Vec<P<Type>>,
-    pub(crate) reverse_mapped_target_stack: Vec<P<Type>>,
+    pub(crate) contextual_infos: Vec<ContextualInfoIn<'c>>,
+    pub(crate) inference_context_infos: Vec<InferenceContextInfoIn<'c>>,
+    pub(crate) awaited_type_stack: Vec<Ptr<'c, TypeIn<'c>>>,
+    pub(crate) reverse_mapped_source_stack: Vec<Ptr<'c, TypeIn<'c>>>,
+    pub(crate) reverse_mapped_target_stack: Vec<Ptr<'c, TypeIn<'c>>>,
     pub(crate) reverse_expanding_flags: ExpandingFlags,
-    pub(crate) free_relater: Option<P<Relater>>,
-    pub(crate) subtype_relation: P<Relation>,
-    pub(crate) strict_subtype_relation: P<Relation>,
-    pub(crate) assignable_relation: P<Relation>,
-    pub(crate) comparable_relation: P<Relation>,
-    pub(crate) identity_relation: P<Relation>,
+    pub(crate) free_relater: Option<Ptr<'c, RelaterIn<'c>>>,
+    pub(crate) subtype_relation: Ptr<'c, Relation>,
+    pub(crate) strict_subtype_relation: Ptr<'c, Relation>,
+    pub(crate) assignable_relation: Ptr<'c, Relation>,
+    pub(crate) comparable_relation: Ptr<'c, Relation>,
+    pub(crate) identity_relation: Ptr<'c, Relation>,
     pub(crate) enum_relation: FxHashMap<EnumRelationKey, RelationComparisonResult>,
-    get_global_es_symbol_type_cache: Option<P<Type>>,
-    get_global_big_int_type_cache: Option<P<Type>>,
-    get_global_import_meta_type_cache: Option<P<Type>>,
-    get_global_import_attributes_type_cache: Option<P<Type>>,
-    get_global_import_attributes_type_checked_cache: Option<P<Type>>,
+    get_global_es_symbol_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_big_int_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_import_meta_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_import_attributes_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_import_attributes_type_checked_cache: Option<Ptr<'c, TypeIn<'c>>>,
     #[expect(
         clippy::option_option,
         reason = "The outer option records whether a result is available; the inner option records an absent value."
@@ -1473,8 +1544,8 @@ pub struct Checker {
         reason = "The outer option records whether a result is available; the inner option records an absent value."
     )]
     get_global_extract_symbol_cache: Option<Option<P<Symbol>>>,
-    get_global_disposable_type_cache: Option<P<Type>>,
-    get_global_async_disposable_type_cache: Option<P<Type>>,
+    get_global_disposable_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_async_disposable_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
     #[expect(
         clippy::option_option,
         reason = "The outer option records whether a result is available; the inner option records an absent value."
@@ -1495,7 +1566,7 @@ pub struct Checker {
         reason = "The outer option records whether a result is available; the inner option records an absent value."
     )]
     get_global_record_symbol_cache: Option<Option<P<Symbol>>>,
-    get_global_template_strings_array_type_cache: Option<P<Type>>,
+    get_global_template_strings_array_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
     #[expect(
         clippy::option_option,
         reason = "The outer option records whether a result is available; the inner option records an absent value."
@@ -1506,12 +1577,12 @@ pub struct Checker {
         reason = "The outer option records whether a result is available; the inner option records an absent value."
     )]
     get_global_es_symbol_constructor_type_symbol_or_nil_cache: Option<Option<P<Symbol>>>,
-    get_global_import_call_options_type_cache: Option<P<Type>>,
-    get_global_import_call_options_type_checked_cache: Option<P<Type>>,
-    get_global_promise_type_cache: Option<P<Type>>,
-    get_global_promise_type_checked_cache: Option<P<Type>>,
-    get_global_promise_like_type_cache: Option<P<Type>>,
-    get_global_abstract_module_source_type_cache: Option<P<Type>>,
+    get_global_import_call_options_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_import_call_options_type_checked_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_promise_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_promise_type_checked_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_promise_like_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_abstract_module_source_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
     #[expect(
         clippy::option_option,
         reason = "The outer option records whether a result is available; the inner option records an absent value."
@@ -1527,56 +1598,56 @@ pub struct Checker {
         reason = "The outer option records whether a result is available; the inner option records an absent value."
     )]
     get_global_omit_symbol_cache: Option<Option<P<Symbol>>>,
-    get_global_iterator_type_cache: Option<P<Type>>,
-    get_global_iterable_type_cache: Option<P<Type>>,
-    get_global_iterable_type_checked_cache: Option<P<Type>>,
-    get_global_iterable_iterator_type_cache: Option<P<Type>>,
-    get_global_iterable_iterator_type_checked_cache: Option<P<Type>>,
-    get_global_iterator_object_type_cache: Option<P<Type>>,
-    get_global_generator_type_cache: Option<P<Type>>,
-    get_global_async_iterator_type_cache: Option<P<Type>>,
-    get_global_async_iterable_type_cache: Option<P<Type>>,
-    get_global_async_iterable_type_checked_cache: Option<P<Type>>,
-    get_global_async_iterable_iterator_type_cache: Option<P<Type>>,
-    get_global_async_iterable_iterator_type_checked_cache: Option<P<Type>>,
-    get_global_async_iterator_object_type_cache: Option<P<Type>>,
-    get_global_async_generator_type_cache: Option<P<Type>>,
-    get_global_iterator_yield_result_type_cache: Option<P<Type>>,
-    get_global_iterator_return_result_type_cache: Option<P<Type>>,
-    get_global_typed_property_descriptor_type_cache: Option<P<Type>>,
-    get_global_class_decorator_context_type_cache: Option<P<Type>>,
-    get_global_class_method_decorator_context_type_cache: Option<P<Type>>,
-    get_global_class_getter_decorator_context_type_cache: Option<P<Type>>,
-    get_global_class_setter_decorator_context_type_cache: Option<P<Type>>,
-    get_global_class_accessor_decorator_context_type_cache: Option<P<Type>>,
-    get_global_class_accessor_decorator_target_type_cache: Option<P<Type>>,
-    get_global_class_accessor_decorator_result_type_cache: Option<P<Type>>,
-    get_global_class_field_decorator_context_type_cache: Option<P<Type>>,
-    global_builtin_iterator_types_cache: Option<&'static [P<Type>]>,
-    global_builtin_async_iterator_types_cache: Option<&'static [P<Type>]>,
-    pub(crate) sync_iteration_types_resolver: P<IterationTypesResolver>,
-    pub(crate) async_iteration_types_resolver: P<IterationTypesResolver>,
+    get_global_iterator_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_iterable_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_iterable_type_checked_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_iterable_iterator_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_iterable_iterator_type_checked_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_iterator_object_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_generator_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_async_iterator_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_async_iterable_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_async_iterable_type_checked_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_async_iterable_iterator_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_async_iterable_iterator_type_checked_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_async_iterator_object_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_async_generator_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_iterator_yield_result_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_iterator_return_result_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_typed_property_descriptor_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_class_decorator_context_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_class_method_decorator_context_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_class_getter_decorator_context_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_class_setter_decorator_context_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_class_accessor_decorator_context_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_class_accessor_decorator_target_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_class_accessor_decorator_result_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    get_global_class_field_decorator_context_type_cache: Option<Ptr<'c, TypeIn<'c>>>,
+    global_builtin_iterator_types_cache: Option<&'c [Ptr<'c, TypeIn<'c>>]>,
+    global_builtin_async_iterator_types_cache: Option<&'c [Ptr<'c, TypeIn<'c>>]>,
+    pub(crate) sync_iteration_types_resolver: Ptr<'c, IterationTypesResolver>,
+    pub(crate) async_iteration_types_resolver: Ptr<'c, IterationTypesResolver>,
     pub(crate) jsx_namespace: String,
     pub(crate) jsx_factory_entity: Option<P<Node>>,
     pub(crate) skip_direct_inference_nodes: Set<P<Node>>,
     pub(crate) ctx: Option<Context>, // Go nil until checkSourceFile
-    pub(crate) active_mappers: Vec<P<TypeMapper>>,
-    pub(crate) active_type_mappers_caches: Vec<PackedMap<CacheHashKey, P<Type>>>,
+    pub(crate) active_mappers: Vec<Ptr<'c, TypeMapper>>,
+    pub(crate) active_type_mappers_caches: Vec<PackedMap<CacheHashKey, Ptr<'c, TypeIn<'c>>>>,
     // Mappers and inference contexts `getConditionalType` made, recycled when it returns (notes/mem-recycle.md).
-    pub(crate) scratch_mappers: Vec<P<TypeMapper>>,
-    pub(crate) scratch_contexts: Vec<P<InferenceContext>>,
+    pub(crate) scratch_mappers: Vec<Ptr<'c, TypeMapper>>,
+    pub(crate) scratch_contexts: Vec<Ptr<'c, InferenceContextIn<'c>>>,
     /// `getTailRecursionRoot` mappers with the type-argument lists made for them, recycled with `scratch_mappers`.
-    pub(crate) scratch_mapper_lists: Vec<(P<TypeMapper>, &'static [P<Type>])>,
-    pub(crate) free_type_mapper_caches: Vec<PackedMap<CacheHashKey, P<Type>>>, // Rust-only: cleared maps for reuse (Go keeps them in the slice capacity)
-    pub(crate) free_type_lists: Vec<Vec<P<Type>>>, // Rust-only: empty buffers for `instantiate_types_changed`
+    pub(crate) scratch_mapper_lists: Vec<(Ptr<'c, TypeMapper>, &'c [Ptr<'c, TypeIn<'c>>])>,
+    pub(crate) free_type_mapper_caches: Vec<PackedMap<CacheHashKey, Ptr<'c, TypeIn<'c>>>>, // Rust-only: cleared maps for reuse (Go keeps them in the slice capacity)
+    pub(crate) free_type_lists: Vec<Vec<Ptr<'c, TypeIn<'c>>>>, // Rust-only: empty buffers for `instantiate_types_changed`
     pub(crate) free_strings: Vec<String>, // Rust-only: empty buffers for text built and dropped in one call
     pub(crate) free_name_sets: Vec<FxHashSet<&'static str>>, // Rust-only: empty sets for names seen during one walk
     pub(crate) ambient_modules_once: bool, // Go sync.Once: true once ambient_modules has been computed
     pub(crate) ambient_modules: Vec<P<Symbol>>,
     pub(crate) within_unreachable_code: bool,
     pub(crate) reported_unreachable_nodes: Set<P<Node>>,
-    pub(crate) non_existent_properties: Set<NonExistentPropertyKey>,
-    pub(crate) deferred_diagnostic_callbacks: Vec<Box<dyn FnOnce(&mut Checker)>>,
+    pub(crate) non_existent_properties: Set<NonExistentPropertyKeyIn<'c>>,
+    pub(crate) deferred_diagnostic_callbacks: Vec<Box<dyn FnOnce(&mut CheckerIn<'c>) + 'c>>,
     /// tsrs-only: export tables indexed by resolved target, for `get_alias_for_symbol_in_container` (printer.rs).
     pub(crate) exports_by_target_index: FxHashMap<P<SymbolTable>, crate::printer::ExportsByTarget>,
     /// tsrs-only: the external modules by what they export, for `get_alternative_containing_modules` (printer.rs).
@@ -1587,15 +1658,15 @@ pub struct Checker {
     pub(crate) alias_cache_blockers: u32,
     /// The placeholder that `P<Type>` fields hold until Go would assign them (Go nil). Compare against it where Go
     /// tests such a field against nil (`c.globalObjectType != nil`).
-    pub(crate) unassigned_type: P<Type>,
-    pub(crate) type_to_string_nodebuilder: Option<P<NodeBuilder>>,
+    pub(crate) unassigned_type: Ptr<'c, TypeIn<'c>>,
+    pub(crate) type_to_string_nodebuilder: Option<Ptr<'c, NodeBuilderIn<'c>>>,
     /// tsrs-only: accessible-chain cache entries keyed by a node in the current emit scratch region
     /// (`forget_scratch_keyed_caches`, notes/mem-emit-regions.md).
     pub(crate) scratch_keyed_chain_cache: Vec<(P<Symbol>, AccessibleChainCacheKey)>,
-    pub(crate) emit_resolver_links: P<EmitResolverLinks>,
+    pub(crate) emit_resolver_links: Ptr<'c, EmitResolverLinks>,
     /// Rust-only context-independent helper for checker paths that still call resolver methods.
     /// File emit uses a fresh `EmitResolver` bound to its own scratch `EmitContext`.
-    pub(crate) emit_resolver: Option<P<EmitResolver>>,
+    pub(crate) emit_resolver: Option<Ptr<'c, EmitResolverIn<'c>>>,
     /// Shared graph (`tsrs_core::sharedgraph`): this checker's values for lazy fields of frozen objects.
     pub overlay: Box<tsrs_core::sharedgraph::Overlay>,
     /// Shared graph: this checker is the seed whose graph will be frozen (symbol ids are assigned eagerly).
@@ -1603,10 +1674,12 @@ pub struct Checker {
     /// Shared graph: made by `fork` from the frozen seed.
     pub is_fork: bool,
 }
+pub type Checker = CheckerIn<'static>;
 
 // checker.go:911
 /// Go `NewChecker(program, tracer)`. The tracer and the returned mutex are not ported.
 pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
+    let cx = Cx::current();
     program.bind_source_files();
 
     // Placeholders for pointer fields Go leaves nil until they are assigned below.
@@ -1615,10 +1688,10 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         Type::alloc(TypeFlags::None, ObjectFlags::None, TypeId(0), IntrinsicType::default());
     let dummy_symbol = Symbol::new(SymbolFlags::None, "");
     let dummy_mapper = new_simple_type_mapper(dummy_type, dummy_type);
-    let dummy_signature = P::new(Signature::default());
-    let dummy_index_info = P::new(IndexInfo::default());
-    let dummy_resolver = P::new(NameResolver::<Checker>::new(compiler_options, None));
-    let dummy_iteration_resolver = P::new(IterationTypesResolver {
+    let dummy_signature = cx.alloc(Signature::default());
+    let dummy_index_info = cx.alloc(IndexInfo::default());
+    let dummy_resolver = cx.alloc(NameResolver::<Checker>::new(compiler_options, None));
+    let dummy_iteration_resolver = cx.alloc(IterationTypesResolver {
         is_async: false,
         iterator_symbol_name: "",
         must_have_a_next_method_diagnostic: &diagnostics::AN_ITERATOR_MUST_HAVE_A_NEXT_METHOD,
@@ -1628,6 +1701,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
 
     let files = program.source_files();
     let mut c = Box::new(Checker {
+        cx,
         id: NEXT_CHECKER_ID.fetch_add(1, Ordering::Relaxed) + 1,
         program,
         compiler_options,
@@ -1854,7 +1928,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         marker_other_type: dummy_type,
         marker_super_type_for_check: dummy_type,
         marker_sub_type_for_check: dummy_type,
-        no_type_predicate: P::new(TypePredicate::default()),
+        no_type_predicate: cx.alloc(TypePredicate::default()),
         any_signature: dummy_signature,
         unknown_signature: dummy_signature,
         resolving_signature: dummy_signature,
@@ -1920,11 +1994,11 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         reverse_mapped_target_stack: Vec::new(),
         reverse_expanding_flags: ExpandingFlags::None,
         free_relater: None,
-        subtype_relation: P::new(Relation::default()),
-        strict_subtype_relation: P::new(Relation::default()),
-        assignable_relation: P::new(Relation::default()),
-        comparable_relation: P::new(Relation::default()),
-        identity_relation: P::new(Relation::default()),
+        subtype_relation: cx.alloc(Relation::default()),
+        strict_subtype_relation: cx.alloc(Relation::default()),
+        assignable_relation: cx.alloc(Relation::default()),
+        comparable_relation: cx.alloc(Relation::default()),
+        identity_relation: cx.alloc(Relation::default()),
         enum_relation: FxHashMap::default(),
         get_global_es_symbol_type_cache: None,
         get_global_big_int_type_cache: None,
@@ -2005,7 +2079,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         unassigned_type: dummy_type,
         type_to_string_nodebuilder: None,
         scratch_keyed_chain_cache: Vec::new(),
-        emit_resolver_links: P::new(EmitResolverLinks::default()),
+        emit_resolver_links: cx.alloc(EmitResolverLinks::default()),
         emit_resolver: None,
         overlay: Box::default(),
         seed_mode: false,
@@ -2116,7 +2190,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         .as_type_parameter()
         .constraint
         .set(Some(c.marker_super_type_for_check));
-    c.no_type_predicate = P::new(TypePredicate {
+    c.no_type_predicate = cx.alloc(TypePredicate {
         kind: Cell::new(TypePredicateKind::Identifier),
         parameter_index: Cell::new(Some(0)),
         parameter_name: Cell::new("<<unresolved>>"),
@@ -2138,13 +2212,13 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         None,
         0,
     );
-    c.enum_number_index_info = P::new(IndexInfo {
+    c.enum_number_index_info = cx.alloc(IndexInfo {
         key_type: Cell::new(Some(c.number_type)),
         value_type: Cell::new(Some(c.string_type)),
         is_readonly: Cell::new(true),
         ..Default::default()
     });
-    c.any_base_type_index_info = P::new(IndexInfo {
+    c.any_base_type_index_info = cx.alloc(IndexInfo {
         key_type: Cell::new(Some(c.string_type)),
         value_type: Cell::new(Some(c.any_type)),
         is_readonly: Cell::new(false),
@@ -2167,13 +2241,15 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
 
 // Methods for Go's function-valued Checker fields.
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     /// Shared graph (`tsrs_core::sharedgraph`): a checker whose history is the frozen seed `base`'s, then
     /// its own. Interning and identity maps are cloned (their keys and values point into the frozen graph), pure memos
     /// start empty, link stores read through to the base's and copy a record on first access, stacks start empty.
     pub fn fork(base: &'static Checker) -> Box<Checker> {
+        let cx = Cx::current();
         base.assert_freezable();
         let mut c = Box::new(Checker {
+            cx,
             // Relaxed: the counter only hands out distinct ids (as in new_checker).
             id: NEXT_CHECKER_ID.fetch_add(1, Ordering::Relaxed) + 1,
             program: base.program,
@@ -2468,11 +2544,11 @@ impl Checker {
             reverse_mapped_target_stack: Vec::new(),
             reverse_expanding_flags: base.reverse_expanding_flags,
             free_relater: None,
-            subtype_relation: P::new(Relation::default()),
-            strict_subtype_relation: P::new(Relation::default()),
-            assignable_relation: P::new(Relation::default()),
-            comparable_relation: P::new(Relation::default()),
-            identity_relation: P::new(Relation::default()),
+            subtype_relation: cx.alloc(Relation::default()),
+            strict_subtype_relation: cx.alloc(Relation::default()),
+            assignable_relation: cx.alloc(Relation::default()),
+            comparable_relation: cx.alloc(Relation::default()),
+            identity_relation: cx.alloc(Relation::default()),
             enum_relation: base.enum_relation.clone(),
             get_global_es_symbol_type_cache: base.get_global_es_symbol_type_cache,
             get_global_big_int_type_cache: base.get_global_big_int_type_cache,
@@ -2580,7 +2656,7 @@ impl Checker {
             unassigned_type: base.unassigned_type,
             type_to_string_nodebuilder: None,
             scratch_keyed_chain_cache: Vec::new(),
-            emit_resolver_links: P::new(EmitResolverLinks::default()),
+            emit_resolver_links: cx.alloc(EmitResolverLinks::default()),
             emit_resolver: None,
             overlay: Box::default(),
             seed_mode: false,
@@ -2664,19 +2740,19 @@ impl Checker {
         )
     }
 
-    pub(crate) fn is_primitive_or_object_or_empty_type(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_primitive_or_object_or_empty_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         t.flags().intersects(TypeFlags::Primitive | TypeFlags::NonPrimitive)
             || self.is_empty_anonymous_object_type(t)
     }
 
-    pub(crate) fn contains_missing_type(&self, t: P<Type>) -> bool {
+    pub(crate) fn contains_missing_type(&self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         t == self.missing_type
             || t.flags().intersects(TypeFlags::Union) && t.types()[0] == self.missing_type
     }
 
     /// The worker's two cached answers inline (most calls); the worker repeats them.
     #[inline]
-    pub(crate) fn could_contain_type_variables(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn could_contain_type_variables(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         if !t.flags().intersects(TypeFlags::StructuredOrInstantiable) {
             return false;
         }
@@ -2687,7 +2763,7 @@ impl Checker {
         self.could_contain_type_variables_worker(t)
     }
 
-    pub(crate) fn is_string_index_signature_only_type(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_string_index_signature_only_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         self.is_string_index_signature_only_type_worker(t)
     }
 
@@ -2697,19 +2773,19 @@ impl Checker {
 
     fn compare_types_assignable(
         &mut self,
-        source: P<Type>,
-        target: P<Type>,
+        source: Ptr<'c, TypeIn<'c>>,
+        target: Ptr<'c, TypeIn<'c>>,
         report_errors: bool,
     ) -> Ternary {
         self.compare_types_assignable_worker(source, target, report_errors)
     }
 
     /// `c.compareTypesAssignable` used as a value (`TypeComparer`): a function item, so no arena allocation per call.
-    pub(crate) fn compare_types_assignable_comparer() -> TypeComparer {
-        fn compare_types_assignable(
-            c: &mut Checker,
-            s: P<Type>,
-            t: P<Type>,
+    pub(crate) fn compare_types_assignable_comparer() -> TypeComparerIn<'c> {
+        fn compare_types_assignable<'c>(
+            c: &mut CheckerIn<'c>,
+            s: Ptr<'c, TypeIn<'c>>,
+            t: Ptr<'c, TypeIn<'c>>,
             report_errors: bool,
         ) -> Ternary {
             c.compare_types_assignable(s, t, report_errors)
@@ -2723,15 +2799,15 @@ impl Checker {
         names: &[&str],
         arity: usize,
         report_errors: bool,
-    ) -> &'static [P<Type>] {
-        let types: Vec<P<Type>> =
+    ) -> &'c [Ptr<'c, TypeIn<'c>>] {
+        let types: Vec<Ptr<'c, TypeIn<'c>>> =
             names.iter().map(|name| self.get_global_type(name, arity, report_errors)).collect();
         alloc_slice(&types)
     }
 
     // Lazily resolved globals (Go: `c.getGlobalXxx = c.getGlobalTypeResolver(...)` etc. in NewChecker).
 
-    pub(crate) fn get_global_es_symbol_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_es_symbol_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_es_symbol_type_cache {
             return t;
         }
@@ -2740,7 +2816,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_big_int_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_big_int_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_big_int_type_cache {
             return t;
         }
@@ -2749,7 +2825,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_import_meta_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_import_meta_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_import_meta_type_cache {
             return t;
         }
@@ -2758,7 +2834,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_import_attributes_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_import_attributes_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_import_attributes_type_cache {
             return t;
         }
@@ -2768,7 +2844,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_import_attributes_type_checked(&mut self) -> P<Type> {
+    pub(crate) fn get_global_import_attributes_type_checked(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_import_attributes_type_checked_cache {
             return t;
         }
@@ -2801,7 +2877,7 @@ impl Checker {
         s
     }
 
-    pub(crate) fn get_global_disposable_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_disposable_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_disposable_type_cache {
             return t;
         }
@@ -2810,7 +2886,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_async_disposable_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_async_disposable_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_async_disposable_type_cache {
             return t;
         }
@@ -2863,7 +2939,7 @@ impl Checker {
         s
     }
 
-    pub(crate) fn get_global_template_strings_array_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_template_strings_array_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_template_strings_array_type_cache {
             return t;
         }
@@ -2904,7 +2980,7 @@ impl Checker {
         s
     }
 
-    pub(crate) fn get_global_import_call_options_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_import_call_options_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_import_call_options_type_cache {
             return t;
         }
@@ -2917,7 +2993,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_import_call_options_type_checked(&mut self) -> P<Type> {
+    pub(crate) fn get_global_import_call_options_type_checked(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_import_call_options_type_checked_cache {
             return t;
         }
@@ -2927,7 +3003,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_promise_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_promise_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_promise_type_cache {
             return t;
         }
@@ -2936,7 +3012,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_promise_type_checked(&mut self) -> P<Type> {
+    pub(crate) fn get_global_promise_type_checked(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_promise_type_checked_cache {
             return t;
         }
@@ -2945,7 +3021,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_promise_like_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_promise_like_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_promise_like_type_cache {
             return t;
         }
@@ -2954,7 +3030,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_abstract_module_source_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_abstract_module_source_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_abstract_module_source_type_cache {
             return t;
         }
@@ -3003,7 +3079,7 @@ impl Checker {
         s
     }
 
-    fn get_global_iterator_type(&mut self) -> P<Type> {
+    fn get_global_iterator_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_iterator_type_cache {
             return t;
         }
@@ -3012,7 +3088,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_iterable_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_iterable_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_iterable_type_cache {
             return t;
         }
@@ -3021,7 +3097,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_iterable_type_checked(&mut self) -> P<Type> {
+    pub(crate) fn get_global_iterable_type_checked(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_iterable_type_checked_cache {
             return t;
         }
@@ -3030,7 +3106,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_iterable_iterator_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_iterable_iterator_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_iterable_iterator_type_cache {
             return t;
         }
@@ -3040,7 +3116,7 @@ impl Checker {
         t
     }
 
-    fn get_global_iterable_iterator_type_checked(&mut self) -> P<Type> {
+    fn get_global_iterable_iterator_type_checked(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_iterable_iterator_type_checked_cache {
             return t;
         }
@@ -3050,7 +3126,7 @@ impl Checker {
         t
     }
 
-    fn get_global_iterator_object_type(&mut self) -> P<Type> {
+    fn get_global_iterator_object_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_iterator_object_type_cache {
             return t;
         }
@@ -3060,7 +3136,7 @@ impl Checker {
         t
     }
 
-    fn get_global_generator_type(&mut self) -> P<Type> {
+    fn get_global_generator_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_generator_type_cache {
             return t;
         }
@@ -3069,7 +3145,7 @@ impl Checker {
         t
     }
 
-    fn get_global_async_iterator_type(&mut self) -> P<Type> {
+    fn get_global_async_iterator_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_async_iterator_type_cache {
             return t;
         }
@@ -3079,7 +3155,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_async_iterable_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_async_iterable_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_async_iterable_type_cache {
             return t;
         }
@@ -3089,7 +3165,7 @@ impl Checker {
         t
     }
 
-    fn get_global_async_iterable_type_checked(&mut self) -> P<Type> {
+    fn get_global_async_iterable_type_checked(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_async_iterable_type_checked_cache {
             return t;
         }
@@ -3098,7 +3174,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_async_iterable_iterator_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_async_iterable_iterator_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_async_iterable_iterator_type_cache {
             return t;
         }
@@ -3111,7 +3187,7 @@ impl Checker {
         t
     }
 
-    fn get_global_async_iterable_iterator_type_checked(&mut self) -> P<Type> {
+    fn get_global_async_iterable_iterator_type_checked(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_async_iterable_iterator_type_checked_cache {
             return t;
         }
@@ -3124,7 +3200,7 @@ impl Checker {
         t
     }
 
-    fn get_global_async_iterator_object_type(&mut self) -> P<Type> {
+    fn get_global_async_iterator_object_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_async_iterator_object_type_cache {
             return t;
         }
@@ -3137,7 +3213,7 @@ impl Checker {
         t
     }
 
-    fn get_global_async_generator_type(&mut self) -> P<Type> {
+    fn get_global_async_generator_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_async_generator_type_cache {
             return t;
         }
@@ -3147,7 +3223,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_iterator_yield_result_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_iterator_yield_result_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_iterator_yield_result_type_cache {
             return t;
         }
@@ -3160,7 +3236,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_iterator_return_result_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_iterator_return_result_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_iterator_return_result_type_cache {
             return t;
         }
@@ -3173,7 +3249,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_typed_property_descriptor_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_typed_property_descriptor_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_typed_property_descriptor_type_cache {
             return t;
         }
@@ -3186,7 +3262,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_class_decorator_context_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_class_decorator_context_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_class_decorator_context_type_cache {
             return t;
         }
@@ -3199,7 +3275,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_class_method_decorator_context_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_class_method_decorator_context_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_class_method_decorator_context_type_cache {
             return t;
         }
@@ -3212,7 +3288,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_class_getter_decorator_context_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_class_getter_decorator_context_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_class_getter_decorator_context_type_cache {
             return t;
         }
@@ -3225,7 +3301,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_class_setter_decorator_context_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_class_setter_decorator_context_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_class_setter_decorator_context_type_cache {
             return t;
         }
@@ -3238,7 +3314,9 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_class_accessor_decorator_context_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_class_accessor_decorator_context_type(
+        &mut self,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_class_accessor_decorator_context_type_cache {
             return t;
         }
@@ -3251,7 +3329,9 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_class_accessor_decorator_target_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_class_accessor_decorator_target_type(
+        &mut self,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_class_accessor_decorator_target_type_cache {
             return t;
         }
@@ -3264,7 +3344,9 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_class_accessor_decorator_result_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_class_accessor_decorator_result_type(
+        &mut self,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_class_accessor_decorator_result_type_cache {
             return t;
         }
@@ -3277,7 +3359,7 @@ impl Checker {
         t
     }
 
-    pub(crate) fn get_global_class_field_decorator_context_type(&mut self) -> P<Type> {
+    pub(crate) fn get_global_class_field_decorator_context_type(&mut self) -> Ptr<'c, TypeIn<'c>> {
         if let Some(t) = self.get_global_class_field_decorator_context_type_cache {
             return t;
         }
@@ -3321,10 +3403,11 @@ pub(crate) fn primitive_type_alias_suggestions() -> &'static [(&'static str, P<S
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct InheritanceInfo {
+pub struct InheritanceInfoIn<'c> {
     pub(crate) prop: P<Symbol>,
-    pub(crate) containing_type: P<Type>,
+    pub(crate) containing_type: Ptr<'c, TypeIn<'c>>,
 }
+pub type InheritanceInfo = InheritanceInfoIn<'static>;
 
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
@@ -3335,26 +3418,28 @@ pub enum UnusedKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct ConstructorAccessibilityError {
+pub struct ConstructorAccessibilityErrorIn<'c> {
     pub(crate) kind: ModifierFlags,
-    pub(crate) declaring_class: P<Type>,
+    pub(crate) declaring_class: Ptr<'c, TypeIn<'c>>,
 }
+pub type ConstructorAccessibilityError = ConstructorAccessibilityErrorIn<'static>;
 
 /// Local state of `resolveCall`, passed as `&mut CallState`.
 #[derive(Clone, Default)]
-pub struct CallState {
+pub struct CallStateIn<'c> {
     pub(crate) node: Option<P<Node>>,
     pub(crate) type_arguments: Vec<P<Node>>,
     pub(crate) args: Vec<P<Node>>,
-    pub(crate) candidates: Vec<P<Signature>>,
+    pub(crate) candidates: Vec<Ptr<'c, SignatureIn<'c>>>,
     pub(crate) arg_check_mode: CheckMode,
     pub(crate) is_single_non_generic_candidate: bool,
     pub(crate) signature_help_trailing_comma: bool,
     pub(crate) recursive_resolution: bool,
-    pub(crate) candidates_for_argument_error: Vec<P<Signature>>,
-    pub(crate) candidate_for_argument_arity_error: Option<P<Signature>>,
-    pub(crate) candidate_for_type_argument_error: Option<P<Signature>>,
+    pub(crate) candidates_for_argument_error: Vec<Ptr<'c, SignatureIn<'c>>>,
+    pub(crate) candidate_for_argument_arity_error: Option<Ptr<'c, SignatureIn<'c>>>,
+    pub(crate) candidate_for_type_argument_error: Option<Ptr<'c, SignatureIn<'c>>>,
 }
+pub type CallState = CallStateIn<'static>;
 
 bitflags! {
     #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
@@ -3424,13 +3509,14 @@ pub enum ThisAssignmentDeclarationKind {
 
 /// Go `TupleNormalizer`; the `c` field is dropped (methods take `c: &mut Checker`).
 #[derive(Default)]
-pub struct TupleNormalizer {
-    pub(crate) types: Vec<P<Type>>,
+pub struct TupleNormalizerIn<'c> {
+    pub(crate) types: Vec<Ptr<'c, TypeIn<'c>>>,
     pub(crate) infos: Vec<TupleElementInfo>,
     pub(crate) last_required_index: Option<usize>,
     pub(crate) first_rest_index: Option<usize>,
     pub(crate) last_optional_or_rest_index: Option<usize>,
 }
+pub type TupleNormalizer = TupleNormalizerIn<'static>;
 
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
@@ -3463,7 +3549,7 @@ pub struct ObjectLiteralDiscriminator {
     pub(crate) members: Vec<P<Symbol>>,
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     /// tsrs-only (`--maxMemory`, notes/mem-recycle-checkers.md): entries in the relation caches.
     pub fn relation_cache_entries(&self) -> usize {
         [

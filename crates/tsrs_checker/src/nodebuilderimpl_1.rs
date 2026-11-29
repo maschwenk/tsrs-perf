@@ -19,26 +19,26 @@ use tsrs_core::*;
 //   type sortedSymbolNamePair (nodebuilderimpl.go:1081)
 
 // nodebuilderimpl.go:125
-pub(crate) fn new_node_builder_impl(
-    ch: &Checker,
+pub(crate) fn new_node_builder_impl<'c>(
+    ch: &CheckerIn<'c>,
     e: P<EmitContext>,
     id_to_symbol: Option<P<RefCell<FxHashMap<P<Node>, P<Symbol>>>>>,
-) -> P<NodeBuilderImpl> {
+) -> Ptr<'c, NodeBuilderImplIn<'c>> {
     // A builder whose emit context is a per-file scratch one (emit's requests) dies with that file, and so do its
     // state and caches (notes/mem-emit-regions.md).
     let scratch = e.factory.is_scratch();
-    let b = P::new_in(
+    let b = Ptr::new_in(
         scratch,
-        NodeBuilderImpl {
+        NodeBuilderImplIn {
             f: e.factory.as_node_factory().clone(),
             e,
             pc: new_pseudo_checker(ch.strict_null_checks),
-            links: tsrs_core::LinkStore::new_scratch(scratch),
-            symbol_links: tsrs_core::LinkStore::new_scratch(scratch),
+            links: tsrs_core::LinkStoreIn::new_scratch(scratch),
+            symbol_links: tsrs_core::LinkStoreIn::new_scratch(scratch),
             ctx: Cell::new(None),
             clone_binding_name_visitor: std::cell::OnceCell::new(),
             id_to_symbol,
-            checker_slot: P::new_in(scratch, CheckerSlot::default()),
+            checker_slot: Ptr::new_in(scratch, CheckerSlotIn::default()),
             this: std::cell::OnceCell::new(),
         },
     );
@@ -52,20 +52,23 @@ pub(crate) fn new_node_builder_impl(
     b
 }
 
-impl NodeBuilderImpl {
+impl<'c> NodeBuilderImplIn<'c> {
     // Go `b.ctx.tracker` (always set while a node builder entry point runs).
-    pub(crate) fn tracker(&self) -> &'static dyn SymbolTracker {
+    pub(crate) fn tracker(&self) -> &'c dyn SymbolTracker<'c> {
         self.ctx().tracker.get().unwrap()
     }
 
     // nodebuilderimpl.go:134
-    pub(crate) fn save_restore_flags(&self, _c: &mut Checker) -> Box<dyn FnMut(&mut Checker)> {
+    pub(crate) fn save_restore_flags(
+        &self,
+        _c: &mut CheckerIn<'c>,
+    ) -> Box<dyn FnMut(&mut CheckerIn<'c>) + 'c> {
         let flags = self.ctx().flags.get();
         let internal_flags = self.ctx().internal_flags.get();
         let depth = self.ctx().depth.get();
 
         let b = self.as_p();
-        Box::new(move |_c: &mut Checker| {
+        Box::new(move |_c: &mut CheckerIn<'c>| {
             b.ctx().flags.set(flags);
             b.ctx().internal_flags.set(internal_flags);
             b.ctx().depth.set(depth);
@@ -73,7 +76,7 @@ impl NodeBuilderImpl {
     }
 
     // nodebuilderimpl.go:146
-    pub(crate) fn check_truncation_length(&self, _c: &mut Checker) -> bool {
+    pub(crate) fn check_truncation_length(&self, _c: &mut CheckerIn<'c>) -> bool {
         let ctx = self.ctx();
         if ctx.truncating.get() {
             return ctx.truncating.get();
@@ -92,7 +95,7 @@ impl NodeBuilderImpl {
     // checkTruncationLengthIfExpanding returns true if maxExpansionDepth >= 0 and truncation length exceeded.
     // When expanding, we need to mark the output as truncated so we know not to offer further expansion.
     // nodebuilderimpl.go:164
-    pub(crate) fn check_truncation_length_if_expanding(&self, c: &mut Checker) -> bool {
+    pub(crate) fn check_truncation_length_if_expanding(&self, c: &mut CheckerIn<'c>) -> bool {
         if self.ctx().max_expansion_depth.get().is_some() && self.check_truncation_length(c) {
             self.ctx().expansion_truncated.set(true);
             return true;
@@ -104,7 +107,7 @@ impl NodeBuilderImpl {
     // as its structural form during hover expansion. Filters out lib types.
     // When isAlias is true, checks whether t's alias symbol is from user code (not lib).
     // nodebuilderimpl.go:175
-    fn is_expandable_type(c: &Checker, t: P<Type>, is_alias: bool) -> bool {
+    fn is_expandable_type(c: &CheckerIn<'c>, t: Ptr<'c, TypeIn<'c>>, is_alias: bool) -> bool {
         if is_alias {
             return !c.is_lib_symbol_for_hover_verbosity(t.alias().symbol());
         }
@@ -136,7 +139,7 @@ impl NodeBuilderImpl {
     // isTypeOnStack reports whether t is already being processed in the current expansion,
     // excluding the last element (which is the type currently being serialized by typeToTypeNode).
     // nodebuilderimpl.go:197
-    fn is_type_on_stack(&self, _c: &mut Checker, t: P<Type>) -> bool {
+    fn is_type_on_stack(&self, _c: &mut CheckerIn<'c>, t: Ptr<'c, TypeIn<'c>>) -> bool {
         let ctx = self.ctx();
         let type_stack = ctx.type_stack.borrow();
 
@@ -150,7 +153,12 @@ impl NodeBuilderImpl {
     // Returns false when expansion is disabled (maxExpansionDepth < 0), the type
     // is not expandable, or the type is cyclic.
     // nodebuilderimpl.go:212
-    pub(crate) fn should_expand_type(&self, c: &mut Checker, t: P<Type>, is_alias: bool) -> bool {
+    pub(crate) fn should_expand_type(
+        &self,
+        c: &mut CheckerIn<'c>,
+        t: Ptr<'c, TypeIn<'c>>,
+        is_alias: bool,
+    ) -> bool {
         let Some(max_expansion_depth) = self.ctx().max_expansion_depth.get() else {
             return false;
         };
@@ -170,7 +178,7 @@ impl NodeBuilderImpl {
     // isActivelyExpanding reports whether the current depth is below maxExpansionDepth,
     // meaning type-node reuse should be skipped so typeToTypeNode can expand named types.
     // nodebuilderimpl.go:231
-    pub(crate) fn is_actively_expanding(&self, _c: &mut Checker) -> bool {
+    pub(crate) fn is_actively_expanding(&self, _c: &mut CheckerIn<'c>) -> bool {
         self.ctx()
             .max_expansion_depth
             .get()
@@ -182,7 +190,11 @@ impl NodeBuilderImpl {
     // Delegates to shouldExpandType for the actual check, then recurses into type arguments
     // of reference types (e.g., Apple inside Promise<Apple>).
     // nodebuilderimpl.go:239
-    pub(crate) fn check_type_expandability(&self, c: &mut Checker, t: Option<P<Type>>) {
+    pub(crate) fn check_type_expandability(
+        &self,
+        c: &mut CheckerIn<'c>,
+        t: Option<Ptr<'c, TypeIn<'c>>>,
+    ) {
         if self.ctx().max_expansion_depth.get().is_none()
             || t.is_none()
             || self.ctx().can_increase_expansion_depth.get()
@@ -201,7 +213,7 @@ impl NodeBuilderImpl {
     }
 
     // The part of checkTypeExpandability that runs while t is pushed (Go's deferred pop).
-    fn check_type_expandability_worker(&self, c: &mut Checker, t: P<Type>) {
+    fn check_type_expandability_worker(&self, c: &mut CheckerIn<'c>, t: Ptr<'c, TypeIn<'c>>) {
         // If t is an ancestor in the current expansion, return early to avoid unbounded recursion.
         if self.is_type_on_stack(c, t) {
             return;
@@ -229,7 +241,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:272
     pub(crate) fn append_reference_to_type(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         root: P<Node>,
         ref_: P<Node>,
     ) -> P<Node> {
@@ -319,7 +331,7 @@ fn get_access_stack(ref_: P<Node>) -> Vec<P<Node>> {
 }
 
 // nodebuilderimpl.go:337
-pub(crate) fn is_class_instance_side(c: &mut Checker, t: P<Type>) -> bool {
+pub(crate) fn is_class_instance_side<'c>(c: &mut CheckerIn<'c>, t: Ptr<'c, TypeIn<'c>>) -> bool {
     t.symbol().is_some()
         && t.symbol().unwrap().flags().intersects(SymbolFlags::Class)
         && (t == c.get_declared_type_of_class_or_interface(t.symbol().unwrap())
@@ -327,9 +339,9 @@ pub(crate) fn is_class_instance_side(c: &mut Checker, t: P<Type>) -> bool {
                 && t.object_flags().intersects(ObjectFlags::IsClassInstanceClone)))
 }
 
-impl NodeBuilderImpl {
+impl<'c> NodeBuilderImplIn<'c> {
     // nodebuilderimpl.go:341
-    pub(crate) fn create_elided_information_placeholder(&self, _c: &mut Checker) -> P<Node> {
+    pub(crate) fn create_elided_information_placeholder(&self, _c: &mut CheckerIn<'c>) -> P<Node> {
         let ctx = self.ctx();
         ctx.approximate_length.set(ctx.approximate_length.get() + 3);
         if !ctx.flags.get().intersects(Flags::NoTruncation) {
@@ -349,15 +361,16 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:349
     pub(crate) fn map_to_type_nodes(
         &self,
-        c: &mut Checker,
-        list: &[P<Type>],
+        c: &mut CheckerIn<'c>,
+        list: &[Ptr<'c, TypeIn<'c>>],
         is_bare_list: bool,
     ) -> Option<P<NodeList>> {
         #[derive(Clone, Copy)]
-        struct SeenName {
-            t: P<Type>,
+        struct SeenNameIn<'c> {
+            t: Ptr<'c, TypeIn<'c>>,
             i: usize,
         }
+        type SeenName = SeenNameIn<'static>;
 
         if list.is_empty() {
             return None;
@@ -403,7 +416,8 @@ impl NodeBuilderImpl {
 
         let may_have_name_collisions =
             !self.ctx().flags.get().intersects(Flags::UseFullyQualifiedType);
-        let mut seen_names: Option<tsrs_core::collections::MultiMap<&'static str, SeenName>> = None;
+        let mut seen_names: Option<tsrs_core::collections::MultiMap<&'static str, SeenNameIn<'c>>> =
+            None;
         if may_have_name_collisions {
             seen_names = Some(tsrs_core::collections::MultiMap::default());
         }
@@ -443,7 +457,7 @@ impl NodeBuilderImpl {
                 {
                     seen_names.add(
                         type_node.as_type_reference_node().type_name.text(),
-                        SeenName { t, i: result.len() - 1 },
+                        SeenNameIn { t, i: result.len() - 1 },
                     );
                 }
             }
@@ -461,7 +475,7 @@ impl NodeBuilderImpl {
             let ctx = self.ctx();
             ctx.flags.set(ctx.flags.get() | Flags::UseFullyQualifiedType);
             for types in seen_names.values() {
-                if !array_is_homogeneous(types, |a: SeenName, b: SeenName| {
+                if !array_is_homogeneous(types, |a: SeenNameIn<'c>, b: SeenNameIn<'c>| {
                     types_are_same_reference(a.t, b.t)
                 }) {
                     for seen in types {
@@ -479,7 +493,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:442
     pub(crate) fn serialize_type_name(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
         is_type_of: bool,
         type_arguments: Option<P<NodeList>>,
@@ -524,17 +538,17 @@ fn array_is_homogeneous<T: Clone>(array: &[T], mut comparer: impl FnMut(T, T) ->
 }
 
 // nodebuilderimpl.go:481
-fn types_are_same_reference(a: P<Type>, b: P<Type>) -> bool {
+fn types_are_same_reference<'c>(a: Ptr<'c, TypeIn<'c>>, b: Ptr<'c, TypeIn<'c>>) -> bool {
     a == b
         || a.symbol().is_some() && a.symbol() == b.symbol()
         || a.alias().is_some() && a.alias() == b.alias()
 }
 
-impl NodeBuilderImpl {
+impl<'c> NodeBuilderImplIn<'c> {
     // nodebuilderimpl.go:485
     pub(crate) fn set_comment_range(
         &self,
-        _c: &mut Checker,
+        _c: &mut CheckerIn<'c>,
         node: P<Node>,
         range_: Option<P<Node>>,
     ) {
@@ -549,10 +563,10 @@ impl NodeBuilderImpl {
 
     // nodebuilderimpl.go:492
     fn type_node_is_equivalent_to_type(
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         annotated_declaration: Option<P<Node>>,
-        t: P<Type>,
-        type_from_type_node: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
+        type_from_type_node: Ptr<'c, TypeIn<'c>>,
     ) -> bool {
         if type_from_type_node == t {
             return true;
@@ -570,16 +584,16 @@ impl NodeBuilderImpl {
 
     // nodebuilderimpl.go:507
     pub(crate) fn can_reuse_existing_js_type_node(
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         existing: P<Node>,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
     ) -> bool {
         c.get_intended_type_from_jsdoc_type_reference(existing).is_none() && Self::existing_type_node_is_not_reference_or_is_reference_with_compatible_type_argument_count(c, existing, t)
     }
 
     // nodebuilderimpl.go:511
     pub(crate) fn try_get_resolved_symbol_from_type_node(
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
     ) -> Option<P<Symbol>> {
         node.parent()?;
@@ -591,9 +605,9 @@ impl NodeBuilderImpl {
 
     // nodebuilderimpl.go:524
     fn existing_type_node_is_not_reference_or_is_reference_with_compatible_type_argument_count(
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         existing: P<Node>,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
     ) -> bool {
         // In JS, you can say something like `Foo` and get a `Foo<any>` implicitly - we don't want to preserve that original `Foo` in these cases, though.
         if !t.object_flags().intersects(ObjectFlags::Reference) {
@@ -617,17 +631,17 @@ impl NodeBuilderImpl {
         }
         let type_parameters = target.unwrap().as_interface_type().type_parameters();
         existing.type_arguments().len()
-            >= checker::Checker::get_min_type_argument_count(type_parameters)
+            >= checker::CheckerIn::get_min_type_argument_count(type_parameters)
     }
 
     // nodebuilderimpl.go:548
     pub(crate) fn try_reuse_existing_non_parameter_type_node(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         existing: P<Node>,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         host: Option<P<Node>>,
-        annotation_type: Option<P<Type>>,
+        annotation_type: Option<Ptr<'c, TypeIn<'c>>>,
     ) -> Option<P<Node>> {
         let mut host = host;
         if host.is_none() {
@@ -653,9 +667,9 @@ impl NodeBuilderImpl {
     // `Type` header, which carries `symbol` and is what Go's `t.AsType()` returns).
     // nodebuilderimpl.go:564
     pub(crate) fn get_resolved_type_without_abstract_construct_signatures(
-        c: &mut Checker,
-        t: P<Type>,
-    ) -> P<Type> {
+        c: &mut CheckerIn<'c>,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let st = t.as_structured_type();
         if st.construct_signatures().is_empty() {
             return t;
@@ -663,7 +677,7 @@ impl NodeBuilderImpl {
         if let Some(&existing) = c.object_types_without_abstract_construct_signatures.get(&t) {
             return existing;
         }
-        let construct_signatures: Vec<P<Signature>> = st
+        let construct_signatures: Vec<Ptr<'c, SignatureIn<'c>>> = st
             .construct_signatures()
             .iter()
             .copied()
@@ -688,7 +702,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:584
     pub(crate) fn symbol_to_node(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         meaning: SymbolFlags,
     ) -> P<Node> {
@@ -702,7 +716,7 @@ impl NodeBuilderImpl {
                 }
             }
             if c.value_symbol_links.has(symbol) {
-                let name_type = c.value_symbol_links.get(symbol).name_type();
+                let name_type = c.value_symbol_links.get_in(c.cx, symbol).name_type();
                 if let Some(name_type) = name_type
                     && name_type
                         .flags()
@@ -726,7 +740,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:606
     pub(crate) fn symbol_to_name(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         meaning: SymbolFlags,
         expects_identifier: bool,
@@ -746,7 +760,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:614
     fn create_entity_name_from_symbol_chain(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         chain: &[P<Symbol>],
         index: usize,
     ) -> P<Node> {
@@ -778,7 +792,11 @@ impl NodeBuilderImpl {
 
     // TODO: Audit usages of symbolToEntityNameNode - they should probably all be symbolToName
     // nodebuilderimpl.go:642
-    pub(crate) fn symbol_to_entity_name_node(&self, c: &mut Checker, symbol: P<Symbol>) -> P<Node> {
+    pub(crate) fn symbol_to_entity_name_node(
+        &self,
+        c: &mut CheckerIn<'c>,
+        symbol: P<Symbol>,
+    ) -> P<Node> {
         let identifier = self.new_identifier(c, symbol.name(), Some(symbol));
         if let Some(parent) = symbol.parent() {
             return self
@@ -791,7 +809,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:650
     pub(crate) fn symbol_to_type_node(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         mask: SymbolFlags,
         type_arguments: Option<P<NodeList>>,
@@ -830,7 +848,7 @@ impl NodeBuilderImpl {
                 self.e.most_original(self.ctx().enclosing_declaration.get()),
             ); // TODO: Just use b.ctx.enclosingFile ? Or is the delayed lookup important for context moves?
             let target_file = get_source_file_of_module(chain[0]);
-            let mut specifier_result = ModuleSpecifierResult::default();
+            let mut specifier_result = ModuleSpecifierResultIn::default();
             let mut import_mode_override = RESOLUTION_MODE_NONE;
             let module_resolution_kind = c.compiler_options.get_module_resolution_kind();
             if module_resolution_kind == ModuleResolutionKind::NODE16
@@ -958,11 +976,11 @@ fn get_topmost_indexed_access_type(node: P<Node>) -> P<Node> {
     node
 }
 
-impl NodeBuilderImpl {
+impl<'c> NodeBuilderImplIn<'c> {
     // nodebuilderimpl.go:752
     fn create_access_from_symbol_chain(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         chain: &[P<Symbol>],
         index: usize,
         stopper: usize,
@@ -1116,7 +1134,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:848
     pub(crate) fn symbol_to_expression(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         mask: SymbolFlags,
     ) -> P<Node> {
@@ -1127,7 +1145,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:853
     pub(crate) fn symbol_to_expression_worker(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         mask: SymbolFlags,
     ) -> P<Node> {
@@ -1138,7 +1156,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:858
     fn create_expression_from_symbol_chain(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         chain: &[P<Symbol>],
         index: usize,
     ) -> P<Node> {
@@ -1257,11 +1275,15 @@ fn is_default_binding_context(location: P<Node>) -> bool {
     location.kind() == Kind::SourceFile || is_ambient_module(location)
 }
 
-impl NodeBuilderImpl {
+impl<'c> NodeBuilderImplIn<'c> {
     // nodebuilderimpl.go:936
-    fn get_name_of_symbol_from_name_type(&self, c: &mut Checker, symbol: P<Symbol>) -> String {
+    fn get_name_of_symbol_from_name_type(
+        &self,
+        c: &mut CheckerIn<'c>,
+        symbol: P<Symbol>,
+    ) -> String {
         if c.value_symbol_links.has(symbol) {
-            let Some(name_type) = c.value_symbol_links.get(symbol).name_type() else {
+            let Some(name_type) = c.value_symbol_links.get_in(c.cx, symbol).name_type() else {
                 return String::new();
             };
             if name_type.flags().intersects(TypeFlags::StringOrNumberLiteral) {
@@ -1274,7 +1296,7 @@ impl NodeBuilderImpl {
                 if !tsrs_scanner::is_identifier_text(&name, LanguageVariant::Standard)
                     && !is_numeric_literal_name(&name)
                 {
-                    return checker::Checker::value_to_string(value.unwrap());
+                    return checker::CheckerIn::value_to_string(value.unwrap());
                 }
                 if is_numeric_literal_name(&name) && name.starts_with('-') {
                     return format!("[{name}]");
@@ -1297,7 +1319,7 @@ impl NodeBuilderImpl {
      * It will also use a representation of a number as written instead of a decimal form, e.g. `0o11` instead of `9`.
      */
     // nodebuilderimpl.go:973
-    fn get_name_of_symbol_as_written(&self, c: &mut Checker, symbol: P<Symbol>) -> String {
+    fn get_name_of_symbol_as_written(&self, c: &mut CheckerIn<'c>, symbol: P<Symbol>) -> String {
         let mut symbol = symbol;
         let result =
             self.ctx().remapped_symbol_references.borrow().get(&get_symbol_id(symbol)).copied();
@@ -1328,9 +1350,9 @@ impl NodeBuilderImpl {
                 if is_computed_property_name(name)
                     && !symbol.check_flags().intersects(CheckFlags::Late)
                     && c.value_symbol_links.has(symbol)
-                    && c.value_symbol_links.get(symbol).name_type().is_some()
+                    && c.value_symbol_links.get_in(c.cx, symbol).name_type().is_some()
                     && c.value_symbol_links
-                        .get(symbol)
+                        .get_in(c.cx, symbol)
                         .name_type()
                         .unwrap()
                         .flags()
@@ -1381,10 +1403,10 @@ impl NodeBuilderImpl {
     // its locally declared type parameters.
     // nodebuilderimpl.go:1029
     pub(crate) fn get_type_parameters_of_class_or_interface(
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
-    ) -> Vec<P<Type>> {
-        let mut result: Vec<P<Type>> = Vec::new();
+    ) -> Vec<Ptr<'c, TypeIn<'c>>> {
+        let mut result: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
         result.extend(c.get_outer_type_parameters_of_class_or_interface(symbol));
         result.extend(c.get_local_type_parameters_of_class_or_interface_or_type_alias(symbol));
         result
@@ -1393,7 +1415,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1036
     fn lookup_type_parameter_nodes(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         chain: &[P<Symbol>],
         index: usize,
     ) -> Option<P<NodeList>> {
@@ -1428,7 +1450,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1061
     pub(crate) fn lookup_symbol_chain(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         meaning: SymbolFlags,
         yield_module_symbol: bool,
@@ -1440,7 +1462,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1066
     fn lookup_symbol_chain_worker(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         meaning: SymbolFlags,
         yield_module_symbol: bool,
@@ -1473,7 +1495,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1087
     fn get_symbol_chain(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         meaning: SymbolFlags,
         end_of_chain: bool,
@@ -1591,7 +1613,7 @@ impl NodeBuilderImpl {
 
     // nodebuilderimpl.go:1153
     fn sort_by_best_name(
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         a: &SortedSymbolNamePair,
         b: &SortedSymbolNamePair,
     ) -> std::cmp::Ordering {
@@ -1682,21 +1704,21 @@ fn try_get_module_specifier_from_declaration_worker(node: P<Node>) -> Option<P<N
     }
 }
 
-impl NodeBuilderImpl {
+impl<'c> NodeBuilderImplIn<'c> {
     // nodebuilderimpl.go:1249
     pub(crate) fn get_specifier_for_module_symbol(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         override_import_mode: ModuleKind,
-    ) -> ModuleSpecifierResult {
+    ) -> ModuleSpecifierResultIn<'c> {
         let enclosing_declaration = self.e.most_original(self.ctx().enclosing_declaration.get());
         let mut original_module_specifier: Option<P<Node>> = None;
         if can_have_module_specifier(enclosing_declaration) {
             original_module_specifier =
                 try_get_module_specifier_from_declaration(enclosing_declaration.unwrap());
         }
-        let mut original_import_attributes_type: Option<P<Type>> = None;
+        let mut original_import_attributes_type: Option<Ptr<'c, TypeIn<'c>>> = None;
         if let Some(original_module_specifier) = original_module_specifier {
             original_import_attributes_type =
                 c.get_import_attributes_type_for_module_specifier(original_module_specifier);
@@ -1729,25 +1751,25 @@ impl NodeBuilderImpl {
                         symbol,
                     )
                 {
-                    return ModuleSpecifierResult {
+                    return ModuleSpecifierResultIn {
                         specifier,
                         import_attributes_type: original_import_attributes_type,
                     };
                 }
-                return ModuleSpecifierResult {
+                return ModuleSpecifierResultIn {
                     specifier,
                     import_attributes_type: Some(c.get_type_of_module_import_attributes(symbol)),
                 };
             }
             if let Some(specifier) = try_get_ambient_module_name_from_symbol_name(symbol.name()) {
-                return ModuleSpecifierResult { specifier, import_attributes_type: None };
+                return ModuleSpecifierResultIn { specifier, import_attributes_type: None };
             }
         }
         if self.ctx().enclosing_file.get().is_none() {
             if let Some(specifier) = try_get_ambient_module_name_from_symbol_name(symbol.name()) {
-                return ModuleSpecifierResult { specifier, import_attributes_type: None };
+                return ModuleSpecifierResultIn { specifier, import_attributes_type: None };
             }
-            return ModuleSpecifierResult {
+            return ModuleSpecifierResultIn {
                 specifier: get_source_file_of_module(symbol).unwrap().get().file_name(),
                 import_attributes_type: None,
             };
@@ -1767,7 +1789,7 @@ impl NodeBuilderImpl {
             name: context_file.get().path().as_str(),
             mode: resolution_mode,
         };
-        let links = self.symbol_links.get(symbol);
+        let links = self.symbol_links.get_in(c.cx, symbol);
         if links.specifier_cache.is_nil() {
             links.specifier_cache.make();
         }
@@ -1805,7 +1827,7 @@ impl NodeBuilderImpl {
             false, /*forAutoImports*/
         );
         assert_ne!(module_specifiers_result.specifiers, [] as [std::string::String; 0]);
-        let mut result = ModuleSpecifierResult {
+        let mut result = ModuleSpecifierResultIn {
             specifier: self.f.alloc_text(&module_specifiers_result.specifiers[0]),
             import_attributes_type: None,
         };
@@ -1820,11 +1842,11 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1340
     fn module_specifier_result_for_symbol(
         &self,
-        c: &mut Checker,
-        result: ModuleSpecifierResult,
-        import_attributes_type: Option<P<Type>>,
+        c: &mut CheckerIn<'c>,
+        result: ModuleSpecifierResultIn<'c>,
+        import_attributes_type: Option<Ptr<'c, TypeIn<'c>>>,
         symbol: P<Symbol>,
-    ) -> ModuleSpecifierResult {
+    ) -> ModuleSpecifierResultIn<'c> {
         let mut result = result;
         if let Some(import_attributes_type) = import_attributes_type
             && self.module_specifier_resolves_to_symbol(
@@ -1844,7 +1866,7 @@ impl NodeBuilderImpl {
 
     pub(crate) fn rewrite_content_mapped_module_specifier(
         &self,
-        c: &Checker,
+        c: &CheckerIn<'c>,
         specifier: &str,
     ) -> Option<String> {
         let ctx = self.ctx();
@@ -1865,9 +1887,9 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1347
     fn module_specifier_resolves_to_symbol(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         specifier: &str,
-        import_attributes_type: P<Type>,
+        import_attributes_type: Ptr<'c, TypeIn<'c>>,
         symbol: P<Symbol>,
     ) -> bool {
         let mut location = self.ctx().enclosing_declaration.get();
@@ -1896,8 +1918,8 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1359
     fn create_import_attributes_for_module_specifier(
         &self,
-        c: &mut Checker,
-        result: ModuleSpecifierResult,
+        c: &mut CheckerIn<'c>,
+        result: ModuleSpecifierResultIn<'c>,
         import_mode_override: ModuleKind,
     ) -> Option<P<Node>> {
         let is_empty_attributes_type = result.import_attributes_type.is_none()
@@ -1960,14 +1982,14 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1401
     pub(crate) fn type_parameter_to_declaration_with_constraint(
         &self,
-        c: &mut Checker,
-        type_parameter: P<Type>,
+        c: &mut CheckerIn<'c>,
+        type_parameter: Ptr<'c, TypeIn<'c>>,
         constraint_node: Option<P<Node>>,
     ) -> P<Node> {
         let mut restore_flags = self.save_restore_flags(c);
         let ctx = self.ctx();
         ctx.flags.set(ctx.flags.get() & !Flags::WriteTypeParametersInQualifiedName); // Avoids potential infinite loop when building for a claimspace with a generic
-        let modifier_flags = checker::Checker::get_type_parameter_modifiers(type_parameter);
+        let modifier_flags = checker::CheckerIn::get_type_parameter_modifiers(type_parameter);
         let modifiers =
             create_modifiers_from_modifier_flags(modifier_flags, |k| self.f.new_modifier(k));
         let mut modifiers_list: Option<P<ModifierList>> = None;
@@ -2002,7 +2024,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1434
     pub(crate) fn set_text_range(
         &self,
-        _c: &mut Checker,
+        _c: &mut CheckerIn<'c>,
         range_: P<Node>,
         location: Option<P<Node>>,
     ) -> P<Node> {
@@ -2053,9 +2075,9 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1468
     fn type_parameter_shadows_other_type_parameter_in_scope(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         name: &str,
-        type_parameter: P<Type>,
+        type_parameter: Ptr<'c, TypeIn<'c>>,
     ) -> bool {
         let result = c.resolve_name(
             self.ctx().enclosing_declaration.get(),
@@ -2076,8 +2098,8 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1476
     pub(crate) fn type_parameter_to_name(
         &self,
-        c: &mut Checker,
-        type_parameter: P<Type>,
+        c: &mut CheckerIn<'c>,
+        type_parameter: Ptr<'c, TypeIn<'c>>,
     ) -> P<Node> {
         if self.ctx().flags.get().intersects(Flags::GenerateNamesForShadowedTypeParams) {
             let cached = self.ctx().type_parameter_names.borrow().get(&type_parameter.id).copied();
@@ -2148,15 +2170,15 @@ impl NodeBuilderImpl {
     }
 
     // nodebuilderimpl.go:1522
-    fn is_mapped_type_homomorphic(c: &mut Checker, mapped: P<Type>) -> bool {
+    fn is_mapped_type_homomorphic(c: &mut CheckerIn<'c>, mapped: Ptr<'c, TypeIn<'c>>) -> bool {
         c.get_homomorphic_type_variable(mapped).is_some()
     }
 
     // Go passes the `*MappedType`; Rust passes the type itself (the payload has no back pointer for `mapped.AsType()`).
     // nodebuilderimpl.go:1526
     fn is_homomorphic_mapped_type_with_non_homomorphic_instantiation(
-        c: &mut Checker,
-        mapped: P<Type>,
+        c: &mut CheckerIn<'c>,
+        mapped: Ptr<'c, TypeIn<'c>>,
     ) -> bool {
         let target = mapped.as_mapped_type().target.get();
         target.is_some()
@@ -2165,7 +2187,11 @@ impl NodeBuilderImpl {
     }
 
     // nodebuilderimpl.go:1530
-    pub(crate) fn create_mapped_type_node_from_type(&self, c: &mut Checker, t: P<Type>) -> P<Node> {
+    pub(crate) fn create_mapped_type_node_from_type(
+        &self,
+        c: &mut CheckerIn<'c>,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> P<Node> {
         assert!(t.flags().intersects(TypeFlags::Object));
         let mapped = t.as_mapped_type();
         let declaration = mapped.declaration.get().unwrap();
@@ -2185,7 +2211,7 @@ impl NodeBuilderImpl {
 
         // If the mapped type isn't `keyof` constraint-declared, _but_ still has modifiers preserved, and its naive instantiation won't preserve modifiers because its constraint isn't `keyof` constrained, we have work to do
         let needs_modifier_preserving_wrapper =
-            !(checker::Checker::is_mapped_type_with_keyof_constraint_declaration(t)
+            !(checker::CheckerIn::is_mapped_type_with_keyof_constraint_declaration(t)
                 || c.get_modifiers_type_from_mapped_type(t).flags().intersects(TypeFlags::Unknown)
                 || !self.ctx().flags.get().intersects(Flags::GenerateNamesForShadowedTypeParams)
                 || c.get_constraint_type_from_mapped_type(t)
@@ -2200,7 +2226,7 @@ impl NodeBuilderImpl {
                     });
 
         let appropriate_constraint_type_node: Option<P<Node>> =
-            if checker::Checker::is_mapped_type_with_keyof_constraint_declaration(t) {
+            if checker::CheckerIn::is_mapped_type_with_keyof_constraint_declaration(t) {
                 // We have a { [P in keyof T]: X }
                 // We do this to ensure we retain the toplevel keyof-ness of the type which may be lost due to keyof distribution during `getConstraintTypeFromMappedType`
                 if self.ctx().flags.get().intersects(Flags::GenerateNamesForShadowedTypeParams)
@@ -2356,8 +2382,8 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1646
     pub(crate) fn type_predicate_to_type_predicate_node(
         &self,
-        c: &mut Checker,
-        predicate: P<TypePredicate>,
+        c: &mut CheckerIn<'c>,
+        predicate: Ptr<'c, TypePredicateIn<'c>>,
     ) -> P<Node> {
         let kind = predicate.kind.get();
         let mut asserts_modifier: Option<P<Node>> = None;
@@ -2381,8 +2407,8 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1669
     fn type_to_type_node_helper_with_possible_reusable_type_node(
         &self,
-        c: &mut Checker,
-        t: Option<P<Type>>,
+        c: &mut CheckerIn<'c>,
+        t: Option<Ptr<'c, TypeIn<'c>>>,
         type_node: Option<P<Node>>,
     ) -> Option<P<Node>> {
         let Some(t) = t else {
@@ -2404,13 +2430,13 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1683
     pub(crate) fn type_parameter_to_declaration(
         &self,
-        c: &mut Checker,
-        parameter: P<Type>,
+        c: &mut CheckerIn<'c>,
+        parameter: Ptr<'c, TypeIn<'c>>,
     ) -> P<Node> {
         let constraint = c.get_constraint_of_type_parameter(parameter);
         let mut constraint_node: Option<P<Node>> = None;
         if let Some(constraint) = constraint {
-            let constraint_declaration = checker::Checker::get_constraint_declaration(parameter);
+            let constraint_declaration = checker::CheckerIn::get_constraint_declaration(parameter);
             constraint_node = self.type_to_type_node_helper_with_possible_reusable_type_node(
                 c,
                 Some(constraint),
@@ -2423,7 +2449,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1692
     pub(crate) fn symbol_to_type_parameter_declarations(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
     ) -> Vec<P<Node>> {
         self.type_parameters_to_type_parameter_declarations(c, symbol)
@@ -2432,7 +2458,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1696
     pub(crate) fn type_parameters_to_type_parameter_declarations(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
     ) -> Vec<P<Node>> {
         let target_symbol = c.get_target_symbol(symbol).unwrap();
@@ -2471,11 +2497,11 @@ fn get_effective_parameter_declaration(symbol: P<Symbol>) -> Option<P<Node>> {
     None
 }
 
-impl NodeBuilderImpl {
+impl<'c> NodeBuilderImplIn<'c> {
     // nodebuilderimpl.go:1726
     pub(crate) fn symbol_to_parameter_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         parameter_symbol: P<Symbol>,
         preserve_modifier_flags: bool,
     ) -> P<Node> {
@@ -2544,7 +2570,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1763
     pub(crate) fn parameter_to_parameter_declaration_name(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         parameter_symbol: P<Symbol>,
         parameter_declaration: Option<P<Node>>,
     ) -> P<Node> {
@@ -2575,7 +2601,7 @@ impl NodeBuilderImpl {
     }
 
     // nodebuilderimpl.go:1785
-    fn clone_binding_name(&self, c: &mut Checker, node: P<Node>) -> P<Node> {
+    fn clone_binding_name(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> P<Node> {
         if is_computed_property_name(node) && c.is_late_bindable_name(node) {
             self.track_computed_name(
                 c,
@@ -2614,7 +2640,7 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1811
     pub(crate) fn serialize_type_for_expression(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         expr: P<Node>,
     ) -> Option<P<Node>> {
         // !!! TODO: shim, add node reuse
@@ -2627,9 +2653,9 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1817
     pub(crate) fn serialize_inferred_return_type_for_signature(
         &self,
-        c: &mut Checker,
-        signature: P<Signature>,
-        return_type: P<Type>,
+        c: &mut CheckerIn<'c>,
+        signature: Ptr<'c, SignatureIn<'c>>,
+        return_type: Ptr<'c, TypeIn<'c>>,
     ) -> Option<P<Node>> {
         let old_suppress_report_inference_fallback =
             self.ctx().suppress_report_inference_fallback.get();
@@ -2654,8 +2680,8 @@ impl NodeBuilderImpl {
     // nodebuilderimpl.go:1837
     fn type_predicate_to_type_predicate_node_helper(
         &self,
-        c: &mut Checker,
-        type_predicate: P<TypePredicate>,
+        c: &mut CheckerIn<'c>,
+        type_predicate: Ptr<'c, TypePredicateIn<'c>>,
     ) -> P<Node> {
         let kind = type_predicate.kind.get();
         let asserts_modifier: Option<P<Node>> = if kind == TypePredicateKind::AssertsThis

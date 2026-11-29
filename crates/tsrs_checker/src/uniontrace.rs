@@ -42,10 +42,10 @@ pub struct Checkpoint {
 
 /// One trace line for the reduction of `input` (in the union's order) that kept `kept`: everything the reduction
 /// returned, or what was left when it gave up with TS2590. `comparisons` is `None` for an answer from the cache.
-pub fn report(
-    c: &Checker,
-    input: &[P<Type>],
-    kept: &[P<Type>],
+pub fn report<'c>(
+    c: &CheckerIn<'c>,
+    input: &[Ptr<'c, TypeIn<'c>>],
+    kept: &[Ptr<'c, TypeIn<'c>>],
     verdict: &str,
     comparisons: Option<i64>,
     checkpoint: Option<Checkpoint>,
@@ -53,7 +53,7 @@ pub fn report(
     let described: Vec<String> = input.iter().map(|&t| describe(t)).collect();
     let mut sorted = described.clone();
     sorted.sort_unstable();
-    let kept: FxHashSet<P<Type>> = kept.iter().copied().collect();
+    let kept: FxHashSet<Ptr<'c, TypeIn<'c>>> = kept.iter().copied().collect();
     let mut removed: Vec<&str> = input
         .iter()
         .zip(&described)
@@ -93,7 +93,7 @@ pub fn report(
 
 /// One trace line for a cross product of `types` that `check_cross_product_union` sized at `size`: each union is
 /// described by its length, fingerprints and first two members, any other type by `describe`.
-pub fn report_cross_product(c: &Checker, types: &[P<Type>], size: usize) {
+pub fn report_cross_product<'c>(c: &CheckerIn<'c>, types: &[Ptr<'c, TypeIn<'c>>], size: usize) {
     // The limit of `check_cross_product_union`.
     let verdict = if size >= 100_000 { "too complex (TS2590)" } else { "allowed" };
     let mut line = format!(
@@ -125,7 +125,11 @@ pub fn report_cross_product(c: &Checker, types: &[P<Type>], size: usize) {
 
 /// One trace line when checker `c` begins to check `file`, or the range of its statements `piece` when it checks a
 /// piece of a split declaration file (`check_source_file_piece`).
-pub fn report_check_file(c: &Checker, file: P<SourceFile>, piece: Option<&std::ops::Range<usize>>) {
+pub fn report_check_file<'c>(
+    c: &CheckerIn<'c>,
+    file: P<SourceFile>,
+    piece: Option<&std::ops::Range<usize>>,
+) {
     match piece {
         Some(statements) => eprintln!(
             "tsrs check file: checker {} begins statements {}..{} of {}",
@@ -140,7 +144,7 @@ pub fn report_check_file(c: &Checker, file: P<SourceFile>, piece: Option<&std::o
     }
 }
 
-fn checking_file(c: &Checker) -> String {
+fn checking_file<'c>(c: &CheckerIn<'c>) -> String {
     c.checking_file.map_or_else(|| "-".to_string(), |f| relative(f.file_name()).to_string())
 }
 
@@ -174,13 +178,13 @@ fn location(node: Option<P<Node>>) -> String {
     format!("{}({},{})", relative(file.file_name()), line + 1, character + 1)
 }
 
-fn describe(t: P<Type>) -> String {
+fn describe<'c>(t: Ptr<'c, TypeIn<'c>>) -> String {
     let mut out = String::new();
     describe_into(t, 3, &mut out);
     out
 }
 
-fn describe_into(t: P<Type>, depth: u32, out: &mut String) {
+fn describe_into<'c>(t: Ptr<'c, TypeIn<'c>>, depth: u32, out: &mut String) {
     let _ = write!(out, "{:x}", t.flags().bits());
     if t.flags().intersects(TypeFlags::Object) {
         let _ = write!(out, "/{:x}", (t.object_flags() & ObjectFlags::ObjectTypeKindMask).bits());
@@ -201,7 +205,7 @@ fn describe_into(t: P<Type>, depth: u32, out: &mut String) {
     if depth == 0 {
         return;
     }
-    let nested: Option<&[P<Type>]> = if t.flags().intersects(TypeFlags::Object)
+    let nested: Option<&[Ptr<'c, TypeIn<'c>>]> = if t.flags().intersects(TypeFlags::Object)
         && t.object_flags().intersects(ObjectFlags::Reference)
     {
         let reference = t.as_type_reference();

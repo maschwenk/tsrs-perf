@@ -25,22 +25,23 @@ impl std::hash::Hash for InferenceKey {
 
 /// Arena handle (`P<InferenceState>`), pooled through `Checker::freeinference_state` like Go.
 #[derive(Default)]
-pub struct InferenceState {
-    pub(crate) inferences: RefCell<Vec<P<InferenceInfo>>>,
-    pub(crate) original_source: Cell<Option<P<Type>>>,
-    pub(crate) original_target: Cell<Option<P<Type>>>,
+pub struct InferenceStateIn<'c> {
+    pub(crate) inferences: RefCell<Vec<Ptr<'c, InferenceInfoIn<'c>>>>,
+    pub(crate) original_source: Cell<Option<Ptr<'c, TypeIn<'c>>>>,
+    pub(crate) original_target: Cell<Option<Ptr<'c, TypeIn<'c>>>>,
     pub(crate) priority: Cell<InferencePriority>,
     pub(crate) inference_priority: Cell<InferencePriority>,
     pub(crate) contravariant: Cell<bool>,
     pub(crate) bivariant: Cell<bool>,
     pub(crate) expanding_flags: Cell<ExpandingFlags>,
-    pub(crate) propagation_type: Cell<Option<P<Type>>>,
+    pub(crate) propagation_type: Cell<Option<Ptr<'c, TypeIn<'c>>>>,
     // Scratch owned by this checker's inference-state pool. Forks start with an empty pool, so a
     // frozen seed's unused states are never reused and this table needs no shared-graph overlay.
     pub(crate) visited: RefCell<FxHashMap<InferenceKey, InferencePriority>>,
-    pub(crate) source_stack: RefCell<Vec<P<Type>>>,
-    pub(crate) target_stack: RefCell<Vec<P<Type>>>,
-    pub(crate) next: Cell<Option<P<InferenceState>>>,
+    pub(crate) source_stack: RefCell<Vec<Ptr<'c, TypeIn<'c>>>>,
+    pub(crate) target_stack: RefCell<Vec<Ptr<'c, TypeIn<'c>>>>,
+    pub(crate) next: Cell<Option<Ptr<'c, InferenceStateIn<'c>>>>,
     /// The walk called `clear_cached_inferences` (the inference memo, infermemo.rs).
     pub(crate) cleared_inferences: Cell<bool>,
 }
+pub type InferenceState = InferenceStateIn<'static>;

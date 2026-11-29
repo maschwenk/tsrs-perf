@@ -17,13 +17,14 @@ use crate::*;
 /// An arena handle (`P<NodeBuilder>`, `&self` methods), because the checker caches one
 /// (`Checker::type_to_string_nodebuilder`) and serialization re-enters it (a diagnostic reported during lazy
 /// resolution formats a type with the same builder, pushing a new context).
-pub struct NodeBuilder {
+pub struct NodeBuilderIn<'c> {
     /// Go pushes `b.impl.ctx`, which is nil for the outermost call.
-    pub(crate) ctx_stack: RefCell<Vec<Option<P<NodeBuilderContext>>>>,
+    pub(crate) ctx_stack: RefCell<Vec<Option<Ptr<'c, NodeBuilderContextIn<'c>>>>>,
     pub(crate) host: &'static dyn ModuleSpecifierGenerationHost, // Go `Host`
-    pub(crate) impl_: P<NodeBuilderImpl>,
-    pub(crate) verbosity: Cell<Option<P<VerbosityContext>>>, // nil for non-hover callers
+    pub(crate) impl_: Ptr<'c, NodeBuilderImplIn<'c>>,
+    pub(crate) verbosity: Cell<Option<Ptr<'c, VerbosityContext>>>, // nil for non-hover callers
 }
+pub type NodeBuilder = NodeBuilderIn<'static>;
 
 // nodebuilderimpl.go
 
@@ -60,31 +61,35 @@ pub struct CompositeTypeCacheIdentity {
 }
 
 #[derive(Default)]
-pub struct NodeBuilderLinks {
-    pub(crate) serialized_types: GoMap<CompositeTypeCacheIdentity, P<SerializedTypeEntry>>, // Collection of types serialized at this location
+pub struct NodeBuilderLinksIn<'c> {
+    pub(crate) serialized_types:
+        GoMapIn<'c, CompositeTypeCacheIdentity, Ptr<'c, SerializedTypeEntry>>, // Collection of types serialized at this location
     pub(crate) fake_scope_for_signature_declaration: Cell<Option<&'static str>>, // If present, this is a fake scope injected into an enclosing declaration chain.
 }
+pub type NodeBuilderLinks = NodeBuilderLinksIn<'static>;
 
 /// Go `module.ModeAwareCache[moduleSpecifierResult]` is `map[ModeAwareCacheKey]moduleSpecifierResult`.
 #[derive(Default)]
-pub struct NodeBuilderSymbolLinks {
-    pub(crate) specifier_cache: GoMap<ModeAwareCacheKey, ModuleSpecifierResult>,
+pub struct NodeBuilderSymbolLinksIn<'c> {
+    pub(crate) specifier_cache: GoMapIn<'c, ModeAwareCacheKey, ModuleSpecifierResultIn<'c>>,
 }
+pub type NodeBuilderSymbolLinks = NodeBuilderSymbolLinksIn<'static>;
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct ModuleSpecifierResult {
+pub struct ModuleSpecifierResultIn<'c> {
     pub(crate) specifier: &'static str,
-    pub(crate) import_attributes_type: Option<P<Type>>,
+    pub(crate) import_attributes_type: Option<Ptr<'c, TypeIn<'c>>>,
 }
+pub type ModuleSpecifierResult = ModuleSpecifierResultIn<'static>;
 
 /// Go `NodeBuilderContext`: the per-call state of a node builder invocation.
 ///
 /// Handled as `P<NodeBuilderContext>` (Go swaps `b.impl.ctx` pointers, `SymbolTrackerImpl` and the
 /// `cloneNodeBuilderContext` restore closure hold it); every field Go assigns is a `Cell`/`RefCell`. Build
 /// with `NodeBuilderContext { …, ..NodeBuilderContext::new(host) }`.
-pub struct NodeBuilderContext {
+pub struct NodeBuilderContextIn<'c> {
     pub(crate) host: &'static dyn ModuleSpecifierGenerationHost, // Go `Host`
-    pub(crate) tracker: Cell<Option<&'static dyn SymbolTracker>>, // never None after NodeBuilder::enter_context
+    pub(crate) tracker: Cell<Option<&'c dyn SymbolTracker<'c>>>, // never None after NodeBuilder::enter_context
     pub(crate) approximate_length: Cell<usize>,
     pub(crate) max_truncation_length: Cell<usize>,
     pub(crate) encountered_error: Cell<bool>,
@@ -95,20 +100,20 @@ pub struct NodeBuilderContext {
     pub(crate) depth: Cell<usize>,
     pub(crate) max_expansion_depth: Cell<Option<usize>>,
     /// `ExpandSymbolForHover` pushes a nil sentinel, hence `Option`.
-    pub(crate) type_stack: RefCell<Vec<Option<P<Type>>>>,
+    pub(crate) type_stack: RefCell<Vec<Option<Ptr<'c, TypeIn<'c>>>>>,
     pub(crate) can_increase_expansion_depth: Cell<bool>,
     pub(crate) expansion_truncated: Cell<bool>,
     pub(crate) enclosing_declaration: Cell<Option<P<Node>>>,
     pub(crate) enclosing_file: Cell<Option<P<SourceFile>>>,
     /// Go assigns whole slices (`t.root.inferTypeParameters`) and restores the saved one.
-    pub(crate) infer_type_parameters: Cell<&'static [P<Type>]>,
+    pub(crate) infer_type_parameters: Cell<&'c [Ptr<'c, TypeIn<'c>>]>,
     pub(crate) visited_types: RefCell<Set<TypeId>>,
     pub(crate) symbol_depth: RefCell<FxHashMap<CompositeSymbolIdentity, usize>>,
     /// Go saves the slice, sets it to nil, and stores/restores it around `visitAndTransformType`.
     pub(crate) tracked_symbols: RefCell<Vec<TrackedSymbolArgs>>,
-    pub(crate) mapper: MapperCell,
+    pub(crate) mapper: MapperCellIn<'c>,
     pub(crate) reverse_mapped_stack: RefCell<Vec<P<Symbol>>>,
-    pub(crate) enclosing_symbol_types: RefCell<FxHashMap<SymbolId, P<Type>>>,
+    pub(crate) enclosing_symbol_types: RefCell<FxHashMap<SymbolId, Ptr<'c, TypeIn<'c>>>>,
     pub(crate) suppress_report_inference_fallback: Cell<bool>,
     pub(crate) remapped_symbol_references: RefCell<FxHashMap<SymbolId, P<Symbol>>>,
 
@@ -118,11 +123,14 @@ pub struct NodeBuilderContext {
     pub(crate) type_parameter_names_by_text_next_name_count: RefCell<CopyOnWriteMap<String, usize>>,
     pub(crate) type_parameter_symbol_list: RefCell<CopyOnWriteSet<SymbolId>>,
 }
+pub type NodeBuilderContext = NodeBuilderContextIn<'static>;
 
-impl NodeBuilderContext {
+impl<'c> NodeBuilderContextIn<'c> {
     /// The Go zero value (with the one field that has no zero value).
-    pub(crate) fn new(host: &'static dyn ModuleSpecifierGenerationHost) -> NodeBuilderContext {
-        NodeBuilderContext {
+    pub(crate) fn new(
+        host: &'static dyn ModuleSpecifierGenerationHost,
+    ) -> NodeBuilderContextIn<'c> {
+        NodeBuilderContextIn {
             host,
             tracker: Cell::new(None),
             approximate_length: Cell::new(0),
@@ -143,7 +151,7 @@ impl NodeBuilderContext {
             visited_types: RefCell::default(),
             symbol_depth: RefCell::default(),
             tracked_symbols: RefCell::default(),
-            mapper: MapperCell::new(None),
+            mapper: MapperCellIn::new(None),
             reverse_mapped_stack: RefCell::default(),
             enclosing_symbol_types: RefCell::default(),
             suppress_report_inference_fallback: Cell::new(false),
@@ -158,7 +166,7 @@ impl NodeBuilderContext {
 
 /// Go `NodeBuilderImpl`. An arena handle (`P<NodeBuilderImpl>`) whose methods take `&self` plus `c: &mut Checker`
 /// (Go's `ch` field is dropped: `b.ch.foo()` -> `c.foo()`).
-pub struct NodeBuilderImpl {
+pub struct NodeBuilderImplIn<'c> {
     // host members
     /// Go `f = e.Factory.AsNodeFactory()`: a handle to the emit context's factory (same hooks, so created nodes are
     /// marked synthesized). All factory methods take `&self`, so calls nest: `b.f.new_x(b.f.new_y())`.
@@ -167,11 +175,11 @@ pub struct NodeBuilderImpl {
     pub(crate) pc: P<PseudoChecker>,
 
     // cache
-    pub(crate) links: tsrs_core::LinkStore<Node, NodeBuilderLinks>,
-    pub(crate) symbol_links: tsrs_core::LinkStore<Symbol, NodeBuilderSymbolLinks>,
+    pub(crate) links: tsrs_core::LinkStoreIn<'c, Node, NodeBuilderLinksIn<'c>>,
+    pub(crate) symbol_links: tsrs_core::LinkStoreIn<'c, Symbol, NodeBuilderSymbolLinksIn<'c>>,
 
     // state
-    pub(crate) ctx: Cell<Option<P<NodeBuilderContext>>>,
+    pub(crate) ctx: Cell<Option<Ptr<'c, NodeBuilderContextIn<'c>>>>,
 
     // reusable visitor
     /// Go's `cloneBindingNameVisitor` (visit callback `b.cloneBindingName`), kept as its callback: a `NodeVisitor`
@@ -185,21 +193,22 @@ pub struct NodeBuilderImpl {
 
     /// Rust only: lends the checker to visitor callbacks (`cloneBindingName`, `getExistingNodeTreeVisitor`), which
     /// Go writes as closures over `b.ch`. See `CheckerSlot`.
-    pub(crate) checker_slot: P<CheckerSlot>,
+    pub(crate) checker_slot: Ptr<'c, CheckerSlotIn<'c>>,
     /// Rust only: this builder's own handle, for closures that capture `b` (`b.as_p()`). Set by `new_node_builder_impl`.
-    pub(crate) this: OnceCell<P<NodeBuilderImpl>>,
+    pub(crate) this: OnceCell<Ptr<'c, NodeBuilderImplIn<'c>>>,
 }
+pub type NodeBuilderImpl = NodeBuilderImplIn<'static>;
 
-impl NodeBuilderImpl {
+impl<'c> NodeBuilderImplIn<'c> {
     /// Go `b.ctx` (always set while a `NodeBuilder` entry point runs).
     #[inline]
-    pub(crate) fn ctx(&self) -> P<NodeBuilderContext> {
+    pub(crate) fn ctx(&self) -> Ptr<'c, NodeBuilderContextIn<'c>> {
         self.ctx.get().unwrap()
     }
 
     /// `b` as a copyable handle, for closures (Go captures the `*NodeBuilderImpl`).
     #[inline]
-    pub(crate) fn as_p(&self) -> P<NodeBuilderImpl> {
+    pub(crate) fn as_p(&self) -> Ptr<'c, NodeBuilderImplIn<'c>> {
         *self.this.get().unwrap()
     }
 }
@@ -214,14 +223,15 @@ impl NodeBuilderImpl {
 /// Like a `RefCell`, a second `with` without an intervening `lend` panics, and so does `with` outside any
 /// `lend`.
 #[derive(Default)]
-pub struct CheckerSlot {
-    ptr: Cell<Option<std::ptr::NonNull<Checker>>>,
+pub struct CheckerSlotIn<'c> {
+    ptr: Cell<Option<std::ptr::NonNull<CheckerIn<'c>>>>,
     in_use: Cell<bool>,
 }
+pub type CheckerSlot = CheckerSlotIn<'static>;
 
-impl CheckerSlot {
+impl<'c> CheckerSlotIn<'c> {
     /// Makes `c` available to `with` while `f` runs (nests; the previous state is restored afterwards).
-    pub fn lend<R>(&self, c: &mut Checker, f: impl FnOnce() -> R) -> R {
+    pub fn lend<R>(&self, c: &mut CheckerIn<'c>, f: impl FnOnce() -> R) -> R {
         let saved =
             (self.ptr.replace(Some(std::ptr::NonNull::from(c))), self.in_use.replace(false));
         let result = f();
@@ -231,7 +241,7 @@ impl CheckerSlot {
     }
 
     /// Calls `f` with the checker lent by the innermost `lend`.
-    pub fn with<R>(&self, f: impl FnOnce(&mut Checker) -> R) -> R {
+    pub fn with<R>(&self, f: impl FnOnce(&mut CheckerIn<'c>) -> R) -> R {
         // The checker's allocations (types, symbols, caches) outlive a scratch region (one file's emit) the caller
         // may have entered (notes/mem-emit-regions.md), and stay in the checker's own region if it has one.
         let _outer = tsrs_core::arena::escape_scratch_one_level();
@@ -260,11 +270,12 @@ pub struct SortedSymbolNamePair {
 
 /// Go `SignatureToSignatureDeclarationOptions`, passed as `Option<P<…>>` (built once by a composite literal).
 #[derive(Default)]
-pub struct SignatureToSignatureDeclarationOptions {
-    pub(crate) modifiers: &'static [P<Node>],
+pub struct SignatureToSignatureDeclarationOptionsIn<'c> {
+    pub(crate) modifiers: &'c [P<Node>],
     pub(crate) name: Option<P<Node>>, // a PropertyName node
     pub(crate) question_token: Option<P<Node>>,
 }
+pub type SignatureToSignatureDeclarationOptions = SignatureToSignatureDeclarationOptionsIn<'static>;
 
 pub(crate) const MAX_REVERSE_MAPPED_NESTING_INSPECTION_DEPTH: usize = 3;
 
@@ -286,12 +297,12 @@ pub struct LocalsRecord {
 
 /// `modulespecifiers.CheckerShape` is implemented by `*Checker` in Go (exported `GetSymbolAtLocation` /
 /// `GetAliasedSymbol`).
-impl modulespecifiers::CheckerShape for Checker {
+impl<'c> modulespecifiers::CheckerShape for CheckerIn<'c> {
     fn get_symbol_at_location(&mut self, node: P<Node>) -> Option<P<Symbol>> {
         self.get_symbol_at_location_exported(node)
     }
     fn get_aliased_symbol(&mut self, symbol: P<Symbol>) -> P<Symbol> {
-        Checker::get_aliased_symbol(self, symbol)
+        CheckerIn::get_aliased_symbol(self, symbol)
     }
 }
 
@@ -299,17 +310,18 @@ impl modulespecifiers::CheckerShape for Checker {
 
 /// Go `recoveryBoundary`, handled as `P<recoveryBoundary>` (the wrapping tracker holds it). Fields Go sets at
 /// construction and only reads are plain; the rest are `Cell`/`RefCell`.
-pub struct RecoveryBoundary {
-    pub(crate) ctx: P<NodeBuilderContext>,
+pub struct RecoveryBoundaryIn<'c> {
+    pub(crate) ctx: Ptr<'c, NodeBuilderContextIn<'c>>,
     pub(crate) had_error: Cell<bool>,
-    pub(crate) deferred_reports: RefCell<Vec<Box<dyn FnOnce()>>>,
-    pub(crate) old_tracker: Option<&'static dyn SymbolTracker>,
+    pub(crate) deferred_reports: RefCell<Vec<Box<dyn FnOnce() + 'c>>>,
+    pub(crate) old_tracker: Option<&'c dyn SymbolTracker<'c>>,
     /// `finalizeBoundary` moves it back into the context (`take()`).
     pub(crate) old_tracked_symbols: RefCell<Vec<TrackedSymbolArgs>>,
     pub(crate) tracked_symbols: RefCell<Vec<TrackedSymbolArgs>>,
     pub(crate) old_encountered_error: bool,
     pub(crate) old_approximate_length: usize,
 }
+pub type RecoveryBoundary = RecoveryBoundaryIn<'static>;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OriginalRecoveryScopeState {
@@ -323,38 +335,39 @@ pub struct OriginalRecoveryScopeState {
 ///
 /// `markError(w.wrapped.ReportX)` passes `Some(Box::new(move || wrapped.report_x()))` with `let wrapped =
 /// self.wrapped;`.
-pub struct WrappingTracker {
-    pub(crate) wrapped: &'static dyn SymbolTracker,
-    pub(crate) bound: P<RecoveryBoundary>,
+pub struct WrappingTrackerIn<'c> {
+    pub(crate) wrapped: &'c dyn SymbolTracker<'c>,
+    pub(crate) bound: Ptr<'c, RecoveryBoundaryIn<'c>>,
 }
+pub type WrappingTracker = WrappingTrackerIn<'static>;
 
-impl SymbolTracker for WrappingTracker {
+impl<'c> SymbolTracker<'c> for WrappingTrackerIn<'c> {
     fn track_symbol(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         enclosing_declaration: Option<P<Node>>,
         meaning: SymbolFlags,
     ) -> bool {
-        WrappingTracker::track_symbol(self, c, symbol, enclosing_declaration, meaning)
+        WrappingTrackerIn::track_symbol(self, c, symbol, enclosing_declaration, meaning)
     }
     fn report_inaccessible_this_error(&self) {
-        WrappingTracker::report_inaccessible_this_error(self);
+        WrappingTrackerIn::report_inaccessible_this_error(self);
     }
     fn report_private_in_base_of_class_expression(&self, property_name: &str) {
-        WrappingTracker::report_private_in_base_of_class_expression(self, property_name);
+        WrappingTrackerIn::report_private_in_base_of_class_expression(self, property_name);
     }
     fn report_inaccessible_unique_symbol_error(&self) {
-        WrappingTracker::report_inaccessible_unique_symbol_error(self);
+        WrappingTrackerIn::report_inaccessible_unique_symbol_error(self);
     }
     fn report_cyclic_structure_error(&self) {
-        WrappingTracker::report_cyclic_structure_error(self);
+        WrappingTrackerIn::report_cyclic_structure_error(self);
     }
     fn report_likely_unsafe_import_required_error(&self, specifier: &str, symbol_name: &str) {
-        WrappingTracker::report_likely_unsafe_import_required_error(self, specifier, symbol_name);
+        WrappingTrackerIn::report_likely_unsafe_import_required_error(self, specifier, symbol_name);
     }
     fn report_truncation_error(&self) {
-        WrappingTracker::report_truncation_error(self);
+        WrappingTrackerIn::report_truncation_error(self);
     }
     fn report_nonlocal_augmentation(
         &self,
@@ -362,7 +375,7 @@ impl SymbolTracker for WrappingTracker {
         parent_symbol: P<Symbol>,
         augmenting_symbol: P<Symbol>,
     ) {
-        WrappingTracker::report_nonlocal_augmentation(
+        WrappingTrackerIn::report_nonlocal_augmentation(
             self,
             containing_file,
             parent_symbol,
@@ -370,16 +383,16 @@ impl SymbolTracker for WrappingTracker {
         );
     }
     fn report_non_serializable_property(&self, property_name: &str) {
-        WrappingTracker::report_non_serializable_property(self, property_name);
+        WrappingTrackerIn::report_non_serializable_property(self, property_name);
     }
-    fn report_inference_fallback(&self, c: &mut Checker, node: P<Node>) {
-        WrappingTracker::report_inference_fallback(self, c, node);
+    fn report_inference_fallback(&self, c: &mut CheckerIn<'c>, node: P<Node>) {
+        WrappingTrackerIn::report_inference_fallback(self, c, node);
     }
     fn push_error_fallback_node(&self, node: Option<P<Node>>) {
-        WrappingTracker::push_error_fallback_node(self, node);
+        WrappingTrackerIn::push_error_fallback_node(self, node);
     }
     fn pop_error_fallback_node(&self) {
-        WrappingTracker::pop_error_fallback_node(self);
+        WrappingTrackerIn::pop_error_fallback_node(self);
     }
 }
 
@@ -418,9 +431,11 @@ pub struct EmitResolverLinks {
 /// transformer serializes access to the checker itself (`tsrs_declarations` `Resolver::lock`).
 /// `isValueAliasDeclaration` / `aliasMarkingVisitor` are Go method values of `isValueAliasDeclarationWorker`
 /// / `aliasMarkingVisitorWorker`; Rust calls those methods directly.
-pub struct EmitResolver {
-    pub(crate) reference_resolver: std::cell::OnceCell<P<tsrs_binder::ReferenceResolver<Checker>>>,
+pub struct EmitResolverIn<'c> {
+    pub(crate) reference_resolver:
+        std::cell::OnceCell<Ptr<'c, tsrs_binder::ReferenceResolver<CheckerIn<'c>>>>,
     pub(crate) emit_context: P<EmitContext>,
-    pub(crate) request_node_builder: std::cell::OnceCell<P<NodeBuilder>>,
-    pub(crate) links: P<EmitResolverLinks>,
+    pub(crate) request_node_builder: std::cell::OnceCell<Ptr<'c, NodeBuilderIn<'c>>>,
+    pub(crate) links: Ptr<'c, EmitResolverLinks>,
 }
+pub type EmitResolver = EmitResolverIn<'static>;

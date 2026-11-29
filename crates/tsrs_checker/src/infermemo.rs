@@ -113,38 +113,41 @@ static NOT_STORED_TAINT: AtomicU64 = AtomicU64::new(0);
 
 /// What a walk wrote to one inference info.
 #[derive(PartialEq, Eq, Debug)]
-struct InfoOutcome {
-    candidates: Box<[P<Type>]>,
-    contra_candidates: Box<[P<Type>]>,
+struct InfoOutcomeIn<'c> {
+    candidates: Box<[Ptr<'c, TypeIn<'c>>]>,
+    contra_candidates: Box<[Ptr<'c, TypeIn<'c>>]>,
     priority: InferencePriority,
     top_level: bool,
 }
+type InfoOutcome = InfoOutcomeIn<'static>;
 
 /// The outcome of a stored walk and what it reported to the enclosing flow memo frame.
-struct Entry {
-    infos: Box<[InfoOutcome]>,
+struct EntryIn<'c> {
+    infos: Box<[InfoOutcomeIn<'c>]>,
     cleared: bool,
     height: u16,
     flags: u8,
     steps: u32,
 }
+type Entry = EntryIn<'static>;
 
-pub struct InferMemo {
+pub struct InferMemoIn<'c> {
     mode: InferMemoMode,
-    entries: FxHashMap<Box<[u32]>, Entry>,
+    entries: FxHashMap<Box<[u32]>, EntryIn<'c>>,
     /// Targets of walks that took at least `min_steps()` steps: only walks to these are keyed, looked up and measured.
-    long_targets: FxHashSet<P<Type>>,
+    long_targets: FxHashSet<Ptr<'c, TypeIn<'c>>>,
     /// Key buffers, one per nesting level of memoized walks.
     key_pool: Vec<Vec<u32>>,
     /// `inferFromTypes` calls so far (wrapping).
     pub(crate) steps: u32,
     stats: bool,
 }
+pub type InferMemo = InferMemoIn<'static>;
 
-impl InferMemo {
+impl<'c> InferMemoIn<'c> {
     pub(crate) fn new() -> Self {
         let mode = infer_memo_mode();
-        InferMemo {
+        InferMemoIn {
             mode,
             entries: FxHashMap::default(),
             long_targets: FxHashSet::default(),
@@ -178,11 +181,11 @@ struct Effects {
     impure: u32,
 }
 
-fn info_outcomes(n: P<InferenceState>) -> Box<[InfoOutcome]> {
+fn info_outcomes<'c>(n: Ptr<'c, InferenceStateIn<'c>>) -> Box<[InfoOutcomeIn<'c>]> {
     n.inferences
         .borrow()
         .iter()
-        .map(|i| InfoOutcome {
+        .map(|i| InfoOutcomeIn {
             candidates: i.candidates.to_vec().into_boxed_slice(),
             contra_candidates: i.contra_candidates.to_vec().into_boxed_slice(),
             priority: i.priority.get(),
@@ -191,7 +194,7 @@ fn info_outcomes(n: P<InferenceState>) -> Box<[InfoOutcome]> {
         .collect()
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     fn infer_memo_effects(&self) -> Effects {
         Effects {
             created: self
@@ -212,9 +215,9 @@ impl Checker {
     )]
     pub(crate) fn infer_from_types_memo(
         &mut self,
-        n: P<InferenceState>,
-        source: P<Type>,
-        target: P<Type>,
+        n: Ptr<'c, InferenceStateIn<'c>>,
+        source: Ptr<'c, TypeIn<'c>>,
+        target: Ptr<'c, TypeIn<'c>>,
     ) {
         if self.infer_memo.mode == InferMemoMode::Off {
             self.infer_from_types(n, source, target);
@@ -313,7 +316,7 @@ impl Checker {
         // walk did flow work.
         let flowed = self.flow_memo.source_now() != serial_before;
         let flags = if flowed { flags | crate::flowmemo::FLAG_COUNT_RESET } else { flags };
-        let entry = Entry {
+        let entry = EntryIn {
             infos: info_outcomes(n),
             cleared: n.cleared_inferences.get(),
             height,
@@ -327,9 +330,9 @@ impl Checker {
     fn infer_memo_key(
         &self,
         key: &mut Vec<u32>,
-        n: P<InferenceState>,
-        source: P<Type>,
-        target: P<Type>,
+        n: Ptr<'c, InferenceStateIn<'c>>,
+        source: Ptr<'c, TypeIn<'c>>,
+        target: Ptr<'c, TypeIn<'c>>,
     ) -> bool {
         if !self.skip_direct_inference_nodes.is_empty() {
             return false;
@@ -367,9 +370,9 @@ impl Checker {
     #[cold]
     fn infer_memo_shadow(
         &mut self,
-        n: P<InferenceState>,
-        source: P<Type>,
-        target: P<Type>,
+        n: Ptr<'c, InferenceStateIn<'c>>,
+        source: Ptr<'c, TypeIn<'c>>,
+        target: Ptr<'c, TypeIn<'c>>,
         key: &[u32],
     ) {
         n.cleared_inferences.set(false);

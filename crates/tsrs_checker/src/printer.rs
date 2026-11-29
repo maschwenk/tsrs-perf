@@ -54,14 +54,14 @@ fn create_printer_with_remove_comments_omit_trailing_semicolon_never_ascii_escap
     )
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // printer.go:43
-    pub fn type_to_string_exported(&mut self, t: P<Type>) -> String {
+    pub fn type_to_string_exported(&mut self, t: Ptr<'c, TypeIn<'c>>) -> String {
         self.type_to_string(t, None)
     }
 
     /// Preserves Go's byte truncation, including a possible incomplete UTF-8 character.
-    pub fn type_to_string_bytes_exported(&mut self, t: P<Type>) -> Vec<u8> {
+    pub fn type_to_string_bytes_exported(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Vec<u8> {
         self.type_to_string_ex_with(
             t,
             None,
@@ -82,7 +82,7 @@ impl Checker {
     // printer.go:47
     pub(crate) fn type_to_string(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         enclosing_declaration: Option<P<Node>>,
     ) -> String {
         self.type_to_string_ex(
@@ -100,14 +100,14 @@ fn to_node_builder_flags(flags: TypeFormatFlags) -> Flags {
     Flags::from_bits_retain((flags & TypeFormatFlags::NodeBuilderFlagsMask).bits())
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // printer.go:55
     pub fn type_to_string_ex_exported(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         enclosing_declaration: Option<P<Node>>,
         flags: TypeFormatFlags,
-        vc: Option<P<VerbosityContext>>,
+        vc: Option<Ptr<'c, VerbosityContext>>,
     ) -> String {
         self.type_to_string_ex(t, enclosing_declaration, flags, vc)
     }
@@ -115,10 +115,10 @@ impl Checker {
     // printer.go:59
     pub fn type_to_string_ex(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         enclosing_declaration: Option<P<Node>>,
         flags: TypeFormatFlags,
-        vc: Option<P<VerbosityContext>>,
+        vc: Option<Ptr<'c, VerbosityContext>>,
     ) -> String {
         self.type_to_string_ex_with(t, enclosing_declaration, flags, vc, |result, cut| {
             if let Some(cut) = cut {
@@ -131,10 +131,10 @@ impl Checker {
 
     fn type_to_string_ex_with<R>(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         enclosing_declaration: Option<P<Node>>,
         flags: TypeFormatFlags,
-        vc: Option<P<VerbosityContext>>,
+        vc: Option<Ptr<'c, VerbosityContext>>,
         finish: impl FnOnce(String, Option<usize>) -> R,
     ) -> R {
         // Serialization of types can lead to (lazy) resolution of members, which can cause diagnostics that again require
@@ -303,17 +303,17 @@ impl Checker {
     }
 
     // printer.go:179
-    pub(crate) fn signature_to_string(&mut self, signature: P<Signature>) -> String {
+    pub(crate) fn signature_to_string(&mut self, signature: Ptr<'c, SignatureIn<'c>>) -> String {
         self.signature_to_string_ex(signature, None, TypeFormatFlags::None, None)
     }
 
     // printer.go:187
     pub fn signature_to_string_ex(
         &mut self,
-        signature: P<Signature>,
+        signature: Ptr<'c, SignatureIn<'c>>,
         enclosing_declaration: Option<P<Node>>,
         flags: TypeFormatFlags,
-        vc: Option<P<VerbosityContext>>,
+        vc: Option<Ptr<'c, VerbosityContext>>,
     ) -> String {
         let is_constructor = signature.flags.get().intersects(SignatureFlags::Construct)
             && !flags.intersects(TypeFormatFlags::WriteCallStyleSignature);
@@ -364,7 +364,10 @@ impl Checker {
     }
 
     // printer.go:229
-    pub(crate) fn type_predicate_to_string(&mut self, type_predicate: P<TypePredicate>) -> String {
+    pub(crate) fn type_predicate_to_string(
+        &mut self,
+        type_predicate: Ptr<'c, TypePredicateIn<'c>>,
+    ) -> String {
         self.type_predicate_to_string_ex(
             type_predicate,
             None,
@@ -375,7 +378,7 @@ impl Checker {
     // printer.go:233
     fn type_predicate_to_string_ex(
         &mut self,
-        type_predicate: P<TypePredicate>,
+        type_predicate: Ptr<'c, TypePredicateIn<'c>>,
         enclosing_declaration: Option<P<Node>>,
         flags: TypeFormatFlags,
     ) -> String {
@@ -412,9 +415,9 @@ impl Checker {
     // printer.go:253
     pub(crate) fn format_union_types(
         &mut self,
-        types: &[P<Type>],
+        types: &[Ptr<'c, TypeIn<'c>>],
         expanding_enum: bool,
-    ) -> Vec<P<Type>> {
+    ) -> Vec<Ptr<'c, TypeIn<'c>>> {
         let mut result = Vec::new();
         let mut flags = TypeFlags::None;
         let mut i = 0;
@@ -460,7 +463,7 @@ impl Checker {
     // printer.go:288
     pub fn type_to_type_node(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         id_to_symbol: Option<P<RefCell<FxHashMap<P<Node>, P<Symbol>>>>>,
@@ -479,7 +482,7 @@ impl Checker {
     // printer.go:293
     pub fn signature_to_signature_declaration(
         &mut self,
-        signature: P<Signature>,
+        signature: Ptr<'c, SignatureIn<'c>>,
         kind: Kind,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
@@ -504,7 +507,7 @@ impl Checker {
         &mut self,
         symbol: P<Symbol>,
         meaning: SymbolFlags,
-        vc: Option<P<VerbosityContext>>,
+        vc: Option<Ptr<'c, VerbosityContext>>,
     ) -> String {
         let (node_builder, mut release) = self.get_node_builder();
         let old_verbosity = node_builder.verbosity.get();
@@ -536,9 +539,9 @@ impl Checker {
     // printer.go:328
     pub fn type_parameter_to_string_ex(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         enclosing_declaration: Option<P<Node>>,
-        vc: Option<P<VerbosityContext>>,
+        vc: Option<Ptr<'c, VerbosityContext>>,
     ) -> String {
         let (node_builder, mut release) = self.get_node_builder();
         let old_verbosity = node_builder.verbosity.get();
@@ -570,7 +573,7 @@ impl Checker {
     // printer.go:348
     pub fn type_to_type_node_ex(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
@@ -583,7 +586,7 @@ impl Checker {
     // printer.go:353
     pub fn type_predicate_to_type_predicate_node(
         &mut self,
-        t: P<TypePredicate>,
+        t: Ptr<'c, TypePredicateIn<'c>>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         id_to_symbol: Option<P<RefCell<FxHashMap<P<Node>, P<Symbol>>>>>,
@@ -602,7 +605,7 @@ impl Checker {
 
 // ---- symbolaccessibility.go ----
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // symbolaccessibility.go:11
     pub(crate) fn is_type_symbol_accessible(
         &mut self,
@@ -663,7 +666,7 @@ impl Checker {
         meaning: SymbolFlags,
         should_compute_aliases_to_make_visible: bool,
         allow_modules: bool,
-    ) -> Option<P<SymbolAccessibilityResult>> {
+    ) -> Option<Ptr<'c, SymbolAccessibilityResult>> {
         if symbols.is_empty() {
             return None;
         }
@@ -706,7 +709,7 @@ impl Checker {
                         continue;
                     }
                     // Any meaning of a module symbol is always accessible via an `import` type
-                    return Some(P::new_scratch(SymbolAccessibilityResult {
+                    return Some(Ptr::new_scratch(SymbolAccessibilityResult {
                         accessibility: SymbolAccessibility::Accessible,
                         ..Default::default()
                     }));
@@ -745,7 +748,7 @@ impl Checker {
         }
 
         if early_module_bail {
-            return Some(P::new_scratch(SymbolAccessibilityResult {
+            return Some(Ptr::new_scratch(SymbolAccessibilityResult {
                 accessibility: SymbolAccessibility::Accessible,
                 ..Default::default()
             }));
@@ -761,7 +764,7 @@ impl Checker {
                     SymbolFormatFlags::AllowAnyNodeKind,
                 );
             }
-            return Some(P::new_scratch(SymbolAccessibilityResult {
+            return Some(Ptr::new_scratch(SymbolAccessibilityResult {
                 accessibility: SymbolAccessibility::NotAccessible,
                 error_symbol_name: self.symbol_to_string_ex(
                     initial_symbol,
@@ -793,7 +796,7 @@ pub(crate) fn get_qualified_left_meaning(right_meaning: SymbolFlags) -> SymbolFl
     SymbolFlags::Namespace
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // symbolaccessibility.go:117
     fn get_with_alternative_containers(
         &mut self,
@@ -881,7 +884,7 @@ impl Checker {
         };
         let containing_file = ast::get_source_file_of_node(enclosing_declaration).unwrap();
         let id = ast::get_node_id(containing_file.as_node());
-        let links = self.symbol_container_links.get(symbol);
+        let links = self.symbol_container_links.get_in(self.cx, symbol);
         let existing = links.extended_containers_by_file.borrow().get(&id).copied();
         if let Some(existing) = existing {
             return existing.to_vec();
@@ -979,7 +982,7 @@ fn has_external_module_symbol(declaration: P<Node>) -> bool {
             && ast::is_external_or_common_js_module(declaration.as_source_file_p()))
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // symbolaccessibility.go:253
     fn get_external_module_container(&mut self, declaration: P<Node>) -> Option<P<Symbol>> {
         let node = ast::find_ancestor(Some(declaration), has_external_module_symbol)?;
@@ -1077,8 +1080,11 @@ impl Checker {
                     continue;
                 }
                 self.check_expression_cached(left.expression().unwrap());
-                let sym =
-                    self.symbol_node_links.get(left.expression().unwrap()).resolved_symbol.get();
+                let sym = self
+                    .symbol_node_links
+                    .get_in(self.cx, left.expression().unwrap())
+                    .resolved_symbol
+                    .get();
                 if let Some(sym) = sym
                     && !candidates.contains(&sym)
                 {
@@ -1175,7 +1181,7 @@ impl Checker {
         }
         let merged = self.get_merged_symbol(symbol);
         if merged.flags().intersects(SymbolFlags::Alias)
-            && self.alias_symbol_links.get(merged).alias_target.get().is_none()
+            && self.alias_symbol_links.get_in(self.cx, merged).alias_target.get().is_none()
         {
             return None;
         }
@@ -1254,7 +1260,8 @@ impl Checker {
         {
             return false;
         }
-        let Some(table) = self.module_symbol_links.get(sym).resolved_exports.get() else {
+        let Some(table) = self.module_symbol_links.get_in(self.cx, sym).resolved_exports.get()
+        else {
             return false;
         };
         let Some(index) = self.exports_by_target_index.get(&table) else {
@@ -1269,7 +1276,7 @@ impl Checker {
         {
             let merged = self.get_merged_symbol(export_equals);
             if merged.flags().intersects(SymbolFlags::Alias)
-                && self.alias_symbol_links.get(merged).alias_target.get().is_none()
+                && self.alias_symbol_links.get_in(self.cx, merged).alias_target.get().is_none()
             {
                 return false;
             }
@@ -1417,7 +1424,7 @@ fn symbol_table_id_from_globals() -> SymbolTableID {
     ST_KIND_GLOBALS
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // symbolaccessibility.go:441
     fn get_accessible_symbol_chain_ex(
         &mut self,
@@ -1435,7 +1442,7 @@ impl Checker {
             first_relevant_location = node;
             true
         });
-        let links = self.symbol_container_links.get(symbol);
+        let links = self.symbol_container_links.get_in(self.cx, symbol);
         let link_key = AccessibleChainCacheKey {
             use_only_external_aliasing: ctx.use_only_external_aliasing,
             location: first_relevant_location,
@@ -1660,7 +1667,7 @@ fn is_namespace_reexport_declaration(node: P<Node>) -> bool {
     ast::is_namespace_export(node) && node.parent().unwrap().module_specifier().is_some()
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // symbolaccessibility.go:620
     fn get_candidate_list_for_symbol(
         &mut self,
@@ -1850,13 +1857,13 @@ fn is_property_or_method_declaration_symbol(symbol: P<Symbol>) -> bool {
     false
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // symbolaccessibility.go:746
     fn some_symbol_table_in_scope(
         &mut self,
         enclosing_declaration: Option<P<Node>>,
         mut callback: impl FnMut(
-            &mut Checker,
+            &mut CheckerIn<'c>,
             Option<P<SymbolTable>>,
             SymbolTableID,
             bool,
@@ -2092,27 +2099,27 @@ impl Checker {
 //   type SymbolTrackerImpl (symboltracker.go:8)
 
 // symboltracker.go:14
-pub(crate) fn new_symbol_tracker_impl(
-    context: P<NodeBuilderContext>,
-    tracker: Option<&'static dyn SymbolTracker>,
-) -> P<SymbolTrackerImpl> {
+pub(crate) fn new_symbol_tracker_impl<'c>(
+    context: Ptr<'c, NodeBuilderContextIn<'c>>,
+    tracker: Option<&'c dyn SymbolTracker<'c>>,
+) -> Ptr<'c, SymbolTrackerImplIn<'c>> {
     let mut tracker = tracker;
     while let Some(t) = tracker.and_then(|t| t.as_symbol_tracker_impl()) {
         tracker = t.inner;
     }
 
-    P::new_scratch(SymbolTrackerImpl {
+    Ptr::new_scratch(SymbolTrackerImplIn {
         context,
         inner: tracker,
         disable_track_symbol: Cell::new(false),
     })
 }
 
-impl SymbolTrackerImpl {
+impl<'c> SymbolTrackerImplIn<'c> {
     // symboltracker.go:28
     pub(crate) fn track_symbol(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         enclosing_declaration: Option<P<Node>>,
         meaning: SymbolFlags,
@@ -2224,7 +2231,7 @@ impl SymbolTrackerImpl {
     }
 
     // symboltracker.go:110
-    pub(crate) fn report_inference_fallback(&self, c: &mut Checker, node: P<Node>) {
+    pub(crate) fn report_inference_fallback(&self, c: &mut CheckerIn<'c>, node: P<Node>) {
         let Some(inner) = self.inner else {
             return;
         };

@@ -14,9 +14,9 @@ use tsrs_diagnostics::Message;
 
 // Mutable locals of Go's checkObjectLiteral that its nested createObjectLiteralType closure reads.
 #[derive(Clone)]
-struct ObjectLiteralState {
+struct ObjectLiteralStateIn<'c> {
     in_destructuring_pattern: bool,
-    contextual_type: Option<P<Type>>,
+    contextual_type: Option<Ptr<'c, TypeIn<'c>>>,
     object_flags: ObjectFlags,
     pattern_with_computed_properties: bool,
     has_computed_string_property: bool,
@@ -28,8 +28,9 @@ struct ObjectLiteralState {
     properties_array: Vec<P<Symbol>>,
     offset: usize,
 }
+type ObjectLiteralState = ObjectLiteralStateIn<'static>;
 
-impl ObjectLiteralState {
+impl<'c> ObjectLiteralStateIn<'c> {
     fn properties_table(&self) -> P<SymbolTable> {
         self.properties_table_for(0)
     }
@@ -46,8 +47,12 @@ impl ObjectLiteralState {
     }
 }
 
-fn create_object_literal_type(c: &mut Checker, node: P<Node>, st: &ObjectLiteralState) -> P<Type> {
-    let mut index_infos: Vec<P<IndexInfo>> = Vec::new();
+fn create_object_literal_type<'c>(
+    c: &mut CheckerIn<'c>,
+    node: P<Node>,
+    st: &ObjectLiteralStateIn<'c>,
+) -> Ptr<'c, TypeIn<'c>> {
+    let mut index_infos: Vec<Ptr<'c, IndexInfoIn<'c>>> = Vec::new();
     let is_readonly = c.is_const_context(node);
     if st.has_computed_string_property {
         let string_type = c.string_type;
@@ -95,18 +100,22 @@ fn create_object_literal_type(c: &mut Checker, node: P<Node>, st: &ObjectLiteral
     result
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:13069
     pub(crate) fn is_type_equality_comparable_to(
         &mut self,
-        source: P<Type>,
-        target: P<Type>,
+        source: Ptr<'c, TypeIn<'c>>,
+        target: Ptr<'c, TypeIn<'c>>,
     ) -> bool {
         target.flags().intersects(TypeFlags::Nullable) || self.is_type_comparable_to(source, target)
     }
 
     // checker.go:13073
-    pub(crate) fn check_truthiness_of_type(&mut self, t: P<Type>, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_truthiness_of_type(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        node: P<Node>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if t.flags().intersects(TypeFlags::Void) {
             self.error(
                 Some(node),
@@ -389,10 +398,10 @@ impl Checker {
         &mut self,
         left: P<Node>,
         right: P<Node>,
-        left_type: P<Type>,
-        right_type: P<Type>,
+        left_type: Ptr<'c, TypeIn<'c>>,
+        right_type: Ptr<'c, TypeIn<'c>>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         if left_type == self.silent_never_type || right_type == self.silent_never_type {
             return self.silent_never_type;
         }
@@ -439,9 +448,9 @@ impl Checker {
         &mut self,
         left: P<Node>,
         right: P<Node>,
-        left_type: P<Type>,
-        right_type: P<Type>,
-    ) -> P<Type> {
+        left_type: Ptr<'c, TypeIn<'c>>,
+        right_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if left_type == self.silent_never_type || right_type == self.silent_never_type {
             return self.silent_never_type;
         }
@@ -456,7 +465,7 @@ impl Checker {
             }
             // Unlike in 'checkPrivateIdentifierExpression' we now have access to the RHS type
             // which provides us with the opportunity to emit more detailed errors
-            if self.symbol_node_links.get(left).resolved_symbol.get().is_none()
+            if self.symbol_node_links.get_in(self.cx, left).resolved_symbol.get().is_none()
                 && ast::get_containing_class(left).is_some()
             {
                 let is_unchecked_js = self.is_unchecked_js_suggestion(
@@ -490,7 +499,7 @@ impl Checker {
     }
 
     // checker.go:13319
-    fn has_empty_object_intersection(&mut self, t: P<Type>) -> bool {
+    fn has_empty_object_intersection(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         some_type(self, t, |c, t| {
             t == c.unknown_empty_object_type
                 || t.flags().intersects(TypeFlags::Intersection) && {
@@ -503,8 +512,8 @@ impl Checker {
     // checker.go:13325
     pub(crate) fn get_exact_optional_unassignable_properties(
         &mut self,
-        source: P<Type>,
-        target: P<Type>,
+        source: Ptr<'c, TypeIn<'c>>,
+        target: Ptr<'c, TypeIn<'c>>,
     ) -> Vec<P<Symbol>> {
         if is_tuple_type(source) && is_tuple_type(target) {
             return Vec::new();
@@ -521,8 +530,8 @@ impl Checker {
     // checker.go:13334
     pub(crate) fn is_exact_optional_property_mismatch(
         &mut self,
-        source: Option<P<Type>>,
-        target: Option<P<Type>>,
+        source: Option<Ptr<'c, TypeIn<'c>>>,
+        target: Option<Ptr<'c, TypeIn<'c>>>,
     ) -> bool {
         match (source, target) {
             (Some(source), Some(target)) => {
@@ -557,7 +566,11 @@ impl Checker {
     }
 
     // checker.go:13352
-    pub(crate) fn check_object_literal(&mut self, node: P<Node>, check_mode: CheckMode) -> P<Type> {
+    pub(crate) fn check_object_literal(
+        &mut self,
+        node: P<Node>,
+        check_mode: CheckMode,
+    ) -> Ptr<'c, TypeIn<'c>> {
         // Expando object literals have empty properties but filled exports
         if node.properties().is_empty()
             && node.symbol().is_some()
@@ -595,7 +608,7 @@ impl Checker {
         if in_const_context {
             check_flags = CheckFlags::Readonly;
         }
-        let mut st = ObjectLiteralState {
+        let mut st = ObjectLiteralStateIn {
             in_destructuring_pattern,
             contextual_type,
             object_flags: ObjectFlags::FreshLiteral,
@@ -619,7 +632,7 @@ impl Checker {
         }
         for (member_index, &member_decl) in node.properties().iter().enumerate() {
             let mut member = self.get_symbol_of_declaration(member_decl);
-            let mut computed_name_type: Option<P<Type>> = None;
+            let mut computed_name_type: Option<Ptr<'c, TypeIn<'c>>> = None;
             if let Some(name) = member_decl.name()
                 && name.kind() == Kind::ComputedPropertyName
             {
@@ -641,7 +654,7 @@ impl Checker {
                     _ => self.check_object_literal_method(member_decl, check_mode),
                 };
                 st.object_flags |= t.object_flags() & ObjectFlags::PropagatingFlags;
-                let mut name_type: Option<P<Type>> = None;
+                let mut name_type: Option<Ptr<'c, TypeIn<'c>>> = None;
                 if let Some(computed_name_type) = computed_name_type
                     && is_type_usable_as_property_name(computed_name_type)
                 {
@@ -661,7 +674,7 @@ impl Checker {
                         check_flags,
                     )
                 };
-                let links = self.value_symbol_links.get(prop);
+                let links = self.value_symbol_links.get_in(self.cx, prop);
                 if name_type.is_some() {
                     links.set_name_type(name_type);
                 }
@@ -856,7 +869,11 @@ impl Checker {
     }
 
     // checker.go:13576
-    fn check_deprecated_property(&mut self, name: P<Node>, contextual_type: Option<P<Type>>) {
+    fn check_deprecated_property(
+        &mut self,
+        name: P<Node>,
+        contextual_type: Option<Ptr<'c, TypeIn<'c>>>,
+    ) {
         let Some(contextual_type) = contextual_type else {
             return;
         };
@@ -876,7 +893,7 @@ impl Checker {
     // checker.go:13589
     pub(crate) fn check_spread_prop_overrides(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         props: Option<&SymbolTable>,
         spread: P<Node>,
     ) {
@@ -907,12 +924,12 @@ impl Checker {
     // checker.go:13605
     pub(crate) fn get_spread_type(
         &mut self,
-        left: P<Type>,
-        right: P<Type>,
+        left: Ptr<'c, TypeIn<'c>>,
+        right: Ptr<'c, TypeIn<'c>>,
         symbol: Option<P<Symbol>>,
         object_flags: ObjectFlags,
         readonly: bool,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         if left.flags().intersects(TypeFlags::Any) || right.flags().intersects(TypeFlags::Any) {
             return self.any_type;
         }
@@ -1026,7 +1043,7 @@ impl Checker {
                     declarations.extend(right_prop.declarations().iter().copied());
                     let flags = SymbolFlags::Property | (left_prop.flags() & SymbolFlags::Optional);
                     let result = self.new_symbol(flags, left_prop.name());
-                    let links = self.value_symbol_links.get(result);
+                    let links = self.value_symbol_links.get_in(self.cx, result);
                     // Optimization: avoid calculating the union type if spreading into the exact same type.
                     // This is common, e.g. spreading one options bag into another where the bags have the
                     // same type, or have properties which overlap. If the unions are large, it may turn out
@@ -1042,15 +1059,17 @@ impl Checker {
                         let u = self.get_union_type_ex(
                             &[left_type, right_type_without_undefined],
                             UnionReduction::Subtype,
-                            AliasArg::None,
+                            AliasArgIn::None,
                             None,
                         );
                         links.resolved_type.set(Some(u));
                     }
-                    self.spread_links.get(result).left_spread.set(Some(left_prop));
-                    self.spread_links.get(result).right_spread.set(Some(right_prop));
+                    self.spread_links.get_in(self.cx, result).left_spread.set(Some(left_prop));
+                    self.spread_links.get_in(self.cx, result).right_spread.set(Some(right_prop));
                     result.set_declarations(&declarations);
-                    links.set_name_type(self.value_symbol_links.get(left_prop).name_type());
+                    links.set_name_type(
+                        self.value_symbol_links.get_in(self.cx, left_prop).name_type(),
+                    );
                     members.set(left_prop.name(), result);
                 }
             } else {
@@ -1058,7 +1077,7 @@ impl Checker {
                 members.set(left_prop.name(), s);
             }
         }
-        let spread_index_infos: Vec<P<IndexInfo>> = index_infos
+        let spread_index_infos: Vec<Ptr<'c, IndexInfoIn<'c>>> = index_infos
             .iter()
             .map(|&info| Self::get_index_info_with_readonly(info, readonly))
             .collect();
@@ -1074,7 +1093,10 @@ impl Checker {
     }
 
     // checker.go:13715
-    fn get_index_info_with_readonly(info: P<IndexInfo>, readonly: bool) -> P<IndexInfo> {
+    fn get_index_info_with_readonly(
+        info: Ptr<'c, IndexInfoIn<'c>>,
+        readonly: bool,
+    ) -> Ptr<'c, IndexInfoIn<'c>> {
         if info.is_readonly.get() != readonly {
             return Self::new_index_info(
                 info.key_type.get().unwrap(),
@@ -1088,7 +1110,7 @@ impl Checker {
     }
 
     // checker.go:13722
-    pub(crate) fn is_valid_spread_type(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_valid_spread_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         let mapped = self.map_type(t, |c, t| Some(c.get_base_constraint_or_type(t))).unwrap();
         let s = self.remove_definitely_falsy_types(mapped);
         s.flags().intersects(
@@ -1101,13 +1123,16 @@ impl Checker {
     }
 
     // checker.go:13728
-    pub(crate) fn get_union_index_infos(&mut self, types: &[P<Type>]) -> Vec<P<IndexInfo>> {
+    pub(crate) fn get_union_index_infos(
+        &mut self,
+        types: &[Ptr<'c, TypeIn<'c>>],
+    ) -> Vec<Ptr<'c, IndexInfoIn<'c>>> {
         let source_infos = self.get_index_infos_of_type(types[0]);
         let mut result = Vec::new();
         result.extend(source_infos.iter().filter_map(|info| {
             let index_type = info.key_type.get().unwrap();
             if types.iter().all(|&t| self.get_index_info_of_type(t, index_type).is_some()) {
-                let value_types: Vec<P<Type>> = types
+                let value_types: Vec<Ptr<'c, TypeIn<'c>>> = types
                     .iter()
                     .map(|&t| self.get_index_type_of_type(t, index_type).unwrap())
                     .collect();
@@ -1124,16 +1149,16 @@ impl Checker {
     }
 
     // checker.go:13744
-    pub(crate) fn is_non_generic_object_type(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_non_generic_object_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         t.flags().intersects(TypeFlags::Object) && !self.is_generic_mapped_type(t)
     }
 
     // checker.go:13748
     fn try_merge_union_of_object_type_and_empty_object(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         readonly: bool,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         if !t.flags().intersects(TypeFlags::Union) {
             return t;
         }
@@ -1175,7 +1200,7 @@ impl Checker {
                     prop.check_flags() & CheckFlags::Late
                         | if readonly { CheckFlags::Readonly } else { CheckFlags::empty() },
                 );
-                let links = self.value_symbol_links.get(result);
+                let links = self.value_symbol_links.get_in(self.cx, result);
                 if is_setonly_accessor {
                     links.resolved_type.set(Some(self.undefined_type));
                 } else {
@@ -1186,8 +1211,8 @@ impl Checker {
                     )));
                 }
                 result.set_declarations_static(prop.declarations());
-                links.set_name_type(self.value_symbol_links.get(prop).name_type());
-                self.mapped_symbol_links.get(result).synthetic_origin.set(Some(prop));
+                links.set_name_type(self.value_symbol_links.get_in(self.cx, prop).name_type());
+                self.mapped_symbol_links.get_in(self.cx, result).synthetic_origin.set(Some(prop));
                 members.set(prop.name(), result);
             }
         }
@@ -1229,20 +1254,23 @@ impl Checker {
             prop.check_flags() & CheckFlags::Late
                 | if readonly { CheckFlags::Readonly } else { CheckFlags::empty() },
         );
-        let links = self.value_symbol_links.get(result);
+        let links = self.value_symbol_links.get_in(self.cx, result);
         if is_setonly_accessor {
             links.resolved_type.set(Some(self.undefined_type));
         } else {
             links.resolved_type.set(Some(self.get_type_of_symbol(prop)));
         }
         result.set_declarations_static(prop.declarations());
-        links.set_name_type(self.value_symbol_links.get(prop).name_type());
-        self.mapped_symbol_links.get(result).synthetic_origin.set(Some(prop));
+        links.set_name_type(self.value_symbol_links.get_in(self.cx, prop).name_type());
+        self.mapped_symbol_links.get_in(self.cx, result).synthetic_origin.set(Some(prop));
         result
     }
 
     // checker.go:13822
-    fn is_empty_object_type_or_spreads_into_empty_object(&mut self, t: P<Type>) -> bool {
+    fn is_empty_object_type_or_spreads_into_empty_object(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> bool {
         self.is_empty_object_type(t)
             || t.flags().intersects(
                 TypeFlags::Null
@@ -1282,7 +1310,10 @@ impl Checker {
         clippy::option_option,
         reason = "The outer option records whether a result is available; the inner option records an absent value."
     )]
-    fn is_const_context_ex(&mut self, node: P<Node>) -> (bool, Option<Option<P<Type>>>) {
+    fn is_const_context_ex(
+        &mut self,
+        node: P<Node>,
+    ) -> (bool, Option<Option<Ptr<'c, TypeIn<'c>>>>) {
         let parent = node.parent().unwrap();
         if ast::is_const_assertion(parent) || Self::is_inline_import_attributes(node) {
             return (true, None);
@@ -1379,7 +1410,11 @@ impl Checker {
     }
 
     // checker.go:13880
-    pub(crate) fn is_const_type_variable(&mut self, t: Option<P<Type>>, depth: u32) -> bool {
+    pub(crate) fn is_const_type_variable(
+        &mut self,
+        t: Option<Ptr<'c, TypeIn<'c>>>,
+        depth: u32,
+    ) -> bool {
         let Some(t) = t else {
             return false;
         };
@@ -1443,7 +1478,7 @@ impl Checker {
     /// False for a type `is_const_type_variable` answers false for at every depth, tested without the call
     /// (a union's constituents: mostly object types and literals).
     #[inline]
-    fn may_be_const_type_variable(t: P<Type>) -> bool {
+    fn may_be_const_type_variable(t: Ptr<'c, TypeIn<'c>>) -> bool {
         let flags = t.flags();
         if flags.intersects(
             TypeFlags::TypeParameter
@@ -1462,7 +1497,7 @@ impl Checker {
         &mut self,
         node: P<Node>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         // Do not use hasDynamicName here, because that returns false for well known symbols.
         // We want to perform checkComputedPropertyName for all computed properties, including
         // well known symbols.
@@ -1492,7 +1527,7 @@ impl Checker {
         node: P<Node>,
         in_destructuring_pattern: bool,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let mut expr: Option<P<Node>> = None;
         if !in_destructuring_pattern {
             expr = node.as_shorthand_property_assignment().object_assignment_initializer.get();
@@ -1553,7 +1588,7 @@ impl Checker {
         &mut self,
         symbol: P<Symbol>,
         location: P<Node>,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let mut t = self.get_type_of_symbol(symbol);
         let declaration = symbol.value_declaration();
         if let Some(declaration) = declaration {
@@ -1603,12 +1638,12 @@ impl Checker {
                             .intersects(NodeFlags::Constant)
                         || ast::is_parameter_declaration(root_declaration)
                     {
-                        let links = self.node_links.get(parent);
+                        let links = self.node_links.get_in(self.cx, parent);
                         if !links.flags.get().intersects(NodeCheckFlags::InCheckIdentifier) {
                             links.flags.set(links.flags.get() | NodeCheckFlags::InCheckIdentifier);
                             let parent_type =
                                 self.get_type_for_binding_element_parent(parent, CheckMode::Normal);
-                            let mut parent_type_constraint: Option<P<Type>> = None;
+                            let mut parent_type_constraint: Option<Ptr<'c, TypeIn<'c>>> = None;
                             if let Some(parent_type) = parent_type {
                                 parent_type_constraint = self.map_type(parent_type, |c, t| {
                                     Some(c.get_base_constraint_or_type(t))
@@ -1679,7 +1714,7 @@ impl Checker {
                         && contextual_signature.parameters.get().len() == 1
                         && signature_has_rest_parameter(contextual_signature)
                     {
-                        let mut mapper: Option<P<TypeMapper>> = None;
+                        let mut mapper: Option<Ptr<'c, TypeMapper>> = None;
                         let context = self.get_inference_context(fn_);
                         if let Some(context) = context {
                             mapper = context.non_fixing_mapper();
@@ -1783,7 +1818,7 @@ impl Checker {
         &mut self,
         node: P<Node>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         // Grammar checking
         self.check_grammar_method(node);
         // Do not use hasDynamicName here, because that returns false for well known symbols.
@@ -1806,7 +1841,7 @@ impl Checker {
         &mut self,
         node: P<Node>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let t = self.check_expression_ex(node, check_mode);
         let (is_const_context, node_contextual_type) = self.is_const_context_ex(node);
         if is_const_context {
@@ -1827,7 +1862,7 @@ impl Checker {
 
     // checker.go:14125
     pub(crate) fn get_resolved_symbol(&mut self, node: P<Node>) -> P<Symbol> {
-        let links = self.symbol_node_links.get(node);
+        let links = self.symbol_node_links.get_in(self.cx, node);
         if links.resolved_symbol.get().is_none() {
             let mut symbol: Option<P<Symbol>> = None;
             if !ast::node_is_missing(node) {
@@ -1848,7 +1883,7 @@ impl Checker {
 
     // checker.go:14138
     pub(crate) fn get_resolved_symbol_or_nil(&mut self, node: P<Node>) -> Option<P<Symbol>> {
-        self.symbol_node_links.get(node).resolved_symbol.get()
+        self.symbol_node_links.get_in(self.cx, node).resolved_symbol.get()
     }
 
     // checker.go:14142
@@ -1856,7 +1891,8 @@ impl Checker {
         &mut self,
         reference: P<Node>,
     ) -> Option<P<Symbol>> {
-        let resolved_symbol = self.symbol_node_links.get(reference).resolved_symbol.get();
+        let resolved_symbol =
+            self.symbol_node_links.get_in(self.cx, reference).resolved_symbol.get();
         if let Some(resolved_symbol) = resolved_symbol
             && resolved_symbol != self.unknown_symbol
         {
@@ -1978,7 +2014,7 @@ impl Checker {
     // `FnOnce + 'static`.
     pub(crate) fn add_deferred_diagnostic(
         &mut self,
-        callback: impl FnOnce(&mut Checker) + 'static,
+        callback: impl FnOnce(&mut CheckerIn<'c>) + 'c,
     ) {
         self.deferred_diagnostic_callbacks.push(Box::new(callback));
     }
@@ -2184,17 +2220,21 @@ impl Checker {
 
     // checker.go:14319
     #[cfg_attr(feature = "site-counts", track_caller)]
-    pub(crate) fn new_parameter(&mut self, name: &'static str, t: P<Type>) -> P<Symbol> {
+    pub(crate) fn new_parameter(
+        &mut self,
+        name: &'static str,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> P<Symbol> {
         let symbol = self.new_symbol(SymbolFlags::FunctionScopedVariable, name);
-        self.value_symbol_links.get(symbol).resolved_type.set(Some(t));
+        self.value_symbol_links.get_in(self.cx, symbol).resolved_type.set(Some(t));
         symbol
     }
 
     // checker.go:14325
     #[cfg_attr(feature = "site-counts", track_caller)]
-    pub(crate) fn new_property(&mut self, name: &'static str, t: P<Type>) -> P<Symbol> {
+    pub(crate) fn new_property(&mut self, name: &'static str, t: Ptr<'c, TypeIn<'c>>) -> P<Symbol> {
         let symbol = self.new_symbol(SymbolFlags::Property, name);
-        self.value_symbol_links.get(symbol).resolved_type.set(Some(t));
+        self.value_symbol_links.get_in(self.cx, symbol).resolved_type.set(Some(t));
         symbol
     }
 
@@ -2456,7 +2496,7 @@ fn get_adjusted_node_for_error(node: P<Node>) -> P<Node> {
     node
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:14505
     fn lookup_or_issue_error(
         &mut self,
@@ -2535,7 +2575,7 @@ fn lookup_export(symbol: P<Symbol>, name: &str) -> Option<P<Symbol>> {
     symbol.exports()?.lookup(name)
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:14572
     pub(crate) fn clone_symbol(&mut self, symbol: P<Symbol>) -> P<Symbol> {
         let result = self.new_symbol(symbol.flags(), symbol.name());
@@ -2642,7 +2682,7 @@ impl Checker {
 
     #[inline(never)]
     fn get_late_bound_symbol_worker(&mut self, symbol: P<Symbol>) -> P<Symbol> {
-        let links = self.late_bound_links.get(symbol);
+        let links = self.late_bound_links.get_in(self.cx, symbol);
         if links.late_symbol.get().is_none() && {
             let declarations = symbol.declarations();
             declarations.iter().any(|&d| self.has_late_bindable_name(d))
@@ -2733,7 +2773,10 @@ impl Checker {
     }
 
     // checker.go:14691
-    pub(crate) fn resolve_external_module_type_by_literal(&mut self, name: P<Node>) -> P<Type> {
+    pub(crate) fn resolve_external_module_type_by_literal(
+        &mut self,
+        name: P<Node>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let module_sym = self.resolve_external_module_name(
             name, name, false, /*ignoreErrors*/
             None,  /*importAttributesType*/
@@ -2857,13 +2900,16 @@ impl Checker {
     pub(crate) fn get_target_of_import_clause(&mut self, node: P<Node>) -> Option<P<Symbol>> {
         if node.as_import_clause().phase_modifier.get() == Kind::SourceKeyword {
             let alias = self.get_symbol_of_declaration(node)?;
-            let links = self.alias_symbol_links.get(alias);
+            let links = self.alias_symbol_links.get_in(self.cx, alias);
             if links.immediate_target.get().is_none() {
                 let symbol = self
                     .new_symbol(SymbolFlags::FunctionScopedVariable, node.name().unwrap().text());
                 symbol.set_declarations_static(alias.declarations());
                 let source_type = self.get_global_abstract_module_source_type();
-                self.value_symbol_links.get(symbol).resolved_type.set(Some(source_type));
+                self.value_symbol_links
+                    .get_in(self.cx, symbol)
+                    .resolved_type
+                    .set(Some(source_type));
                 links.immediate_target.set(Some(symbol));
             }
             return links.immediate_target.get();
@@ -3337,8 +3383,11 @@ impl Checker {
             let export_symbol =
                 self.get_exports_of_symbol(symbol).and_then(|exports| exports.lookup(name_text));
             let resolved = export_symbol.map(|s| self.resolve_symbol_ex(s, dont_resolve_alias));
-            let export_star_declaration =
-                self.module_symbol_links.get(symbol).type_only_export_star_map.get(name_text);
+            let export_star_declaration = self
+                .module_symbol_links
+                .get_in(self.cx, symbol)
+                .type_only_export_star_map
+                .get(name_text);
             self.mark_symbol_of_alias_declaration_if_type_only(
                 Some(specifier),
                 export_star_declaration,
@@ -3353,7 +3402,7 @@ impl Checker {
         &mut self,
         usage: P<Node>,
         resolved_module: Option<P<Symbol>>,
-        import_attributes_type: Option<P<Type>>,
+        import_attributes_type: Option<Ptr<'c, TypeIn<'c>>>,
     ) -> bool {
         // In Node.js, JSON modules don't get named exports
         if ModuleKind::NODE16 <= self.module_kind && self.module_kind <= ModuleKind::NODE_NEXT {

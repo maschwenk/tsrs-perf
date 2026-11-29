@@ -70,40 +70,44 @@ fn table_bits() -> u32 {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Slot {
+struct SlotIn<'c> {
     key: u128,
     flow: Option<P<FlowNode>>,
-    t: Option<P<Type>>,
+    t: Option<Ptr<'c, TypeIn<'c>>>,
     height: u16,
     /// `FlowMemo::type_cache_epoch` when the value was computed, if the frame read that cache; else 0.
     epoch: u32,
     count_reset: bool,
 }
+type Slot = SlotIn<'static>;
 
 /// What `Checker::take_flow_type_cache` saved.
-pub(crate) struct SavedFlowTypeCache {
-    cache: Option<FxHashMap<P<Node>, P<Type>>>,
+pub(crate) struct SavedFlowTypeCacheIn<'c> {
+    cache: Option<FxHashMap<P<Node>, Ptr<'c, TypeIn<'c>>>>,
     epoch: u32,
 }
+pub(crate) type SavedFlowTypeCache = SavedFlowTypeCacheIn<'static>;
 
 /// Shadow mode: a memo answer as found, with the full key and origin its slot held then.
-pub(crate) struct ShadowHit {
+pub(crate) struct ShadowHitIn<'c> {
     pub flow: P<FlowNode>,
-    pub hit: MemoHit,
+    pub hit: MemoHitIn<'c>,
     pub full_key: Option<Box<[u8]>>,
     pub origin: (Option<P<Node>>, u32),
 }
+pub(crate) type ShadowHit = ShadowHitIn<'static>;
 
 /// A memo answer: the type, the height of the sub-walk it stands for, and the cache it was computed with.
 #[derive(Clone, Copy)]
-pub(crate) struct MemoHit {
-    pub t: P<Type>,
+pub(crate) struct MemoHitIn<'c> {
+    pub t: Ptr<'c, TypeIn<'c>>,
     pub height: u16,
     pub epoch: u32,
     pub count_reset: bool,
 }
+pub(crate) type MemoHit = MemoHitIn<'static>;
 
-impl MemoHit {
+impl<'c> MemoHitIn<'c> {
     /// The flags a frame that uses this answer takes on (those of the walk it stands for).
     pub fn flags(self) -> u8 {
         (if self.epoch != 0 { FLAG_TYPE_CACHE } else { 0 })
@@ -152,9 +156,9 @@ impl FrameTaint {
     }
 }
 
-pub struct FlowMemo {
+pub struct FlowMemoIn<'c> {
     pub(crate) mode: FlowMemoMode,
-    slots: Vec<Slot>,
+    slots: Vec<SlotIn<'c>>,
     /// Shadow mode: the full reference key of each slot, to prove that no two references share a hashed key.
     shadow_keys: Vec<Option<Box<[u8]>>>,
     /// Shadow mode: where each slot's value came from (reference node, depth), for reports.
@@ -168,13 +172,14 @@ pub struct FlowMemo {
     /// Checkpoints that the active frames of keyed walks iterated past.
     pub(crate) checkpoints: Vec<P<FlowNode>>,
     /// Shadow mode: memo answers waiting for the frame that found them to end.
-    pub(crate) shadow_hits: Vec<ShadowHit>,
+    pub(crate) shadow_hits: Vec<ShadowHitIn<'c>>,
     pub(crate) key_buf: Vec<u8>,
 }
+pub type FlowMemo = FlowMemoIn<'static>;
 
-impl FlowMemo {
-    pub(crate) fn new() -> FlowMemo {
-        FlowMemo {
+impl<'c> FlowMemoIn<'c> {
+    pub(crate) fn new() -> FlowMemoIn<'c> {
+        FlowMemoIn {
             mode: mode_from_env(),
             slots: Vec::new(),
             shadow_keys: Vec::new(),
@@ -318,13 +323,13 @@ impl FlowMemo {
     }
 
     #[inline]
-    pub(crate) fn lookup(&self, flow: P<FlowNode>, key: u128) -> Option<MemoHit> {
+    pub(crate) fn lookup(&self, flow: P<FlowNode>, key: u128) -> Option<MemoHitIn<'c>> {
         if self.slots.is_empty() {
             return None;
         }
         let slot = &self.slots[self.slot_index(flow, key)];
         if slot.flow == Some(flow) && slot.key == key {
-            return slot.t.map(|t| MemoHit {
+            return slot.t.map(|t| MemoHitIn {
                 t,
                 height: slot.height,
                 epoch: slot.epoch,
@@ -338,20 +343,20 @@ impl FlowMemo {
         &mut self,
         flow: P<FlowNode>,
         key: u128,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         height: u16,
         epoch: u32,
         count_reset: bool,
     ) {
         if self.slots.is_empty() {
-            self.slots = vec![Slot::default(); 1 << table_bits()];
+            self.slots = vec![SlotIn::default(); 1 << table_bits()];
             if self.mode == FlowMemoMode::Shadow {
                 self.shadow_keys = vec![None; 1 << table_bits()];
                 self.shadow_origin = vec![(None, 0); 1 << table_bits()];
             }
         }
         let i = self.slot_index(flow, key);
-        self.slots[i] = Slot { key, flow: Some(flow), t: Some(t), height, epoch, count_reset };
+        self.slots[i] = SlotIn { key, flow: Some(flow), t: Some(t), height, epoch, count_reset };
         if self.mode == FlowMemoMode::Shadow {
             self.shadow_keys[i] = Some(self.key_buf.clone().into_boxed_slice());
             self.shadow_origin[i] = self.shadow_origin_next;
@@ -359,9 +364,14 @@ impl FlowMemo {
     }
 
     /// Shadow mode: the answer `lookup` found, with what its slot holds now.
-    pub(crate) fn shadow_hit(&self, flow: P<FlowNode>, key: u128, hit: MemoHit) -> ShadowHit {
+    pub(crate) fn shadow_hit(
+        &self,
+        flow: P<FlowNode>,
+        key: u128,
+        hit: MemoHitIn<'c>,
+    ) -> ShadowHitIn<'c> {
         let i = self.slot_index(flow, key);
-        ShadowHit {
+        ShadowHitIn {
             flow,
             hit,
             full_key: self.shadow_keys.get(i).cloned().flatten(),
@@ -409,13 +419,13 @@ impl KeySink for StackKey {
     }
 }
 
-impl Default for FlowMemo {
+impl<'c> Default for FlowMemoIn<'c> {
     fn default() -> Self {
-        FlowMemo::new()
+        FlowMemoIn::new()
     }
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     #[inline]
     pub(crate) fn flow_frame_begin(&mut self) -> FlowFrame {
         self.flow_memo.begin(
@@ -488,7 +498,7 @@ impl Checker {
     /// from such a reference (matching, the Start node's continuation rules, the accessed names) is a function of
     /// that structure. Computing it has no side effects: it reads a resolved symbol only if one is cached and
     /// assigns no node or symbol ids.
-    pub(crate) fn flow_memo_key(&mut self, f: P<FlowState>) -> Option<u128> {
+    pub(crate) fn flow_memo_key(&mut self, f: Ptr<'c, FlowStateIn<'c>>) -> Option<u128> {
         match f.memo_key_state.get() {
             1 => return None,
             2 => return Some(f.memo_key.get()),
@@ -509,7 +519,7 @@ impl Checker {
     /// declared type id | initial type id | flow container], with bit 63 clear. Wider pointers and property access
     /// chains are hashed (xxh3-128 of the serialized key, as Go hashes its flow cache keys) with bit 63 set, so they
     /// never equal a packed key.
-    fn compute_flow_memo_key(&mut self, f: P<FlowState>) -> Option<u128> {
+    fn compute_flow_memo_key(&mut self, f: Ptr<'c, FlowStateIn<'c>>) -> Option<u128> {
         let reference = f.reference.get().unwrap();
         let declared = f.declared_type.get().unwrap().id.0;
         let initial = f.initial_type.get().unwrap().id.0;
@@ -531,7 +541,7 @@ impl Checker {
         }
     }
 
-    fn compute_hashed_flow_memo_key(&mut self, f: P<FlowState>) -> Option<u128> {
+    fn compute_hashed_flow_memo_key(&mut self, f: Ptr<'c, FlowStateIn<'c>>) -> Option<u128> {
         let mut key = StackKey { bytes: [0; 128], len: 0 };
         if self.serialize_flow_memo_key(&mut key, f) {
             return Some(xxhash_rust::xxh3::xxh3_128(&key.bytes[..key.len]) | (1 << 63));
@@ -547,7 +557,11 @@ impl Checker {
 
     /// The full key a hashed or packed memo key stands for (shadow mode compares these). False if the reference has
     /// no key or the sink is full.
-    pub(crate) fn serialize_flow_memo_key(&self, sink: &mut impl KeySink, f: P<FlowState>) -> bool {
+    pub(crate) fn serialize_flow_memo_key(
+        &self,
+        sink: &mut impl KeySink,
+        f: Ptr<'c, FlowStateIn<'c>>,
+    ) -> bool {
         sink.reset();
         self.write_flow_memo_reference(sink, f.reference.get().unwrap())
             && sink.put(&f.declared_type.get().unwrap().id.0.to_le_bytes())
@@ -596,7 +610,11 @@ impl Checker {
     /// `sharedFlows` values, the loop analysis in progress, another `flowTypeCache` when the memo's walk read it, an
     /// active instantiation's cache), or leave the instantiation count elsewhere.
     #[inline]
-    pub(crate) fn flow_memo_consult_ok(&self, f: P<FlowState>, hit: MemoHit) -> bool {
+    pub(crate) fn flow_memo_consult_ok(
+        &self,
+        f: Ptr<'c, FlowStateIn<'c>>,
+        hit: MemoHitIn<'c>,
+    ) -> bool {
         let cache_ok = hit.epoch == 0 || hit.epoch == self.flow_memo.type_cache_epoch;
         let counters_ok =
             self.active_mappers.is_empty() && (!hit.count_reset || self.instantiation_count == 0);
@@ -608,8 +626,8 @@ impl Checker {
     }
 
     /// Go's `saveFlowTypeCache := c.flowTypeCache; c.flowTypeCache = nil`, with the memo's bookkeeping.
-    pub(crate) fn take_flow_type_cache(&mut self) -> SavedFlowTypeCache {
-        let saved = SavedFlowTypeCache {
+    pub(crate) fn take_flow_type_cache(&mut self) -> SavedFlowTypeCacheIn<'c> {
+        let saved = SavedFlowTypeCacheIn {
             cache: self.flow_type_cache.take(),
             epoch: self.flow_memo.type_cache_epoch,
         };
@@ -617,7 +635,7 @@ impl Checker {
         saved
     }
 
-    pub(crate) fn restore_flow_type_cache(&mut self, saved: SavedFlowTypeCache) {
+    pub(crate) fn restore_flow_type_cache(&mut self, saved: SavedFlowTypeCacheIn<'c>) {
         self.flow_type_cache = saved.cache;
         self.flow_memo.type_cache_epoch = saved.epoch;
     }

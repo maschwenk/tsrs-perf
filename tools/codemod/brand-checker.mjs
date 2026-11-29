@@ -30,7 +30,7 @@ for (const f of files) text[f] = containerPass(text[f], linkStats);
 // Fields that hold a link store, by name (their `get` calls take the context).
 const storeFields = new Set();
 for (const t of Object.values(text))
-    for (const m of t.matchAll(new RegExp(`^\\s*(?:pub(?:\\([^)]*\\))?\\s+)?([a-z_][a-z0-9_]*):\\s*(?:${STORES.join("|")})(?:In)?<`, "gm"))) storeFields.add(m[1]);
+    for (const m of t.matchAll(new RegExp(`^\\s*(?:pub(?:\\([^)]*\\))?\\s+)?([a-z_][a-z0-9_]*):\\s*(?:tsrs_core::)?(?:${STORES.join("|")})(?:In)?<`, "gm"))) storeFields.add(m[1]);
 
 // Hide string literals and comments (their text is output or documentation, never renamed), then restore.
 const hide = (t, store) =>
@@ -69,6 +69,7 @@ const branded = new Set();
 // for X defined in the crate); a record of plain numbers or of AST handles is left alone. The link stores are pass 0's.
 const skip = new Set([...STORES, ...CONTAINER_TYPES].flatMap((s) => [s, `${s}In`]));
 const refersToCrateType = (body) => {
+    if (/&'static \[P<|\b(?:ThinSlice|ThinSliceCell|OptionThinSliceCell|SliceCell|OptionSliceCell|PSliceCell|OvOptionThinSliceCell)<P</.test(body)) return true;
     for (const re of [/\bP<([A-Z][A-Za-z0-9_]*)\b/g, /&'static\s+\[?([A-Z][A-Za-z0-9_]*)\b/g,
         /\b(?:ThinSlice|ThinSliceCell|OptionThinSliceCell|SliceCell|OptionSliceCell|PSliceCell|PChunk|PEither|RefEither)<([A-Z][A-Za-z0-9_]*)\b/g])
         for (const m of body.matchAll(re)) if (defs.has(m[1]) && !skip.has(m[1])) return true;
@@ -83,7 +84,8 @@ for (let changed = true; changed;) {
         if ([...branded].some((b) => new RegExp(`(?<!^[ \\t]*)\\b${b}\\b`, "m").test(d.body))) { branded.add(name); changed = true; }
     }
 }
-const EXTERNAL_TRAITS = ["SymbolTracker"];
+// `Program` is implemented by the compiler crate for the process-lifetime program: it keeps the `'static` checker.
+const EXTERNAL_TRAITS = ["Program"];
 const localMods = new Set(files.map((p) => path.basename(p, ".rs")).concat(["crate", "self", "super"]));
 // The checker's own traits that mention a branded type or a checker handle take 'c (scanned before any file is
 // rewritten, since a trait is used in files before the one that defines it).
@@ -171,7 +173,10 @@ for (const f of files) {
     // Slice fields of a branded record hold slices the checker allocates (through its context): `&'static [..]` becomes
     // `&'c [..]` (slices of the AST still coerce to it).
     t = t.replace(new RegExp(`^([ \\t]*(?:pub(?:\\([^)]*\\))?\\s+)?(?:struct|enum)\\s+(?:${alt})\\b[^{;]*\\{)([\\s\\S]*?)^\\}`, "gm"), (m, head, body) => {
-        const b2 = body.replace(/&'static \[/g, () => { stats.sliceFields = (stats.sliceFields || 0) + 1; return "&'c ["; });
+        const b2 = body.replace(/&'static \[/g, () => { stats.sliceFields = (stats.sliceFields || 0) + 1; return "&'c ["; })
+            .replace(/\b(Box|Rc)<dyn\s+(Fn|FnMut|FnOnce)(\([^()]*(?:\([^()]*\)[^()]*)*\))(\s*->\s*(?:\([^()]*\)|[\w:&' ]+(?:<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?))?>/g, (m0, k, tr, args, ret) => `${k}<dyn ${tr}${args}${ret || ""} + 'c>`)
+            .replace(/(?<![\w:])(ThinSlice|ThinSliceCell|OptionThinSliceCell|SliceCell|OptionSliceCell|PSliceCell|OvOptionThinSliceCell)<(?!'c)/g, (m0, n) => { stats.containers++; return `${n}In<'c, `; })
+            .replace(new RegExp(`&'static ((?:${[...defs.keys()].filter((d) => !d.endsWith("In")).sort((a, b) => b.length - a.length).join("|")})\\b)`, "g"), (m, n) => { stats.sliceFields++; return `&'c ${n}`; });
         return head + b2 + "}";
     });
     // Definitions: `struct X {` -> `struct XIn<'c> {`, with `pub type X = XIn<'static>;` after the item.
@@ -241,7 +246,7 @@ for (const f of files) {
         else foreign.add(m[1].split("::").pop());
     }
     // Rename every other mention of a branded type (not after another crate's path, not a field or method).
-    t = t.replace(new RegExp(`(?<![.\\w\\u0006]|[A-Z]\\w*::|\\bconst\\s+|=>\\s*)((?:[a-z_][a-z0-9_]*::)*)(${alt})\\b(?!In\\b)`, "g"), (m, prefix, name) => {
+    t = t.replace(new RegExp(`(?<![\\w\\u0006]|(?<!\\.)\\.|[A-Z]\\w*::|(?<!\\*)\\bconst\\s+|=>\\s*(?=\\w+\\s*,))((?:[a-z_][a-z0-9_]*::)*)(${alt})\\b(?!In\\b)`, "g"), (m, prefix, name) => {
         const first = prefix.split("::")[0];
         if (prefix && !localMods.has(first)) return m;
         if (!prefix && foreign.has(name)) return m;
@@ -263,9 +268,9 @@ for (const f of files) {
     // the brand, the record does not.
     {
         const plain = [...defs.keys()].filter((d) => !branded.has(d) && !skip.has(d)).sort((a, b) => b.length - a.length);
-        t = t.replace(new RegExp(`\\bP<(${plain.join("|")})\\b`, "g"), (m, name) => {
+        t = t.replace(new RegExp(`\\bP<((?:crate::\\w+::)?)(${plain.join("|")})\\b`, "g"), (m, path, name) => {
             stats.plainHandles = (stats.plainHandles || 0) + 1;
-            return `Ptr<'c, ${name}`;
+            return `Ptr<'c, ${path}${name}`;
         });
     }
     // Bare type uses in type positions (after `:`, `->`, `&`, `&mut`, `<`, `,`, `dyn`, `impl`, `as`, `for`).
@@ -304,6 +309,7 @@ for (const f of files) {
     }
     t = t.replace(/^((?:crate::)?(?!macro_rules\b)\w+!\s*[({])[ \t]*$([\s\S]*?)^([)}];?)/gm, (m, open, body, close) =>
         open + body.replace(new RegExp(`(?<![\\w:])((?:crate::\\w+::)?(?:${altIn}))\\b(?![<\\w:({])`, "g"), "$1<'_>") + close);
+    t = t.replace(/\btsrs_core::LinkStore::(?=[a-z_])/g, "tsrs_core::LinkStoreIn::");
     t = t.replace(new RegExp(`(?<![\\w:])(${CONTAINERS.join("|")})::(?=[a-z_])`, "g"), (m, name) => { stats.containerPaths = (stats.containerPaths || 0) + 1; return `${name}In::`; });
     // impl headers naming a branded type bare: give it 'c (the next rule declares 'c).
     t = t.replace(new RegExp(`^(\\s*(?:unsafe\\s+)?impl(?:<[^>{]*>)?\\s+(?:[^{\\n]*?\\bfor\\s+)?)(${altIn})\\b(?!<'c\\b)(<)?(?=[^{\\n]*\\{)`, "gm"), (m, pre, name, lt) => {
@@ -345,16 +351,21 @@ for (const f of files) {
         t = t.replace(new RegExp(`(\\bimpl(?:<[^>]*>)?\\s+|\\bdyn\\s+|(?<!:):\\s*|\\+\\s*)(${alt})\\b(?!<)`, "g"), "$1$2<'c>");
         t = t.replace(/^(\s*(?:unsafe\s+)?impl)(<[^>]*>)?(\s+[^{\n]*'c[^{\n]*\{)/gm, (m, kw, gen, rest) => (gen && gen.includes("'c") ? m : gen ? `${kw}<'c, ${gen.slice(1)}${rest}` : `${kw}<'c>${rest}`));
     }
+    const crateNames = [...defs.keys()].filter((d) => !d.endsWith("In")).sort((a, b) => b.length - a.length).join("|");
+    const crateRef = new RegExp(`&'static ((?:${crateNames})\\b)`);
+    const crateRefG = new RegExp(`&'static ((?:${crateNames})\\b)`, "g");
     // Line pass: declare 'c on fns outside impl<'c ..> blocks; route allocations through the checker's context.
     const lines = t.split("\n");
-    let implDepth = -1, implSelf = "", depth = 0, fnDepth = -1, fnCtx = null;
+    let implDepth = -1, implSelf = "", implHasC = false, depth = 0, fnDepth = -1, fnCtx = null, fnHasC = false;
     // `alloc_str` stays on the thread's arena: strings flow into diagnostics and the AST (notes, call 6).
-    const ALLOC = /(?<![.\w])(?:tsrs_core::)?(P::new|alloc_vec|alloc_slice)\(/g;
+    // Slices (`alloc_vec`, `alloc_slice`) stay on the current target too, through the core's lifetime-generic forms
+    // (notes, call 8); objects go through the context.
+    const ALLOC = /(?<![.\w])(?:tsrs_core::)?(P::new)\(/g;
     const METHOD = { "P::new": "alloc", alloc_vec: "alloc_vec", alloc_slice: "alloc_slice", alloc_str: "alloc_str" };
     for (let i = 0; i < lines.length; i++) {
         let l = lines[i];
         const im = l.match(/^\s*(?:unsafe\s+)?impl(?:<[^>]*>)?\s+(?:[^{]*\bfor\s+)?([A-Z]\w*)/);
-        if (implDepth < 0 && im && /\{\s*$/.test(l)) { implDepth = depth; implSelf = im[1]; }
+        if (implDepth < 0 && im && /\{\s*$/.test(l)) { implDepth = depth; implSelf = im[1]; implHasC = /^\s*(?:unsafe\s+)?impl<'c/.test(l); }
         if (implDepth < 0 && /^\s*(?:pub(?:\([^)]*\))?\s+)?trait\s+\w+<'c/.test(l) && /\{\s*$/.test(l)) { implDepth = depth; implSelf = ""; }
         const fm = l.match(/^(\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?fn\s+[a-z_][A-Za-z0-9_]*)(<(?:[^<>(]|<(?:[^<>]|<[^<>]*>)*>)*>)?(\s*\()/);
         if (fm) {
@@ -369,8 +380,8 @@ for (const f of files) {
                 stats.genericHelpers = (stats.genericHelpers || 0) + 1;
             }
             const inImplC = implDepth >= 0 && depth <= implDepth + 1 && /^\s*(?:(?:unsafe\s+)?impl<'c|(?:pub(?:\([^)]*\))?\s+)?trait\s+\w+<'c)/.test(lines.slice(0, i).reverse().find((x) => /^\s*(?:(?:unsafe\s+)?impl|(?:pub(?:\([^)]*\))?\s+)?trait)\b/.test(x)) || "");
-            if (inImplC && /In$/.test(implSelf) && /&'static \[/.test(sig)) {
-                for (let k = i; k <= j; k++) lines[k] = lines[k].replace(/&'static \[/g, "&'c [");
+            if (((inImplC && /In$/.test(implSelf)) || /CheckerIn<'c>/.test(sig)) && (/&'static \[/.test(sig) || crateRef.test(sig))) {
+                for (let k = i; k <= j; k++) lines[k] = lines[k].replace(/&'static \[/g, "&'c [").replace(crateRefG, "&'c $1");
                 l = lines[i];
                 sig = lines.slice(i, j + 1).join("");
                 stats.sliceAccessors = (stats.sliceAccessors || 0) + 1;
@@ -383,9 +394,13 @@ for (const f of files) {
                 const cp = sig.match(/\b(\w+):\s*&(?:'\w+\s+)?(?:mut\s+)?CheckerIn\b/);
                 fnCtx = cp ? `${cp[1]}.cx` : /&(?:mut\s+)?self\b/.test(sig) && implSelf === "CheckerIn" ? "self.cx" : null;
                 fnDepth = depth;
+                fnHasC = sig.includes("'c");
             }
         }
         if (fnCtx === null && /^\s*let\s+cx\s*=/.test(l)) fnCtx = "cx";
+        // A boxed closure made where 'c is in scope may capture branded values: bounded by 'c.
+        if (implHasC || fnHasC || (fm && l.includes("'c")))
+            l = l.replace(/\bBox<dyn\s+(Fn|FnMut|FnOnce)(\([^()]*(?:\([^()]*\)[^()]*)*\))(\s*->\s*[^+>]+?)?>/g, (m, tr, args, ret) => `Box<dyn ${tr}${args}${ret || ""} + 'c>`);
         const chain = i > 0 && (lines[i - 1].match(/\b(self|c)\.([a-z_][a-z0-9_]*)\s*$/) ||
             (i > 1 && /\b(?:self|c)\s*$/.test(lines[i - 2]) && lines[i - 1].match(/^\s*\.([a-z_][a-z0-9_]*)\s*$/) &&
                 [null, lines[i - 2].match(/\b(self|c)\s*$/)[1], lines[i - 1].match(/^\s*\.([a-z_][a-z0-9_]*)\s*$/)[1]]));
@@ -393,12 +408,16 @@ for (const f of files) {
             l = l.replace(/\.get\(/, `.get_in(${chain[1]}.cx, `);
             bump(stats.allocs, "link get");
         }
-        l = l.replace(/\b(self|c)\.([a-z_][a-z0-9_]*)\.get\(/g, (m, recv, field) => {
+        l = l.replace(/\b(self|c|[a-z_]\w*)\.([a-z_][a-z0-9_]*)\.get\(/g, (m, recv, field) => {
             if (!storeFields.has(field)) return m;
+            const ctx = fnCtx || (recv === "c" ? "c.cx" : null);
+            if (!ctx) return m;
             bump(stats.allocs, "link get");
-            return `${recv}.${field}.get_in(${recv}.cx, `;
+            return `${recv}.${field}.get_in(${ctx}, `;
         });
-        l = l.replace(ALLOC, (m, what) => {
+        l = l.replace(ALLOC, (m, what, off, line) => {
+            const ty = what === "P::new" && line.slice(off + m.length).match(/^\s*(?:[a-z_]\w*::)*([A-Z]\w*)/);
+            if (ty && !defs.has(ty[1]) && !/^(Cell|RefCell|Vec|Box|Some|Option)$/.test(ty[1])) { bump(stats.current, "P::new (AST value)"); return "Ptr::new_current("; }
             if (!fnCtx) { bump(stats.allocsLeft, what); return m; }
             bump(stats.allocs, what);
             return `${fnCtx}.${METHOD[what]}(`;
@@ -408,8 +427,8 @@ for (const f of files) {
             if (ch === "{") depth++;
             else if (ch === "}") {
                 depth--;
-                if (depth === fnDepth) { fnDepth = -1; fnCtx = null; }
-                if (depth === implDepth) { implDepth = -1; implSelf = ""; }
+                if (depth === fnDepth) { fnDepth = -1; fnCtx = null; fnHasC = false; }
+                if (depth === implDepth) { implDepth = -1; implSelf = ""; implHasC = false; }
             }
         }
     }
@@ -421,10 +440,16 @@ for (const f of files) {
     // The type header's payload lives as long as the header (types.rs).
     t = t.replace(/pub trait TypePayload: Sized \+ 'static \+ /, "pub trait TypePayload: Sized + ");
     t = t.replace(/fn payload<T: TypePayload>\(&self\) -> &'static T/, "fn payload<T: TypePayload + 'c>(&self) -> &'c T");
+    t = t.replace(/(pub fn alloc<T: TypePayload)>\(/, "$1 + 'c>(");
     // Allocations that follow the thread's current target (scratch, recycled, and `P::new` where no context is in
     // scope) keep today's arena through the core's lifetime-generic forms (notes/safety-brand-checker.md, call 3).
-    t = t.replace(/(?<![.\w])P::(new_recycled|new_scratch|new_in)\(/g, (m, what) => { bump(stats.current, what); return `Ptr::${what}(`; });
+    t = t.replace(/(?<![.\w])P::(new_recycled|new_scratch|new_in|from_arena|from_bits|from_bits_opt|from_key|from_key_opt|unpack|unpack_opt)\(/g, (m, what) => { bump(stats.current, what); return `Ptr::${what}(`; });
     t = t.replace(/(?<![.\w])(?:tsrs_core::)?P::new\(/g, () => { bump(stats.current, "P::new"); return "Ptr::new_current("; });
+    // A trait object or opaque type over 'c is bounded by 'c (a closure in a fn generic over 'c has 'c in its type).
+    t = t.replace(/^((?:pub(?:\([^)]*\))?\s+)?type\s+\w+In<'c[^;]*;)/gm, (m) =>
+        m.replace(/(?<!&'\w+\s+(?:mut\s+)?)\bdyn\s+(Fn|FnMut|FnOnce)(\([^()]*(?:\([^()]*\)[^()]*)*\))(\s*->\s*(?:\([^()]*\)|[\w:&' ]+(?:<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?))?(?=\s*[>,;])/g, (d) => `${d} + 'c`));
+    t = t.replace(/^(.*'c.*?)\+ 'static\b/gm, "$1+ 'c");
+    t = t.replace(/\bCow<'static, /g, (m, off) => (/'c/.test(t.slice(Math.max(0, off - 2000), off)) ? "Cow<'c, " : m));
     // An opaque return type that names 'c captures it.
     t = t.replace(/^(.*'c.*)\buse<>/gm, "$1use<'c>");
     // A function-type alias over the checker borrows it for 'c, not for ever.
@@ -443,6 +468,15 @@ for (const f of files) {
         }
         t = out + t.slice(last);
     }
+    // A 'static reference to a trait object over 'c (`&'static dyn SymbolTracker<'c>`) lives as long as the brand.
+    t = t.replace(/&'static(\s+)dyn(\s+)(\w+)<'c>/g, (m, a1, a2, n) => { stats.staticRefs++; return `&'c${a1}dyn${a2}${n}<'c>`; });
+    // After the containers became `XIn<'c, ..>`: a 'static reference to one lives as long as the brand.
+    t = t.replace(/&'static(\s+)([A-Z][A-Za-z0-9_]*In<'c)/g, (m, sp, rest) => { stats.staticRefs++; return `&'c${sp}${rest}`; });
+    // A type payload in a branded impl lives as long as its header.
+    t = t.replace(/<T: TypePayload>/g, (m, off) => (/impl<'c/.test(t.slice(Math.max(0, t.lastIndexOf("\nimpl", off)), off)) ? "<T: TypePayload + 'c>" : m));
+    // A boxed closure over the checker is bounded by 'c (its type is generic over 'c).
+    t = t.replace(/\b(Box|Rc)<\s*dyn\s+(Fn|FnMut|FnOnce)(\([^()]*(?:\([^()]*\)[^()]*)*\))(\s*->\s*(?:\([^()]*\)|[\w:&' ]+(?:<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?))?\s*>/g,
+        (m, k, tr, args, ret) => (/'c\b/.test(args + (ret || "")) ? `${k}<dyn ${tr}${args}${ret || ""} + 'c>` : m));
     // The checker's context: a field of the checker.
     t = t.replace(/^(pub struct CheckerIn<'c> \{\n)/m, "$1    pub(crate) cx: Cx<'c>,\n");
     t = t.replace(/\u0002(\d+)\u0002/g, (m, i) => ctors[Number(i)]);

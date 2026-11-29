@@ -7,13 +7,13 @@ use tsrs_core::*;
 use tsrs_diagnostics as diagnostics;
 use tsrs_diagnostics::Message;
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // Return the type-only declaration node (if any) for the given alias symbol (non-transitively)
     // checker.go:2174
     pub fn get_type_only_alias_declaration(&mut self, symbol: P<Symbol>) -> Option<P<Node>> {
         if symbol.flags().intersects(SymbolFlags::Alias) {
             self.resolve_alias(symbol);
-            return self.alias_symbol_links.get(symbol).type_only_declaration.get();
+            return self.alias_symbol_links.get_in(self.cx, symbol).type_only_declaration.get();
         }
         None
     }
@@ -29,7 +29,7 @@ impl Checker {
         let mut symbol = symbol;
         while symbol.flags().intersects(SymbolFlags::Alias) && !symbol.flags().intersects(meaning) {
             let resolved = self.resolve_alias(symbol);
-            let links = self.alias_symbol_links.get(symbol);
+            let links = self.alias_symbol_links.get_in(self.cx, symbol);
             if let Some(type_only_declaration) = links.type_only_declaration.get() {
                 return Some(type_only_declaration);
             }
@@ -41,7 +41,7 @@ impl Checker {
     // checker.go:2196
     pub fn get_immediate_aliased_symbol(&mut self, symbol: P<Symbol>) -> Option<P<Symbol>> {
         assert!(symbol.flags().intersects(SymbolFlags::Alias), "Should only get Alias here.");
-        let links = self.alias_symbol_links.get(symbol);
+        let links = self.alias_symbol_links.get_in(self.cx, symbol);
         if links.immediate_target.get().is_none() {
             let node = Self::get_declaration_of_alias_symbol(symbol);
             let Some(node) = node else {
@@ -113,7 +113,7 @@ impl Checker {
         let saved_checking_file = self.checking_file.replace(source_file);
         if self.census_on() {
             let span =
-                self.census_begin(crate::workcensus::Cat::File, || crate::workcensus::CKey::None);
+                self.census_begin(crate::workcensus::Cat::File, || crate::workcensus::CKeyIn::None);
             self.check_source_file_worker(ctx, source_file, check_unused);
             let t = self.census_end(span).unwrap();
             self.census.as_mut().unwrap().file_wall_ns += t.incl_ns;
@@ -131,7 +131,7 @@ impl Checker {
         check_unused: bool,
     ) {
         self.ctx = Some(ctx.clone());
-        let links = self.source_file_links.get(source_file);
+        let links = self.source_file_links.get_in(self.cx, source_file);
         if !links.type_checked.get() {
             // tsrs-only: TSRS_TRACE_UNION_REDUCTION (uniontrace.rs) prints each checker's file order.
             if crate::uniontrace::enabled() {
@@ -192,7 +192,7 @@ impl Checker {
             .map(|(first, last)| TextRange::from_text_pos(first.pos(), last.end()));
         self.diagnostics.begin_file_piece(source_file, span);
         self.suggestion_diagnostics.begin_file_piece(source_file, span);
-        if !self.source_file_links.get(source_file).type_checked.get() {
+        if !self.source_file_links.get_in(self.cx, source_file).type_checked.get() {
             if crate::uniontrace::enabled() {
                 crate::uniontrace::report_check_file(self, source_file, Some(&range));
             }
@@ -476,7 +476,7 @@ impl Checker {
     // checker.go:2525
     pub(crate) fn check_node_deferred(&mut self, node: P<Node>) {
         let enclosing_file = ast::get_source_file_of_node(node).unwrap();
-        let links = self.source_file_links.get(enclosing_file);
+        let links = self.source_file_links.get_in(self.cx, enclosing_file);
         if !links.type_checked.get() {
             links.deferred_nodes.borrow_mut().insert(node);
         }
@@ -484,7 +484,7 @@ impl Checker {
 
     // checker.go:2533
     fn check_deferred_nodes(&mut self, context: P<SourceFile>) {
-        let links = self.source_file_links.get(context);
+        let links = self.source_file_links.get_in(self.cx, context);
         // Go's OrderedSet.Values() enumerates items added during iteration.
         let mut i = 0;
         loop {
@@ -583,7 +583,7 @@ impl Checker {
                 && let Some(symbol) =
                     self.resolve_jsdoc_member_name(Some(name.as_qualified_name().left))
             {
-                let mut t: Option<P<Type>> = None;
+                let mut t: Option<Ptr<'c, TypeIn<'c>>> = None;
                 if symbol.flags().intersects(SymbolFlags::Value) {
                     let symbol_type = self.get_type_of_symbol(symbol);
                     let proto = self.get_property_of_type(symbol_type, "prototype");
@@ -1156,7 +1156,7 @@ pub fn node_immediately_references_super_or_this(node: P<Node>) -> bool {
     node.for_each_child(&mut |n| node_immediately_references_super_or_this(n))
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:2976
     fn check_accessor_declaration(&mut self, node: P<Node>) {
         // Grammar checking accessors
@@ -1194,9 +1194,14 @@ impl Checker {
             let getter = ast::get_declaration_of_kind(symbol, Kind::GetAccessor);
             let setter = ast::get_declaration_of_kind(symbol, Kind::SetAccessor);
             if let (Some(getter), Some(setter)) = (getter, setter)
-                && !self.node_links.get(getter).flags.get().intersects(NodeCheckFlags::TypeChecked)
+                && !self
+                    .node_links
+                    .get_in(self.cx, getter)
+                    .flags
+                    .get()
+                    .intersects(NodeCheckFlags::TypeChecked)
             {
-                let getter_links = self.node_links.get(getter);
+                let getter_links = self.node_links.get_in(self.cx, getter);
                 getter_links.flags.set(getter_links.flags.get() | NodeCheckFlags::TypeChecked);
                 let getter_flags = getter.modifier_flags();
                 let setter_flags = setter.modifier_flags();
@@ -1343,10 +1348,10 @@ impl Checker {
     pub(crate) fn check_type_argument_constraints(
         &mut self,
         node: P<Node>,
-        type_parameters: &[P<Type>],
+        type_parameters: &[Ptr<'c, TypeIn<'c>>],
     ) -> bool {
-        let mut type_arguments: Option<&'static [P<Type>]> = None;
-        let mut mapper: Option<P<TypeMapper>> = None;
+        let mut type_arguments: Option<&'c [Ptr<'c, TypeIn<'c>>]> = None;
+        let mut mapper: Option<Ptr<'c, TypeMapper>> = None;
         let mut result = true;
         for (i, &type_parameter) in type_parameters.iter().enumerate() {
             let constraint = self.get_constraint_of_type_parameter(type_parameter);
@@ -1538,8 +1543,8 @@ impl Checker {
         node: P<Node>,
         check_private_names: bool,
     ) {
-        fn check_property_or_accessor(
-            c: &mut Checker,
+        fn check_property_or_accessor<'c>(
+            c: &mut CheckerIn<'c>,
             node: P<Node>,
             instance_names: &mut FxHashMap<&'static str, u8>,
             static_names: &mut FxHashMap<&'static str, u8>,
@@ -1789,7 +1794,7 @@ impl Checker {
         self.check_source_element(Some(type_parameter_declaration_node));
         let symbol = self.get_symbol_of_declaration(type_parameter_declaration_node).unwrap();
         if symbol.declarations().len() > 1 {
-            let links = self.declared_type_links.get(symbol);
+            let links = self.declared_type_links.get_in(self.cx, symbol);
             if !links.type_parameters_checked.get() {
                 links.type_parameters_checked.set(true);
                 let type_parameter = self.get_declared_type_of_type_parameter(symbol);
@@ -2011,8 +2016,8 @@ impl Checker {
             }
             overloads[0]
         }
-        fn check_flag_agreement_between_overloads(
-            c: &mut Checker,
+        fn check_flag_agreement_between_overloads<'c>(
+            c: &mut CheckerIn<'c>,
             overloads: &[P<Node>],
             implementation: Option<P<Node>>,
             flags_to_check: ModifierFlags,
@@ -2076,8 +2081,8 @@ impl Checker {
                 }
             }
         }
-        fn check_question_token_agreement_between_overloads(
-            c: &mut Checker,
+        fn check_question_token_agreement_between_overloads<'c>(
+            c: &mut CheckerIn<'c>,
             overloads: &[P<Node>],
             implementation: Option<P<Node>>,
             some_have_question_token: bool,
@@ -2097,8 +2102,8 @@ impl Checker {
                 }
             }
         }
-        fn report_implementation_expected_error(
-            c: &mut Checker,
+        fn report_implementation_expected_error<'c>(
+            c: &mut CheckerIn<'c>,
             node: P<Node>,
             is_constructor: bool,
         ) {
@@ -2391,8 +2396,8 @@ impl Checker {
     // checker.go:3744
     fn is_implementation_compatible_with_overload(
         &mut self,
-        implementation: P<Signature>,
-        overload: P<Signature>,
+        implementation: Ptr<'c, SignatureIn<'c>>,
+        overload: Ptr<'c, SignatureIn<'c>>,
     ) -> bool {
         let erased_source = self.get_erased_signature(implementation);
         let erased_target = self.get_erased_signature(overload);
@@ -2424,10 +2429,10 @@ impl Checker {
     pub(crate) fn check_all_code_paths_in_non_void_function_return_or_throw(
         &mut self,
         fn_: P<Node>,
-        return_type: Option<P<Type>>,
+        return_type: Option<Ptr<'c, TypeIn<'c>>>,
     ) {
         let function_flags = ast::get_function_flags(Some(fn_));
-        let mut t: Option<P<Type>> = None;
+        let mut t: Option<Ptr<'c, TypeIn<'c>>> = None;
         if let Some(return_type) = return_type {
             t = self.unwrap_return_type(return_type, function_flags);
         }
@@ -2496,7 +2501,7 @@ impl Checker {
     fn is_unwrapped_return_type_undefined_void_or_any(
         &mut self,
         fn_: P<Node>,
-        return_type: P<Type>,
+        return_type: Ptr<'c, TypeIn<'c>>,
     ) -> bool {
         let t = self.unwrap_return_type(return_type, ast::get_function_flags(Some(fn_)));
         match t {
@@ -2551,7 +2556,7 @@ impl Checker {
     pub(crate) fn check_testing_known_truthy_callable_or_awaitable_or_enum_member_type(
         &mut self,
         cond_expr: P<Node>,
-        cond_type: P<Type>,
+        cond_type: Ptr<'c, TypeIn<'c>>,
         body: Option<P<Node>>,
     ) {
         if !self.strict_null_checks {
@@ -2564,7 +2569,7 @@ impl Checker {
     fn check_testing_known_truthy_types(
         &mut self,
         cond_expr: P<Node>,
-        cond_type: P<Type>,
+        cond_type: Ptr<'c, TypeIn<'c>>,
         body: Option<P<Node>>,
     ) {
         let mut cond_expr = ast::skip_parentheses(cond_expr);
@@ -2583,7 +2588,7 @@ impl Checker {
     fn check_testing_known_truthy_type(
         &mut self,
         cond_expr: P<Node>,
-        cond_type: P<Type>,
+        cond_type: Ptr<'c, TypeIn<'c>>,
         body: Option<P<Node>>,
     ) {
         let mut location = cond_expr;
@@ -2679,7 +2684,7 @@ impl Checker {
         node: P<Node>,
         tested_symbol: P<Symbol>,
     ) -> bool {
-        fn visit(c: &mut Checker, child: P<Node>, tested_symbol: P<Symbol>) -> bool {
+        fn visit<'c>(c: &mut CheckerIn<'c>, child: P<Node>, tested_symbol: P<Symbol>) -> bool {
             if ast::is_identifier(child) {
                 let symbol = c.get_symbol_at_location(child, false);
                 if symbol.is_some() && symbol == Some(tested_symbol) {
@@ -2712,8 +2717,8 @@ impl Checker {
         tested_node: Option<P<Node>>,
         tested_symbol: P<Symbol>,
     ) -> bool {
-        fn visit(
-            c: &mut Checker,
+        fn visit<'c>(
+            c: &mut CheckerIn<'c>,
             child_node: P<Node>,
             expr: P<Node>,
             tested_node: Option<P<Node>>,
@@ -2870,7 +2875,7 @@ impl Checker {
     }
 
     // checker.go:4055
-    fn get_index_type_or_string(&mut self, t: P<Type>) -> P<Type> {
+    fn get_index_type_or_string(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>> {
         let index_type = self.get_index_type(t);
         let index_type = self.get_extract_string_type(index_type);
         if_else(index_type.flags().intersects(TypeFlags::Never), self.string_type, index_type)
@@ -3039,10 +3044,10 @@ impl Checker {
     pub(crate) fn check_return_expression(
         &mut self,
         container: P<Node>,
-        unwrapped_return_type: P<Type>,
+        unwrapped_return_type: Ptr<'c, TypeIn<'c>>,
         node: P<Node>,
         expr: Option<P<Node>>,
-        expr_type: P<Type>,
+        expr_type: Ptr<'c, TypeIn<'c>>,
         in_conditional_expression: bool,
     ) {
         let mut unwrapped_expr_type = expr_type;
