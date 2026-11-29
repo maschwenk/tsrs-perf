@@ -111,7 +111,7 @@ impl Checker {
         check_unused: bool,
     ) {
         let saved_checking_file = self.checking_file.replace(source_file);
-        let limit_mark = self.limit_events;
+        let limit_mark = self.history_limit_events;
         if self.census_on() {
             let span =
                 self.census_begin(crate::workcensus::Cat::File, || crate::workcensus::CKey::None);
@@ -126,16 +126,20 @@ impl Checker {
         self.checking_file = saved_checking_file;
     }
 
-    /// tsrs-only: charges the marking limit events since `mark` to `file` (`Checker::limit_events_by_file`).
+    /// tsrs-only: charges the history-dependent limit events since `mark` to `file` (`Checker::limit_events_by_file`)
+    /// and adds the record-only kinds' counts to the process-wide ones.
     fn attribute_limit_events(&mut self, file: P<SourceFile>, mark: u32) {
-        let deeply_nested =
-            self.limit_event_counts[crate::limits::LimitEvent::DeeplyNested as usize];
-        crate::limits::publish(
-            crate::limits::LimitEvent::DeeplyNested,
-            deeply_nested.wrapping_sub(self.deeply_nested_published),
-        );
-        self.deeply_nested_published = deeply_nested;
-        let n = self.limit_events.wrapping_sub(mark);
+        for kind in crate::limits::LimitEvent::ALL {
+            if !kind.history_dependent() {
+                let i = kind as usize;
+                crate::limits::publish(
+                    kind,
+                    self.limit_event_counts[i].wrapping_sub(self.limit_counts_published[i]),
+                );
+                self.limit_counts_published[i] = self.limit_event_counts[i];
+            }
+        }
+        let n = self.history_limit_events.wrapping_sub(mark);
         if n != 0 {
             let e = self.limit_events_by_file.entry(file).or_insert(0);
             *e = e.wrapping_add(n);
@@ -202,7 +206,7 @@ impl Checker {
         debug_assert!(source_file.is_declaration_file());
         self.check_not_canceled();
         let saved_checking_file = self.checking_file.replace(source_file);
-        let limit_mark = self.limit_events;
+        let limit_mark = self.history_limit_events;
         self.ctx = Some(ctx.clone());
         let statements = &source_file.statements.nodes()[range.clone()];
         let span = statements

@@ -19,8 +19,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The kinds of limit event. `DeeplyNested` and `InferenceCycle` are counted but do not move the cache mark (see their
-/// docs).
+/// The kinds of limit event. `DeeplyNested` and `InferenceCycle` are counted for the record only, and
+/// `InstantiationDepth` does not move the cache mark (`history_dependent`, `marks`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum LimitEvent {
@@ -82,9 +82,19 @@ impl LimitEvent {
         }
     }
 
-    /// Whether the event moves the cache mark (`Checker::limit_events`).
-    pub fn marks(self) -> bool {
+    /// Whether the event's outcome can depend on the checker's history: what it computed before and from where it
+    /// asked. Every kind but `InferenceCycle` and `DeeplyNested`. `total()` counts these: zero means the check met no
+    /// limit whose cut a fresh checker could have made differently (the certified-purity driver's test).
+    pub fn history_dependent(self) -> bool {
         !matches!(self, LimitEvent::DeeplyNested | LimitEvent::InferenceCycle)
+    }
+
+    /// Whether the event moves the cache mark (`Checker::limit_events`), so that under canonical history the caches
+    /// guarded by `Checker::limit_since` do not keep what was computed through it. `InstantiationDepth` is history
+    /// dependent but does not mark: refusing to cache the 99 instantiations above every depth cut turns an infinitely
+    /// expanding type into millions of cuts (`recursiveMappedTypes`: 0.06 s to 6.6 s, notes/determinism-limit-events.md).
+    pub fn marks(self) -> bool {
+        self.history_dependent() && self != LimitEvent::InstantiationDepth
     }
 }
 
@@ -100,10 +110,10 @@ pub fn snapshot() -> [u64; KINDS] {
     std::array::from_fn(|i| COUNTS[i].load(Ordering::Relaxed))
 }
 
-/// Process-wide count of the events that move the cache mark (`LimitEvent::marks`). Zero after a check
-/// means no checker computed a result that a fresh checker could have computed differently through a limit.
+/// Process-wide count of the history-dependent events (`LimitEvent::history_dependent`), exact at any time. Zero after
+/// a check means no checker met a limit whose cut depended on what it had computed before.
 pub fn total() -> u64 {
-    LimitEvent::ALL.iter().filter(|k| k.marks()).map(|&k| count(k)).sum()
+    LimitEvent::ALL.iter().filter(|k| k.history_dependent()).map(|&k| count(k)).sum()
 }
 
 /// `TSRS_LIMIT_EVENTS=1`: print the process-wide counts on stderr (`report`).
@@ -112,7 +122,7 @@ pub fn report_enabled() -> bool {
     *ON.get_or_init(|| std::env::var("TSRS_LIMIT_EVENTS").is_ok_and(|v| !v.is_empty() && v != "0"))
 }
 
-/// Prints one line per kind and the marking total on stderr, if `TSRS_LIMIT_EVENTS` is set.
+/// Prints one line per kind and the history-dependent total on stderr, if `TSRS_LIMIT_EVENTS` is set.
 pub fn report() {
     if !report_enabled() {
         return;
@@ -122,12 +132,12 @@ pub fn report() {
     for (k, n) in LimitEvent::ALL.iter().zip(counts) {
         line.push_str(&format!(" {}={n}", k.name()));
     }
-    line.push_str(&format!(" marking_total={}", total()));
+    line.push_str(&format!(" history_dependent_total={}", total()));
     eprintln!("{line}");
 }
 
-/// Adds `n` events of `kind` to the process-wide count. Marking kinds are added per event (they are rare);
-/// `DeeplyNested` once per checked file, so it is exact only after the check phase.
+/// Adds `n` events of `kind` to the process-wide count. History-dependent kinds are added per event (they are rare);
+/// the record-only ones once per checked file, so their counts are exact only after the check phase.
 #[cold]
 #[inline(never)]
 pub(crate) fn publish(kind: LimitEvent, n: u32) {

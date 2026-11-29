@@ -88,7 +88,7 @@ pub fn emit_and_report_statistics(input: &EmitInput) -> (CompileAndEmitResult, O
     (result, statistics)
 }
 
-/// `TSRS_LIMIT_EVENTS`: how many of the program's files had a marking limit event while they were checked
+/// `TSRS_LIMIT_EVENTS`: how many of the program's files had a history-dependent limit event while they were checked
 /// (`Checker::limit_events_by_file`, tsrs_checker/src/limits.rs), on stderr, with the five files that had the most.
 fn report_limit_events_by_file(input: &EmitInput) {
     let by_file = std::sync::Mutex::new(rustc_hash::FxHashMap::<String, u32>::default());

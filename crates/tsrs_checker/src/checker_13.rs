@@ -2023,8 +2023,9 @@ impl Checker {
         self.limit_events != before && !tsrs_core::compat::go_compatible_history()
     }
 
-    /// tsrs-only: records a limit event (limits.rs). Every kind but `DeeplyNested` moves the cache mark that
-    /// `limit_since` compares. Only the rare limit paths call this.
+    /// tsrs-only: records a limit event (limits.rs). The marking kinds (`LimitEvent::marks`) move the cache mark that
+    /// `limit_since` compares; the history-dependent ones are added to the process-wide count at once. Only the rare
+    /// limit paths call this.
     #[cold]
     #[inline(never)]
     pub(crate) fn record_limit(&mut self, kind: crate::limits::LimitEvent) {
@@ -2032,11 +2033,14 @@ impl Checker {
             self.limit_event_counts[kind as usize].wrapping_add(1);
         if kind.marks() {
             self.limit_events = self.limit_events.wrapping_add(1);
+        }
+        if kind.history_dependent() {
+            self.history_limit_events = self.history_limit_events.wrapping_add(1);
             crate::limits::publish(kind, 1);
         }
     }
 
-    /// The cache mark: marking limit events (every kind but `DeeplyNested`) this checker has recorded, wrapping.
+    /// The cache mark: marking limit events (`LimitEvent::marks`) this checker has recorded, wrapping.
     /// Unchanged across a computation means nothing in it was cut by a limit.
     pub fn limit_events(&self) -> u32 {
         self.limit_events
@@ -2047,8 +2051,14 @@ impl Checker {
         &self.limit_event_counts
     }
 
-    /// Marking limit events per checked file, attributed to the file being checked when they fired (the event can be
-    /// about a declaration in another file). Files with none are absent.
+    /// History-dependent limit events (`LimitEvent::history_dependent`) this checker has recorded, wrapping: unchanged
+    /// across a check means the check met no limit whose cut depended on the checker's history.
+    pub fn history_limit_events(&self) -> u32 {
+        self.history_limit_events
+    }
+
+    /// History-dependent limit events per checked file, attributed to the file being checked when they fired (the event
+    /// can be about a declaration in another file). Files with none are absent.
     pub fn limit_events_by_file(&self) -> impl Iterator<Item = (P<SourceFile>, u32)> + '_ {
         self.limit_events_by_file.iter().map(|(&f, &n)| (f, n))
     }

@@ -1120,10 +1120,14 @@ pub struct Checker {
     pub(crate) limit_events: u32,
     /// tsrs-only: limit events per kind, `DeeplyNested` included (limits.rs).
     pub(crate) limit_event_counts: [u32; crate::limits::KINDS],
-    /// tsrs-only: the `DeeplyNested` count already added to the process-wide count (it is frequent, so it is added
-    /// once per checked file instead of per event; `Checker::attribute_limit_events`).
-    pub(crate) deeply_nested_published: u32,
-    /// tsrs-only: marking limit events per checked file, attributed to the file being checked when they fired.
+    /// tsrs-only: history-dependent limit events so far (wrapping; `LimitEvent::history_dependent`), the count that
+    /// `limit_events_by_file` attributes.
+    pub(crate) history_limit_events: u32,
+    /// tsrs-only: the counts of the record-only kinds already added to the process-wide counts (they are frequent, so
+    /// they are added once per checked file instead of per event; `Checker::attribute_limit_events`).
+    pub(crate) limit_counts_published: [u32; crate::limits::KINDS],
+    /// tsrs-only: history-dependent limit events per checked file, attributed to the file being checked when they
+    /// fired.
     pub(crate) limit_events_by_file: rustc_hash::FxHashMap<P<SourceFile>, u32>,
     /// tsrs-only: the TS2590 sites recorded since the last flush, reported when the file being checked is done
     /// (`Checker::flush_too_complex_reports`).
@@ -1652,7 +1656,8 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         diagnostic_adds: 0,
         limit_events: 0,
         limit_event_counts: [0; crate::limits::KINDS],
-        deeply_nested_published: 0,
+        history_limit_events: 0,
+        limit_counts_published: [0; crate::limits::KINDS],
         limit_events_by_file: rustc_hash::FxHashMap::default(),
         too_complex_nodes: Vec::new(),
         too_complex_reported: rustc_hash::FxHashSet::default(),
@@ -2202,7 +2207,8 @@ impl Checker {
             // shares its tuple element type parameters (frozen types).
             limit_events: base.limit_events,
             limit_event_counts: base.limit_event_counts,
-            deeply_nested_published: base.deeply_nested_published,
+            history_limit_events: base.history_limit_events,
+            limit_counts_published: base.limit_counts_published,
             limit_events_by_file: rustc_hash::FxHashMap::default(),
             too_complex_nodes: base.too_complex_nodes.clone(),
             too_complex_reported: base.too_complex_reported.clone(),
