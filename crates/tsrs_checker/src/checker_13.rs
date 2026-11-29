@@ -1063,6 +1063,23 @@ impl BaseConstraintStack<'_> {
         }
         false
     }
+
+    /// tsrs-only: what a computation's cuts can depend on, the stack's length and identities, as one key (0 for the
+    /// empty stack): equal keys cut alike (`Checker::cut_base_constraints`).
+    fn key(self) -> u64 {
+        if self.len == 0 {
+            return 0;
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        self.len.hash(&mut h);
+        let mut at = self.top;
+        while let Some((id, rest)) = at {
+            id.hash(&mut h);
+            at = rest.top;
+        }
+        h.finish() | 1
+    }
 }
 
 // checker.go:26695
@@ -3664,11 +3681,11 @@ impl Checker {
         }
         // tsrs-only: under canonical history a constraint that a limit cut is never cached for the type, since the cut
         // depends on the stack of whichever request came first (TanStack/router, open-history-dependence.md section
-        // 1). A cut computed from an empty stack is a function of the type, though, and requests from an empty stack
-        // reuse it, so the type is not cut again per request (notes/determinism-limit-events.md).
-        if stack.len == 0
-            && !self.top_level_cut_base_constraints.is_empty()
-            && let Some(&cut) = self.top_level_cut_base_constraints.get(&t)
+        // 1). It is kept for the stack it was computed under instead, and reused only under an equal stack, so a type
+        // is not cut again per request (notes/determinism-limit-events.md). A reuse below an empty stack counts as the
+        // cut again, so the frames above it stay out of the type cache too.
+        if !self.cut_base_constraints.is_empty()
+            && let Some(cut) = self.cut_base_constraint_for(t, stack)
         {
             return cut;
         }
@@ -3730,8 +3747,9 @@ impl Checker {
                         self.structured_type_base_constraints.insert(t, constraint);
                     }
                 }
-            } else if stack.len == 0 {
-                self.top_level_cut_base_constraints.insert(t, constraint);
+            } else {
+                let key = stack.key();
+                self.cut_base_constraints.entry(t).or_default().push((key, constraint));
             }
         }
         constraint
@@ -3745,6 +3763,19 @@ impl Checker {
             Some(constrained) => constrained.resolved_base_constraint.get(),
             None => self.structured_type_base_constraints.get(&t).copied(),
         }
+    }
+
+    /// tsrs-only: the cut base constraint of `t` computed under a stack equal to `stack` (`cut_base_constraints`). A
+    /// reuse below an empty stack is recorded as a cut, as computing it again would be.
+    #[inline(never)]
+    fn cut_base_constraint_for(&mut self, t: P<Type>, stack: BaseConstraintStack<'_>) -> Option<P<Type>> {
+        let cuts = self.cut_base_constraints.get(&t)?;
+        let key = stack.key();
+        let cut = cuts.iter().find(|&&(k, _)| k == key)?.1;
+        if key != 0 {
+            self.record_limit(crate::limits::LimitEvent::BaseConstraintCut);
+        }
+        Some(cut)
     }
 
     // checker.go:27960
