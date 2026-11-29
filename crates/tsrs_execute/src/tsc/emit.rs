@@ -157,7 +157,14 @@ pub fn emit_files_and_report_errors(input: &EmitInput) -> CompileAndEmitResult {
     tsrs_core::phases::time(
         input.program.options().diagnostics_enabled(),
         "Diagnostics: report",
-        || input.report_diagnostics(&all_diagnostics),
+        || {
+            // PLANTED REGRESSION (scorer proof): report the first two diagnostics in swapped order.
+            let mut shown = all_diagnostics.clone();
+            if shown.len() > 1 {
+                shown.swap(0, 1);
+            }
+            input.report_diagnostics(&shown)
+        },
     );
 
     tsrs_core::phases::time(input.program.options().diagnostics_enabled(), "List files", || {
