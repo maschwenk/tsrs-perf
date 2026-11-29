@@ -6,6 +6,7 @@ use std::sync::{Once, OnceLock, RwLock};
 
 use rustc_hash::FxHashMap;
 use tsrs_core::collections::Set;
+use tsrs_core::packed::{Headed, HeaderFlag, LinkHeader, PackEnum};
 use tsrs_core::tspath::Path;
 use tsrs_core::{
     LanguageVariant, OwnedCell, P, ResolutionMode, ScriptKind, TextPos, TextRange, ThinSlice,
@@ -128,9 +129,9 @@ pub fn new_node_factory_ex(hooks: NodeFactoryHooks, scratch: bool) -> NodeFactor
     }
 }
 
-fn node_header(kind: Kind, data_tag: NodeDataTag) -> Node {
+fn node_header(kind: Kind, data_tag: NodeDataTag, rare: bool) -> Node {
     Node {
-        header: OwnedCell::new(NodeHeaderWord::new(kind, data_tag)),
+        header: NodeHeader::new(kind, data_tag, rare),
         flags: OwnedCell::new(NodeFlags::None),
         id: AtomicU32::new(0),
         loc: OwnedCell::new(undefined_text_range()),
@@ -144,16 +145,12 @@ pub(crate) fn new_node<T: NodePayload>(kind: Kind, data: T, hooks: &NodeFactoryH
 
 #[inline]
 fn new_node_plain<T: NodePayload>(kind: Kind, data: T) -> P<Node> {
-    // SAFETY: `NodeAlloc` is `repr(C)` with the header first, so the pointer to the allocation is a pointer to
-    // its header; the header is never moved or freed (leak arena).
-    unsafe { P::new(NodeAlloc { node: node_header(kind, T::TAG), data }).cast::<Node>() }
+    Headed::alloc_plain(node_header(kind, T::TAG, false), data)
 }
 
 #[inline]
 fn new_node_hooked<T: NodePayload>(kind: Kind, data: T, hooks: &NodeFactoryHooks) -> P<Node> {
-    // SAFETY: `NodeAlloc` is `repr(C)` with the header first, so the pointer to the allocation is a pointer to
-    // its header; the header is never moved or freed (leak arena).
-    let n = unsafe { P::new(NodeAlloc { node: node_header(kind, T::TAG), data }).cast::<Node>() };
+    let n = Headed::alloc_plain(node_header(kind, T::TAG, false), data);
     if let Some(on_create) = &hooks.on_create {
         on_create(n);
     }
@@ -162,10 +159,8 @@ fn new_node_hooked<T: NodePayload>(kind: Kind, data: T, hooks: &NodeFactoryHooks
 
 #[inline]
 fn new_node_scratch<T: NodePayload>(kind: Kind, data: T, hooks: &NodeFactoryHooks) -> P<Node> {
-    // SAFETY: as in `new_node_hooked`, but this allocation is owned by the active scratch region.
-    let n = unsafe {
-        P::new_scratch(NodeAlloc { node: node_header(kind, T::TAG), data }).cast::<Node>()
-    };
+    // Owned by the active scratch region.
+    let n = Headed::alloc(true, node_header(kind, T::TAG, false), data);
     if let Some(on_create) = &hooks.on_create {
         on_create(n);
     }
@@ -173,7 +168,7 @@ fn new_node_scratch<T: NodePayload>(kind: Kind, data: T, hooks: &NodeFactoryHook
 }
 
 /// Creates a node whose data struct `data` is followed by its rare tail `rare` (`NodeAllocRare`; the header's
-/// rare bit says the tail is there). The factory uses it when one of the struct's rare fields is set.
+/// rare flag says the tail is there). The factory uses it when one of the struct's rare fields is set.
 fn new_node_with_rare_hooked<T: NodeRareTail>(
     kind: Kind,
     data: T,
@@ -181,10 +176,7 @@ fn new_node_with_rare_hooked<T: NodeRareTail>(
     hooks: &NodeFactoryHooks,
 ) -> P<Node> {
     let () = T::SAME_OFFSET;
-    let mut header = node_header(kind, T::TAG);
-    header.header = OwnedCell::new(header.header.get().with_rare_tail());
-    // SAFETY: as in `new_node` (`NodeAllocRare` is `repr(C)` with the header first).
-    let n = unsafe { P::new(NodeAllocRare { node: header, data, rare }).cast::<Node>() };
+    let n = Headed::alloc_plain(node_header(kind, T::TAG, true), WithRare { data, rare });
     if let Some(on_create) = &hooks.on_create {
         on_create(n);
     }
@@ -199,10 +191,8 @@ fn new_node_with_rare_scratch<T: NodeRareTail>(
     hooks: &NodeFactoryHooks,
 ) -> P<Node> {
     let () = T::SAME_OFFSET;
-    let mut header = node_header(kind, T::TAG);
-    header.header = OwnedCell::new(header.header.get().with_rare_tail());
-    // SAFETY: as in `new_node_with_rare_hooked`, but this allocation is owned by the active scratch region.
-    let n = unsafe { P::new_scratch(NodeAllocRare { node: header, data, rare }).cast::<Node>() };
+    // Owned by the active scratch region.
+    let n = Headed::alloc(true, node_header(kind, T::TAG, true), WithRare { data, rare });
     if let Some(on_create) = &hooks.on_create {
         on_create(n);
     }
@@ -212,33 +202,28 @@ fn new_node_with_rare_scratch<T: NodeRareTail>(
 #[inline]
 fn new_node_with_rare_plain<T: NodeRareTail>(kind: Kind, data: T, rare: T::Rare) -> P<Node> {
     let () = T::SAME_OFFSET;
-    let mut header = node_header(kind, T::TAG);
-    header.header = OwnedCell::new(header.header.get().with_rare_tail());
-    // SAFETY: as in `new_node_plain` (`NodeAllocRare` is `repr(C)` with the header first).
-    unsafe { P::new(NodeAllocRare { node: header, data, rare }).cast::<Node>() }
+    Headed::alloc_plain(node_header(kind, T::TAG, true), WithRare { data, rare })
 }
 
 /// The rare tail of the node whose data struct is `data`, if it was allocated with one.
 #[inline]
 pub(crate) fn rare_tail<T: NodeRareTail>(data: &T) -> Option<&'static T::Rare> {
     let () = T::SAME_OFFSET;
-    // SAFETY: data structs are created only inside a `NodeAlloc<T>` or `NodeAllocRare<T, _>` (both `repr(C)`, header
+    // SAFETY: data structs are created only inside a `NodeAlloc<T>` or `NodeAllocRare<T, _>` (both `Headed`, header
     // first, data at the same offset: asserted in `NodeRareTail`), which is never moved or freed while reachable.
-    let node: &Node = unsafe {
-        tsrs_core::ptr::arena_neighbor(data, -(std::mem::offset_of!(NodeAlloc<T>, data) as isize))
-    };
-    if !node.header.get().has_rare_tail() {
+    let node: &Node =
+        unsafe { tsrs_core::ptr::arena_neighbor(data, -(NodeAlloc::<T>::TAIL_OFFSET as isize)) };
+    if !node.header.has(HeaderFlag::A) {
         return None;
     }
-    let off = std::mem::offset_of!(NodeAllocRare<T, T::Rare>, rare)
-        - std::mem::offset_of!(NodeAllocRare<T, T::Rare>, data);
-    // SAFETY: the rare bit is set only by `new_node_with_rare`, which allocated the tail at this offset.
+    let off = std::mem::offset_of!(WithRare<T, T::Rare>, rare);
+    // SAFETY: the rare flag is set only by `new_node_with_rare_*`, which allocated the tail at this offset.
     Some(unsafe { tsrs_core::ptr::arena_neighbor(data, off as isize) })
 }
 
 /// Creates a node whose data struct has no fields (`Token`, `KeywordTypeNode`, ...): just the header.
 fn new_empty_node_hooked(kind: Kind, data_tag: NodeDataTag, hooks: &NodeFactoryHooks) -> P<Node> {
-    let n = P::new(node_header(kind, data_tag));
+    let n = P::new(node_header(kind, data_tag, false));
     if let Some(on_create) = &hooks.on_create {
         on_create(n);
     }
@@ -247,7 +232,7 @@ fn new_empty_node_hooked(kind: Kind, data_tag: NodeDataTag, hooks: &NodeFactoryH
 
 #[inline]
 fn new_empty_node_scratch(kind: Kind, data_tag: NodeDataTag, hooks: &NodeFactoryHooks) -> P<Node> {
-    let n = P::new_scratch(node_header(kind, data_tag));
+    let n = P::new_scratch(node_header(kind, data_tag, false));
     if let Some(on_create) = &hooks.on_create {
         on_create(n);
     }
@@ -256,7 +241,7 @@ fn new_empty_node_scratch(kind: Kind, data_tag: NodeDataTag, hooks: &NodeFactory
 
 #[inline]
 fn new_empty_node_plain(kind: Kind, data_tag: NodeDataTag) -> P<Node> {
-    P::new(node_header(kind, data_tag))
+    P::new(node_header(kind, data_tag, false))
 }
 
 impl NodeFactory {
@@ -529,11 +514,12 @@ impl ModifierList {
 /// `NodeData`, `as_*()` and the generated accessors read it in place. Data structs without fields (`Token`,
 /// `KeywordTypeNode`, ...) allocate only the header.
 ///
-/// The header is 24 bytes: the kind, the data tag and the parent pointer share one word (`NodeHeaderWord`),
-/// and the id is stored in 32 bits (ordinary ids are 31-bit; the high bit tags ids from a checker's reserved
-/// 64-bit block range, decoded by `get_node_id`).
+/// The header is 24 bytes: the parent, the kind, the data tag and two flags take 8 (`NodeHeader`), and the id is
+/// stored in 32 bits (ordinary ids are 31-bit; the high bit tags ids from a checker's reserved 64-bit block range,
+/// decoded by `get_node_id`). `repr(C)` keeps the header at offset 0, so the kind is the first bytes of the node.
+#[repr(C)]
 pub struct Node {
-    header: OwnedCell<NodeHeaderWord>,
+    header: NodeHeader,
     pub flags: OwnedCell<NodeFlags>,
     pub(crate) id: AtomicU32,
     pub(crate) loc: OwnedCell<TextRange>, // set_loc() (compact identifiers derive their text from the end)
@@ -541,121 +527,62 @@ pub struct Node {
 
 const _: () = assert!(std::mem::size_of::<Node>() == 24);
 
-/// A node's kind, data tag and parent in one word: the parent in the low 45 bits (`P::pack`), the kind in the next 9 bits, the data
-/// tag in the 8 above, the rare bit (the data struct is followed by its rare tail, `NodeRareTail`) and the
-/// trailing-comma bit. The latter replaces the old `-2` synthetic-position sentinel. Only the parent and
-/// trailing-comma bits change after creation.
-#[derive(Clone, Copy)]
-struct NodeHeaderWord(u64);
+/// A node's parent, kind and data tag, plus two flags: `HeaderFlag::A` says the data struct is followed by its rare
+/// tail (`NodeRareTail`), `HeaderFlag::B` is the trailing-comma marker (it replaces the old `-2` synthetic-position
+/// sentinel). Only the parent and the trailing-comma flag change after creation. With compressed handles the kind and
+/// the tag are plain enum fields, so reading them is a narrow load with no decode (`LinkHeader`).
+type NodeHeader = LinkHeader<Node, Kind, NodeDataTag>;
 
-impl NodeHeaderWord {
-    const PARENT_BITS: u32 = tsrs_core::PACK_BITS;
-    const PARENT_MASK: u64 = (1 << Self::PARENT_BITS) - 1;
-    const KIND_SHIFT: u32 = Self::PARENT_BITS;
-    const KIND_BITS: u32 = 9;
-    const TAG_SHIFT: u32 = Self::KIND_SHIFT + Self::KIND_BITS;
-    const RARE_BIT: u64 = 1 << (Self::TAG_SHIFT + 8);
-    const TRAILING_COMMA_BIT: u64 = 1 << 63;
+const _: () = assert!(std::mem::size_of::<NodeHeader>() == 8);
 
+// SAFETY: `Kind` is `repr(i16)` with contiguous discriminants `0..=Count` (below 2^9, asserted below); `to_bits` is
+// the discriminant.
+unsafe impl PackEnum for Kind {
+    const BITS: u32 = 9;
     #[inline]
-    fn new(kind: Kind, data_tag: NodeDataTag) -> NodeHeaderWord {
-        NodeHeaderWord(
-            ((kind as u16 as u64) << Self::KIND_SHIFT)
-                | ((data_tag as u8 as u64) << Self::TAG_SHIFT),
-        )
-    }
-
-    /// Decoded without a range check: `Kind::from_i16`'s check measured +3% instructions on webpack here
-    /// (notes/unsafe-audit.md, "Enum-from-integer decodes").
-    #[inline]
-    fn kind(self) -> Kind {
-        let v = (self.0 >> Self::KIND_SHIFT) as u16 & ((1 << Self::KIND_BITS) - 1);
-        debug_assert!(v <= Kind::Count as u16);
-        // SAFETY: the bits were stored from a `Kind` (repr(i16), contiguous discriminants 0..=Count < 2^9).
-        unsafe { std::mem::transmute::<i16, Kind>(v as i16) }
-    }
-
-    #[inline]
-    fn with_rare_tail(self) -> NodeHeaderWord {
-        NodeHeaderWord(self.0 | Self::RARE_BIT)
-    }
-
-    #[inline]
-    fn has_rare_tail(self) -> bool {
-        self.0 & Self::RARE_BIT != 0
-    }
-
-    #[inline]
-    fn with_trailing_comma(self) -> NodeHeaderWord {
-        NodeHeaderWord(self.0 | Self::TRAILING_COMMA_BIT)
-    }
-
-    #[inline]
-    fn has_trailing_comma(self) -> bool {
-        self.0 & Self::TRAILING_COMMA_BIT != 0
-    }
-
-    /// Decoded without a range check: a checked identity match measured +2% instructions on webpack here
-    /// (notes/unsafe-audit.md, "Enum-from-integer decodes").
-    #[inline]
-    fn data_tag(self) -> NodeDataTag {
-        let v = (self.0 >> Self::TAG_SHIFT) as u8;
-        debug_assert!(v < NodeDataTag::COUNT);
-        // SAFETY: the bits were stored from a `NodeDataTag` (repr(u8)).
-        unsafe { std::mem::transmute::<u8, NodeDataTag>(v) }
-    }
-
-    #[inline]
-    fn parent(self) -> Option<P<Node>> {
-        // SAFETY: the low bits were stored by `with_parent` from a live `P<Node>` (arena nodes are never freed or moved).
-        unsafe { P::unpack_opt(self.0) }
-    }
-
-    #[inline]
-    fn with_parent(self, parent: Option<P<Node>>) -> NodeHeaderWord {
-        NodeHeaderWord(self.0 & !Self::PARENT_MASK | P::pack_opt(parent))
+    fn to_bits(self) -> u16 {
+        self as i16 as u16
     }
 }
+const _: () = assert!((Kind::Count as u64) < 1 << <Kind as PackEnum>::BITS);
 
-const _: () = assert!((Kind::Count as u64) < 1 << NodeHeaderWord::KIND_BITS);
-const _: () = assert!(NodeHeaderWord::TAG_SHIFT + 9 == 63);
-
-/// One arena allocation per node: the header, then the data struct. `repr(C)` puts the header at offset 0 and
-/// the data at `offset_of!(NodeAlloc<T>, data)` (24 for every data struct: none is aligned to more than 8).
-#[repr(C)]
-#[expect(
-    clippy::too_long_first_doc_paragraph,
-    reason = "Public for the integration tests; the comment keeps its upstream wording."
-)]
-pub struct NodeAlloc<T> {
-    pub node: Node,
-    pub(crate) data: T,
+// SAFETY: `NodeDataTag` is `repr(u8)`; `to_bits` is the discriminant (below 2^8).
+unsafe impl PackEnum for NodeDataTag {
+    const BITS: u32 = 8;
+    #[inline]
+    fn to_bits(self) -> u16 {
+        self as u8 as u16
+    }
 }
+const _: () = assert!(NodeDataTag::COUNT as u32 <= 1 << <NodeDataTag as PackEnum>::BITS);
+
+/// One arena allocation per node: the header, then the data struct (`Headed`: the header at offset 0, the data at
+/// `NodeAlloc::<T>::TAIL_OFFSET`, 24 for every data struct: none is aligned to more than 8).
+pub type NodeAlloc<T> = Headed<Node, T>;
 
 /// A node data struct with fields, stored after the header of nodes tagged `TAG` (impls are generated).
 pub(crate) trait NodePayload: Sized + 'static {
     const TAG: NodeDataTag;
 }
 
-/// `NodeAlloc` for a node with a rare tail: fields that are almost never set (on the private monorepo, e.g. 0.1%
-/// of call expressions have a `?.` token and 0.5% type arguments) live in `rare`, allocated only when one of them is
-/// set at construction, and read as `None` otherwise. Only fields that are never written after construction can be
-/// rare (tools/gen-ast/gen-ast.ts `RARE_FIELDS`).
+/// The data of a node with a rare tail: fields that are almost never set (on the private monorepo, e.g. 0.1% of call
+/// expressions have a `?.` token and 0.5% type arguments) live in `rare`, allocated only when one of them is set at
+/// construction, and read as `None` otherwise. Only fields that are never written after construction can be rare
+/// (tools/gen-ast/gen-ast.ts `RARE_FIELDS`). A node with one is a `NodeAllocRare<T, R>`.
 #[repr(C)]
-struct NodeAllocRare<T, R> {
-    node: Node,
+struct WithRare<T, R> {
     data: T,
     rare: R,
 }
+
+type NodeAllocRare<T, R> = Headed<Node, WithRare<T, R>>;
 
 /// A node data struct with a rare tail (impls are generated).
 pub(crate) trait NodeRareTail: NodePayload {
     type Rare: 'static;
     /// Compile-time check that the data struct sits at the same offset in both allocations.
-    const SAME_OFFSET: () = assert!(
-        std::mem::offset_of!(NodeAlloc<Self>, data)
-            == std::mem::offset_of!(NodeAllocRare<Self, Self::Rare>, data)
-    );
+    const SAME_OFFSET: () =
+        assert!(NodeAlloc::<Self>::TAIL_OFFSET == NodeAllocRare::<Self, Self::Rare>::TAIL_OFFSET);
 }
 
 // Node accessors. Accessors that dispatch over the node data (name(), modifiers(), *_data(), as_*(),
@@ -664,13 +591,13 @@ pub(crate) trait NodeRareTail: NodePayload {
 impl Node {
     #[inline]
     pub fn kind(&self) -> Kind {
-        self.header.get().kind()
+        self.header.k()
     }
 
     /// Which data struct follows this node's header.
     #[inline]
     pub fn data_tag(&self) -> NodeDataTag {
-        self.header.get().data_tag()
+        self.header.d()
     }
 
     /// The data struct after this node's header. Callers check `data_tag() == T::TAG` first.
@@ -722,21 +649,21 @@ impl Node {
     }
     #[inline]
     pub fn parent(&self) -> Option<P<Node>> {
-        self.header.get().parent()
+        self.header.link()
     }
     #[inline]
     pub fn set_parent(&self, parent: Option<P<Node>>) {
-        self.header.set(self.header.get().with_parent(parent));
+        self.header.set_link(parent);
     }
 
     #[inline]
     pub fn has_trailing_comma_marker(&self) -> bool {
-        self.header.get().has_trailing_comma()
+        self.header.has(HeaderFlag::B)
     }
 
     #[inline]
     pub fn mark_trailing_comma(&self) {
-        self.header.set(self.header.get().with_trailing_comma());
+        self.header.mark();
     }
 
     /// Go `IterChildren`: the children in `for_each_child` order.

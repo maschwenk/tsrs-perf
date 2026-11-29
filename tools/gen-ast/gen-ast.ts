@@ -1253,7 +1253,7 @@ function genNodeDataEnum() {
     w("}");
     w();
     w("impl NodeDataTag {");
-    w("    /// The number of variants: every `u8` below it is a tag (`NodeHeaderWord::data_tag` checks this in debug builds).");
+    w("    /// The number of variants: every `u8` below it is a tag (`NodeHeader::d` stores it as an enum).");
     w(`    pub(crate) const COUNT: u8 = ${nodes.length + EXTRA_DATA.length};`);
     w("}");
     w();
