@@ -72,6 +72,7 @@ starting another experiment.
   history affects diagnostics.
 - [Incremental diagnostic history](fix-history-dependent-diagnostics.md): cache reuse and diagnostic stability.
 - [Arena recycling and protected borrows](fix-arena-recycle-uaf.md): the lifetime bug and its regression guards.
+- [Safe recycling](mem-safe-recycle.md): type-stable pools that reset objects in place, replacing the free lists.
 - [Unsafe audit](unsafe-audit.md): every unsafe site and lifetime escape classified, with the sites where safe code
   can break an invariant (issue #646).
 - [Protocol quoting styles](shared-go-compat.md): shared helpers retain each caller's escaping behavior.
@@ -240,6 +241,7 @@ Every note is listed once below by subject. The links above are suggested starti
 - [mem-per-checker-duplication](mem-per-checker-duplication.md)
 - [mem-recycle](mem-recycle.md)
 - [mem-recycle-checkers](mem-recycle-checkers.md)
+- [mem-safe-recycle](mem-safe-recycle.md)
 - [mem-scoped-arenas](mem-scoped-arenas.md)
 - [mem-shared-base](mem-shared-base.md)
 - [mem-use-census](mem-use-census.md)
