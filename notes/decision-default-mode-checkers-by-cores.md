@@ -34,7 +34,10 @@ Release build, fresh HOME and TMPDIR per run, `--noEmit --incremental false --pr
 | lobehub | 11.20 s | 7.73 s | 1.45x | 8.86 s | 1.26x | 4397 MiB | 8496 (+93%) | 5954 (+35%) |
 | **geomean** | | | **1.76x** | | **1.40x** | | **1.52x** | **1.22x** |
 
-The large private monorepo was not stageable on this box; the scorer's dev run covers it. Total CPU and
+The large private monorepo was not stageable on this box. The scorer's dev run (measure task m_p39mzfw39, against
+the baseline a43e95ed, so its lobehub ratio also contains the union-intersection win) timed it at 28.8 s -> 14.4 s,
+2.0x, about what `--checkers 16` gave the baseline (26.7 -> 13.5 s), so the rule, not the integration branch, is
+almost all of it there. Its 5-project geomean from the logged pairs is about 2.10x against the baseline. Total CPU and
 instructions rise with the count (lobehub +112% instructions at 16, +45% at 8): every checker resolves the same
 library and shared declarations again. Single-threaded instructions are unchanged (max |delta| 0.01%).
 
