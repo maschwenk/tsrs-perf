@@ -1,10 +1,11 @@
 //! Startup policy shared by the binaries that use mimalloc as their global allocator.
 
-/// Restores transparent huge pages for the arena after mimalloc's startup constructor disables them.
+/// Restores arena huge pages on architectures where mimalloc disables them during startup.
 /// Call at the start of each mimalloc binary's `main`, before spawning worker threads.
 #[cfg(all(target_os = "linux", not(miri)))]
 pub fn init_mimalloc() {
     if cfg!(target_arch = "aarch64") {
+        // The arm64 build leaves the heap and the arena under the inherited huge-page policy.
         return;
     }
     // mimalloc-safe's `no_thp` feature sets `allow_thp = 0`, which disables THP for the whole process in
