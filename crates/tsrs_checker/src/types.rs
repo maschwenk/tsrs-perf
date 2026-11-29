@@ -370,7 +370,7 @@ impl ValueSymbolLinks {
     pub fn set_target(&self, target: Option<P<Symbol>>) {
         match self.words.get() {
             LinksWords::Plain { mapper, .. } => {
-                self.words.set(LinksWords::Plain { target, mapper })
+                self.words.set(LinksWords::Plain { target, mapper });
             }
             LinksWords::Synthetic { .. } if target.is_none() => {}
             _ => self.tail_for_write().target.set(target),
@@ -391,7 +391,7 @@ impl ValueSymbolLinks {
         }
         match self.words.get() {
             LinksWords::Plain { target, .. } => {
-                self.words.set(LinksWords::Plain { target, mapper })
+                self.words.set(LinksWords::Plain { target, mapper });
             }
             LinksWords::Synthetic { .. } if mapper.is_none() => {}
             _ => self.tail_for_write().mapper.set(mapper),
