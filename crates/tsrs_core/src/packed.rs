@@ -37,12 +37,16 @@ pub enum HeaderFlag {
 /// `PACK_BITS` bits, then `K`, `D` and the flags).
 ///
 /// `K`, `D` and flag `A` are fixed at construction; the link and flag `B` are written through `&self` (cells).
+///
+/// `repr(C)` with `K` first: in a header at offset 0 of its value (`Node`), `k()` is a load at the handle's address with
+/// no offset, the same instruction count as the packed word's load and extract.
 #[cfg(compressed_ptrs)]
+#[repr(C)]
 pub struct LinkHeader<T: 'static, K: PackEnum, D: PackEnum> {
-    link: OwnedCell<Option<P<T>>>,
     k: K,
     d: D,
     flags: OwnedCell<u8>,
+    link: OwnedCell<Option<P<T>>>,
 }
 
 #[cfg(compressed_ptrs)]

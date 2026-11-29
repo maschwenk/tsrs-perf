@@ -516,7 +516,8 @@ impl ModifierList {
 ///
 /// The header is 24 bytes: the parent, the kind, the data tag and two flags take 8 (`NodeHeader`), and the id is
 /// stored in 32 bits (ordinary ids are 31-bit; the high bit tags ids from a checker's reserved 64-bit block range,
-/// decoded by `get_node_id`).
+/// decoded by `get_node_id`). `repr(C)` keeps the header at offset 0, so the kind is the first bytes of the node.
+#[repr(C)]
 pub struct Node {
     header: NodeHeader,
     pub flags: OwnedCell<NodeFlags>,
