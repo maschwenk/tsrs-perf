@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 use tsrs_ast::{Kind, Node, SourceFile};
-use tsrs_checker::{Checker, Type, TypeFlags};
+use tsrs_checker::{CheckerView as Checker, Type, TypeFlags};
 use tsrs_core::{LanguageVariant, P, json::Value};
 
 use crate::protocol::{Diagnostic, Fix, Range, RuleMessage, Suggestion};

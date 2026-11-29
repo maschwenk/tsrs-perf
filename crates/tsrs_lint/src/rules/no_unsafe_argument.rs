@@ -12,7 +12,7 @@ pub struct NoUnsafeArgument;
 
 enum RestType {
     Single(Option<P<Type>>),
-    Tuple { index: usize, arguments: &'static [P<Type>] },
+    Tuple { index: usize, arguments: Vec<P<Type>> },
 }
 
 struct FunctionSignature {
@@ -149,7 +149,7 @@ fn check_arguments(
                 let sender = describe_spread_type(context, spread_type);
                 context.report_node(argument, MessageId::UnsafeArraySpread.message(&sender, ""));
             } else if spread_type.is_tuple_type() {
-                for &tuple_type in context.checker.get_type_arguments(spread_type) {
+                for tuple_type in context.checker.get_type_arguments(spread_type) {
                     let Some(parameter_type) = signature.next_parameter_type() else {
                         continue;
                     };

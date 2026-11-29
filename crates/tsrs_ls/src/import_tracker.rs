@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_ast::{
     self as ast, FileReference, Kind, ModifierFlags, Node, SourceFile, Symbol, SymbolFlags,
 };
-use tsrs_checker::Checker;
+use tsrs_checker::CheckerView as Checker;
 use tsrs_compiler::Program;
 use tsrs_core::P;
 use tsrs_core::collections::Set;

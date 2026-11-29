@@ -10,8 +10,8 @@ use tsrs_ast::{
     self as ast, Kind, ModifierFlags, Node, NodeFactory, SourceFile, Symbol, SymbolFlags, SymbolId,
 };
 use tsrs_checker::{
-    self as checker, Checker, ContextFlags, Flags, LiteralValue, MemberOverrideStatus,
-    SignatureKind, Type, TypeFlags, UnionReduction,
+    self as checker, CheckerView as Checker, ContextFlags, Flags, LiteralValue,
+    MemberOverrideStatus, SignatureKind, Type, TypeFlags, UnionReduction,
 };
 use tsrs_core::context::{Context, locale_from_context};
 use tsrs_core::{CompilerOptions, LanguageVariant, P, Tristate, json, tspath};

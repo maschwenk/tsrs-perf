@@ -17,8 +17,8 @@ fn check_node(node: P<Node>, context: &mut RuleContext<'_>) {
             && context.checker.get_index_infos_of_type(part).is_empty()
             && context.checker.get_signatures_of_type(part, SignatureKind::Call).is_empty()
             && context.checker.get_signatures_of_type(part, SignatureKind::Construct).is_empty()
-            && context.checker.is_type_assignable_to(context.checker.number_type, part)
-            && context.checker.is_type_assignable_to(context.checker.string_type, part)
+            && context.checker.is_type_assignable_to(context.checker.get_number_type(), part)
+            && context.checker.is_type_assignable_to(context.checker.get_string_type(), part)
         {
             context.report_node(node, RuleMessage {
                 id: "noGeneratedEmptyObjectType".into(),

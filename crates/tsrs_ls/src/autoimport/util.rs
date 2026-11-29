@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
 use tsrs_ast::{self as ast, Kind, Symbol, SymbolFlags};
-use tsrs_checker::{self as checker, Checker};
+use tsrs_checker::{self as checker, CheckerView as Checker};
 use tsrs_compiler::Program;
 use tsrs_core::P;
 use tsrs_core::collections::{Set, new_set_with_size_hint};
@@ -245,7 +245,7 @@ pub(crate) fn add_project_reference_output_mappings(
 // so the pool holds the one checker the first request creates.
 pub(crate) struct CheckerPoolImpl {
     program: &'static dyn checker::Program,
-    checker: Option<Box<Checker>>,
+    checker: Option<Box<checker::Checker>>,
     created: usize,
 }
 
@@ -259,7 +259,7 @@ impl CheckerPoolImpl {
             self.checker = Some(checker::new_checker(self.program));
             self.created += 1;
         }
-        self.checker.as_mut().unwrap()
+        self.checker.as_deref_mut().unwrap()
     }
 
     pub(crate) fn created_count(&self) -> usize {

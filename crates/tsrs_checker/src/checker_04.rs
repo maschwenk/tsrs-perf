@@ -3596,3 +3596,18 @@ impl Checker {
         )
     }
 }
+
+impl crate::CheckerView {
+    pub fn get_context_free_type_of_expression(&mut self, node: P<Node>) -> P<Type> {
+        self.state_mut().get_context_free_type_of_expression(node)
+    }
+
+    pub fn get_resolved_signature(
+        &mut self,
+        node: P<Node>,
+        candidates_out_array: Option<&mut Vec<P<Signature>>>,
+        check_mode: CheckMode,
+    ) -> P<Signature> {
+        self.state_mut().get_resolved_signature(node, candidates_out_array, check_mode)
+    }
+}

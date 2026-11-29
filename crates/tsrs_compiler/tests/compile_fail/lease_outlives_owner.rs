@@ -5,5 +5,5 @@ use tsrs_compiler::{Context, OwnedProgram};
 pub fn lease(owner: OwnedProgram, ctx: &Context) -> u32 {
     let checker = owner.get_type_checker(ctx);
     drop(owner);
-    checker.id
+    checker.id()
 }

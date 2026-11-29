@@ -7,7 +7,7 @@ use tsrs_ast::{
     self as ast, FindAncestorResult, Kind, Node, NodeFactory, NodeFactoryHooks, NodeFlags,
     SourceFile, Symbol, SymbolFlags, TokenFlags,
 };
-use tsrs_checker::{Checker, Flags, LiteralValue, TypeFlags};
+use tsrs_checker::{CheckerView as Checker, Flags, LiteralValue, TypeFlags};
 use tsrs_compiler::Program;
 use tsrs_core::context::Context;
 use tsrs_core::{
@@ -56,7 +56,7 @@ impl LanguageService {
         };
 
         let mut checker_handle = program.get_type_checker_for_file(ctx, file);
-        let checker: &mut Checker = &mut checker_handle;
+        let checker: &mut Checker = &mut *checker_handle;
         Ok(self.get_completion_item_details(
             ctx,
             program,

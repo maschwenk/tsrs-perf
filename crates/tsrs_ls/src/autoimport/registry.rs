@@ -1504,7 +1504,7 @@ impl RegistryBuilder<'_> {
                     let realpath: PathFunc = Arc::new(move |s: &str| fs.realpath(s));
                     let mut extractor = new_export_extractor(
                         &package_name,
-                        &mut ch,
+                        &mut *ch,
                         module_resolver,
                         Arc::clone(&self.base.to_path),
                         Some(realpath),
@@ -2127,7 +2127,7 @@ impl RegistryBuilder<'_> {
         let mut ch = tsrs_checker::new_checker(alias_resolver);
         let mut extractor = new_export_extractor(
             package_name,
-            &mut ch,
+            &mut *ch,
             resolver,
             Arc::clone(&base.to_path),
             Some(to_realpath),

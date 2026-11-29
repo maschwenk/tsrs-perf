@@ -3471,3 +3471,31 @@ pub(crate) fn type_kind_label(flags: TypeFlags, object_flags: ObjectFlags) -> &'
         "other"
     }
 }
+
+impl crate::CheckerView {
+    pub fn is_array_or_tuple_type(&mut self, t: P<Type>) -> bool {
+        self.state_mut().is_array_or_tuple_type(t)
+    }
+
+    pub fn get_declared_type_of_symbol(&mut self, symbol: P<Symbol>) -> P<Type> {
+        self.state_mut().get_declared_type_of_symbol(symbol)
+    }
+
+    pub fn get_base_type_of_literal_type(&mut self, t: P<Type>) -> P<Type> {
+        self.state_mut().get_base_type_of_literal_type(t)
+    }
+
+    pub fn get_union_type(&mut self, types: &[P<Type>]) -> P<Type> {
+        self.state_mut().get_union_type(types)
+    }
+
+    pub fn get_union_type_ex(
+        &mut self,
+        types: &[P<Type>],
+        union_reduction: UnionReduction,
+        alias: AliasArg<'_>,
+        origin: Option<P<Type>>,
+    ) -> P<Type> {
+        self.state_mut().get_union_type_ex(types, union_reduction, alias, origin)
+    }
+}

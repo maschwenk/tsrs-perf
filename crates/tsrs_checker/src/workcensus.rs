@@ -907,3 +907,9 @@ fn census_report() {
     }
     std::fs::write(path, out).expect("TSRS_WORK_CENSUS");
 }
+
+impl crate::CheckerView {
+    pub fn census_collect(&mut self) {
+        self.state_mut().census_collect()
+    }
+}

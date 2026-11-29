@@ -16,7 +16,7 @@ use tsrs_project::logging::new_test_logger;
 use tsrs_project::session::{Session, SessionInit, SessionOptions, new_session};
 
 fn ptr(c: &CheckerHandle) -> *const Checker {
-    &raw const **c
+    std::ptr::from_ref(&**c).cast()
 }
 
 fn ctx_with(request_id: &str, lifetime: CheckerLifetime) -> Context {

@@ -6,8 +6,9 @@ use tsrs_ast::{
     SymbolFlags,
 };
 use tsrs_checker::{
-    self as checker, Checker, ContextFlags, Flags, InternalFlags, Signature, SignatureFlags,
-    SignatureKind, SymbolFormatFlags, Type, TypeFlags, TypeFormatFlags, VerbosityContext,
+    self as checker, CheckerView as Checker, ContextFlags, Flags, InternalFlags, Signature,
+    SignatureFlags, SignatureKind, SymbolFormatFlags, Type, TypeFlags, TypeFormatFlags,
+    VerbosityContext,
 };
 use tsrs_core::context::Context;
 use tsrs_core::{NewLineKind, P, TextRange};
@@ -87,7 +88,7 @@ impl LanguageService {
             }
             let mut c = program.get_type_checker_for_file(ctx, file);
             let range_node = get_node_for_quick_info(node);
-            let symbol = get_symbol_at_location_for_quick_info(&mut c, range_node);
+            let symbol = get_symbol_at_location_for_quick_info(&mut *c, range_node);
 
             // Always create VerbosityContext for hover so that canExpandSymbol can signal
             // canIncreaseVerbosity even at Level 0. The nodebuilder also detects expandable
@@ -101,7 +102,7 @@ impl LanguageService {
             let vs_capability = caps.vs_supports_visual_studio_extensions;
             let (quick_info, documentation, vs_documentation, quick_info_runs) = self
                 .get_quick_info_and_documentation_for_symbol(
-                    &mut c,
+                    &mut *c,
                     symbol,
                     range_node,
                     content_format,
@@ -159,8 +160,8 @@ impl LanguageService {
                             icon_symbol = resolved;
                         }
                     }
-                    kind = lsutil::get_symbol_kind(Some(&mut c), icon_symbol, range_node);
-                    modifiers = lsutil::get_symbol_modifiers(Some(&mut c), Some(symbol));
+                    kind = lsutil::get_symbol_kind(Some(&mut *c), icon_symbol, range_node);
+                    modifiers = lsutil::get_symbol_modifiers(Some(&mut *c), Some(symbol));
                 }
                 let image_id = get_vs_hover_image_id(kind, modifiers);
                 let mut documentation_runs: Vec<lsproto::VSClassifiedTextRun> = Vec::new();

@@ -2,7 +2,7 @@
 // (`newSymbolResponse`, `newTypeResponse`, `newSignatureResponse`, `newIndexInfoResponse`).
 
 use tsrs_ast::{Node, SourceFile, Symbol, SymbolFlags};
-use tsrs_checker::{Checker, IndexInfo, ObjectFlags, Signature, Type, TypeFlags};
+use tsrs_checker::{CheckerView as Checker, IndexInfo, ObjectFlags, Signature, Type, TypeFlags};
 use tsrs_compiler::{CheckerHandle, Program};
 use tsrs_core::P;
 use tsrs_core::context::{CheckerLifetime, with_checker_lifetime};
@@ -141,12 +141,12 @@ impl<'h> Setup<'h> {
         let lease = super::lease::acquire(program)?;
         let ctx = with_checker_lifetime(&host.context(), CheckerLifetime::API);
         let checker = program.get_type_checker(&ctx);
-        let checker_id = checker.id;
+        let checker_id = checker.id();
         Ok(Setup { checker, _lease: lease, checker_id, program, sd })
     }
 
     pub(crate) fn c(&mut self) -> &mut Checker {
-        &mut self.checker
+        &mut *self.checker
     }
 
     fn symbol_response(&self, symbol: P<Symbol>) -> CheckerResult<Value> {
@@ -196,7 +196,7 @@ impl<'h> Setup<'h> {
         }
         if t.object_flags().intersects(ObjectFlags::Mapped) {
             let mapped = t.as_mapped_type();
-            tsrs_checker::MappedType::resolve_components(&mut self.checker, t);
+            tsrs_checker::MappedType::resolve_components(&mut *self.checker, t);
             let tp = self.register_opt_type(mapped.type_parameter())?;
             let ct = self.register_opt_type(mapped.constraint_type())?;
             let nt = self.register_opt_type(mapped.name_type())?;

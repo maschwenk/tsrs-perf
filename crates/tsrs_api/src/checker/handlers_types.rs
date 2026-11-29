@@ -326,7 +326,7 @@ pub fn type_list_op(host: &dyn CheckerHost, p: &Params, op: TypeListOp) -> Check
     if types.is_empty() {
         return Ok(Value::Array(Vec::new())); // Go nil slice: json/v2 encodes []
     }
-    s.types_response(types)
+    s.types_response(&types)
 }
 
 #[derive(Clone, Copy)]
@@ -362,7 +362,7 @@ pub fn get_properties_of_type(host: &dyn CheckerHost, p: &Params) -> CheckerResu
     if props.is_empty() {
         return Ok(Value::Array(Vec::new())); // Go nil slice: json/v2 encodes []
     }
-    s.symbols_response(props)
+    s.symbols_response(&props)
 }
 
 pub fn get_apparent_properties_of_type(host: &dyn CheckerHost, p: &Params) -> CheckerResult<Value> {
@@ -395,7 +395,7 @@ pub fn get_index_infos_of_type(host: &dyn CheckerHost, p: &Params) -> CheckerRes
     }
     let mut out = Vec::with_capacity(infos.len());
     for info in infos {
-        out.push(s.index_info_response(*info)?);
+        out.push(s.index_info_response(info)?);
     }
     Ok(Value::Array(out))
 }

@@ -2,7 +2,7 @@ use std::collections::hash_map::Entry;
 
 use rustc_hash::FxHashMap;
 use tsrs_ast::{self as ast, Kind, Node, SourceFile, Symbol, SymbolFlags};
-use tsrs_checker::{Checker, Type};
+use tsrs_checker::{CheckerView as Checker, Type};
 use tsrs_compiler::Program;
 use tsrs_core::collections::OrderedMap;
 use tsrs_core::context::Context;
@@ -181,7 +181,7 @@ impl LanguageService {
             data.symbols_and_entries.iter().flat_map(|s| s.references.iter().cloned()).collect();
         let mut mapped_edits: Vec<MappedRenameEdit> = Vec::new();
         let mut ch = program.get_type_checker(ctx);
-        let ch: &mut Checker = &mut ch;
+        let ch: &mut Checker = &mut *ch;
 
         let quote_preference = lsutil::get_quote_preference(source_file, self.user_preferences());
         let use_aliases_for_rename =
@@ -261,7 +261,7 @@ impl LanguageService {
         program: &'static Program,
     ) -> Option<RenameInfo> {
         let mut ch = program.get_type_checker(ctx);
-        let ch: &mut Checker = &mut ch;
+        let ch: &mut Checker = &mut *ch;
 
         let symbol = ch.get_symbol_at_location_exported(node);
         let Some(symbol) = symbol else {

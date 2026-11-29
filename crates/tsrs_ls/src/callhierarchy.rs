@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_ast::{
     self as ast, Kind, ModifierFlags, Node, NodeFlags, NodeId, SourceFile, Symbol, SymbolFlags,
 };
-use tsrs_checker::Checker;
+use tsrs_checker::CheckerView as Checker;
 use tsrs_compiler::Program;
 use tsrs_core::collections::{OrderedMap, Set};
 use tsrs_core::context::Context;
@@ -216,7 +216,7 @@ fn get_call_hierarchy_item_name(program: &'static Program, node: P<Node>) -> (St
         );
         let end = pos + 6; // "static".length
         let mut c = program.get_type_checker_for_file(&Context::background(), source_file);
-        let c: &mut Checker = &mut c;
+        let c: &mut Checker = &mut *c;
         let symbol = c.get_symbol_at_location_exported(node.parent().unwrap());
         let mut prefix = String::new();
         if let Some(symbol) = symbol {
@@ -291,7 +291,7 @@ fn get_text_of_call_hierarchy_name(
             &Context::background(),
             ast::get_source_file_of_node(source_node).unwrap(),
         );
-        let c: &mut Checker = &mut c;
+        let c: &mut Checker = &mut *c;
         let symbol = c.get_symbol_at_location_exported(name);
         if let Some(symbol) = symbol {
             let text = c.symbol_to_string_exported(symbol);
@@ -527,7 +527,7 @@ pub fn resolve_call_hierarchy_declaration(
     // its containing `CallHierarchyItem` is a containing function or SourceFile that matches the above list.
 
     let mut c = program.get_type_checker(&Context::background());
-    let c: &mut Checker = &mut c;
+    let c: &mut Checker = &mut *c;
 
     let mut following_symbol = false;
     let mut location = location;
@@ -1193,7 +1193,7 @@ impl LanguageService {
         }
 
         let mut c = program.get_type_checker(&Context::background());
-        let c: &mut Checker = &mut c;
+        let c: &mut Checker = &mut *c;
 
         let call_sites = collect_call_sites(program, c, declaration);
 

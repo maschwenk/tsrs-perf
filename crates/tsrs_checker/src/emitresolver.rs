@@ -44,7 +44,12 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn get_jsx_factory_entity(&self, c: &mut Checker, location: P<Node>) -> Option<P<Node>> {
+    pub fn get_jsx_factory_entity(
+        &self,
+        c: &mut crate::CheckerView,
+        location: P<Node>,
+    ) -> Option<P<Node>> {
+        let c = c.state_mut();
         c.get_jsx_factory_entity(Some(location))
     }
 
@@ -55,14 +60,20 @@ impl EmitResolver {
     )]
     pub fn get_jsx_fragment_factory_entity(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         location: P<Node>,
     ) -> Option<P<Node>> {
+        let c = c.state_mut();
         c.get_jsx_fragment_factory_entity(Some(location))
     }
 
     // emitresolver.go:65
-    pub fn is_optional_parameter_exported(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_optional_parameter_exported(
+        &self,
+        c: &mut crate::CheckerView,
+        node: P<Node>,
+    ) -> bool {
+        let c = c.state_mut();
         self.is_optional_parameter(c, node)
     }
 
@@ -71,7 +82,8 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn is_late_bound(&self, c: &mut Checker, node: Option<P<Node>>) -> bool {
+    pub fn is_late_bound(&self, c: &mut crate::CheckerView, node: Option<P<Node>>) -> bool {
+        let c = c.state_mut();
         // TODO: Require an emitContext to construct an EmitResolver, remove all emitContext arguments
         // node = r.emitContext.ParseNode(node)
         let Some(node) = node else {
@@ -91,7 +103,12 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn get_enum_member_value(&self, c: &mut Checker, node: P<Node>) -> evaluator::Result {
+    pub fn get_enum_member_value(
+        &self,
+        c: &mut crate::CheckerView,
+        node: P<Node>,
+    ) -> evaluator::Result {
+        let c = c.state_mut();
         // node = r.emitContext.ParseNode(node)
         if !ast::is_parse_tree_node(node) {
             return evaluator::new_result(None, false, false, false);
@@ -105,7 +122,12 @@ impl EmitResolver {
     }
 
     // emitresolver.go:104
-    pub fn is_declaration_visible_exported(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_declaration_visible_exported(
+        &self,
+        c: &mut crate::CheckerView,
+        node: P<Node>,
+    ) -> bool {
+        let c = c.state_mut();
         // Only lock on external API func to prevent deadlocks
         self.is_declaration_visible(c, Some(node))
     }
@@ -228,7 +250,12 @@ impl EmitResolver {
     }
 
     // emitresolver.go:236
-    pub fn precalculate_declaration_emit_visibility(&self, c: &mut Checker, file: P<SourceFile>) {
+    pub fn precalculate_declaration_emit_visibility(
+        &self,
+        c: &mut crate::CheckerView,
+        file: P<SourceFile>,
+    ) {
+        let c = c.state_mut();
         if self.links.declaration_file_links.get(file.as_node()).aliases_marked.get() {
             return;
         }
@@ -385,10 +412,11 @@ impl EmitResolver {
     // emitresolver.go:334
     pub fn is_entity_name_visible_exported(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         entity_name: P<Node>,
         enclosing_declaration: Option<P<Node>>,
     ) -> SymbolAccessibilityResult {
+        let c = c.state_mut();
         self.is_entity_name_visible(c, entity_name, enclosing_declaration, true)
     }
 
@@ -607,7 +635,8 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn is_implementation_of_overload(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_implementation_of_overload(&self, c: &mut crate::CheckerView, node: P<Node>) -> bool {
+        let c = c.state_mut();
         // node = r.emitContext.ParseNode(node)
         if !ast::is_parse_tree_node(node) {
             return false;
@@ -649,7 +678,12 @@ impl EmitResolver {
     }
 
     // emitresolver.go:508
-    pub fn is_import_required_by_augmentation(&self, c: &mut Checker, decl: P<Node>) -> bool {
+    pub fn is_import_required_by_augmentation(
+        &self,
+        c: &mut crate::CheckerView,
+        decl: P<Node>,
+    ) -> bool {
+        let c = c.state_mut();
         // node = r.emitContext.ParseNode(node)
         if !ast::is_parse_tree_node(decl) {
             return false;
@@ -688,9 +722,10 @@ impl EmitResolver {
     )]
     pub fn is_definitely_reference_to_global_symbol_object(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         node: P<Node>,
     ) -> bool {
+        let c = c.state_mut();
         if !ast::is_property_access_expression(node)
             || !ast::is_identifier(node.name().unwrap())
             || !ast::is_property_access_expression(node.expression().unwrap())
@@ -726,11 +761,12 @@ impl EmitResolver {
     // emitresolver.go:568
     pub fn requires_adding_implicit_undefined_exported(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         declaration: P<Node>,
         symbol: Option<P<Symbol>>,
         enclosing_declaration: Option<P<Node>>,
     ) -> bool {
+        let c = c.state_mut();
         if !ast::is_parse_tree_node(declaration) {
             return false;
         }
@@ -740,11 +776,12 @@ impl EmitResolver {
     // emitresolver.go:577
     pub fn requires_adding_implicit_undefined_unsafe(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         declaration: P<Node>,
         symbol: Option<P<Symbol>>,
         enclosing_declaration: Option<P<Node>>,
     ) -> bool {
+        let c = c.state_mut();
         if !ast::is_parse_tree_node(declaration) {
             return false;
         }
@@ -863,7 +900,8 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn is_literal_const_declaration(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_literal_const_declaration(&self, c: &mut crate::CheckerView, node: P<Node>) -> bool {
+        let c = c.state_mut();
         // node = r.emitContext.ParseNode(node)
         if !ast::is_parse_tree_node(node) {
             return false;
@@ -881,7 +919,12 @@ impl EmitResolver {
     }
 
     // emitresolver.go:660
-    pub fn is_expando_function_declaration_unsafe(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_expando_function_declaration_unsafe(
+        &self,
+        c: &mut crate::CheckerView,
+        node: P<Node>,
+    ) -> bool {
+        let c = c.state_mut();
         // node = r.emitContext.ParseNode(node)
         if !ast::is_parse_tree_node(node) {
             return false;
@@ -892,7 +935,12 @@ impl EmitResolver {
     }
 
     // emitresolver.go:675
-    pub fn is_expando_function_declaration(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_expando_function_declaration(
+        &self,
+        c: &mut crate::CheckerView,
+        node: P<Node>,
+    ) -> bool {
+        let c = c.state_mut();
         self.is_expando_function_declaration_unsafe(c, node)
     }
 
@@ -903,12 +951,13 @@ impl EmitResolver {
     )]
     pub fn is_symbol_accessible(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         symbol: Option<P<Symbol>>,
         enclosing_declaration: Option<P<Node>>,
         meaning: SymbolFlags,
         should_compute_alias_to_mark_visible: bool,
     ) -> SymbolAccessibilityResult {
+        let c = c.state_mut();
         c.is_symbol_accessible(
             symbol,
             enclosing_declaration,
@@ -929,7 +978,12 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn is_referenced_alias_declaration(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_referenced_alias_declaration(
+        &self,
+        c: &mut crate::CheckerView,
+        node: P<Node>,
+    ) -> bool {
+        let c = c.state_mut();
         if !c.can_collect_symbol_alias_accessibility_data || !ast::is_parse_tree_node(node) {
             return true;
         }
@@ -955,7 +1009,8 @@ impl EmitResolver {
     }
 
     // emitresolver.go:723
-    pub fn is_value_alias_declaration(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_value_alias_declaration(&self, c: &mut crate::CheckerView, node: P<Node>) -> bool {
+        let c = c.state_mut();
         if !c.can_collect_symbol_alias_accessibility_data || !ast::is_parse_tree_node(node) {
             return true;
         }
@@ -1060,9 +1115,10 @@ impl EmitResolver {
     // emitresolver.go:789
     pub fn is_top_level_value_import_equals_with_entity_name(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         node: P<Node>,
     ) -> bool {
+        let c = c.state_mut();
         if !c.can_collect_symbol_alias_accessibility_data {
             return true;
         }
@@ -1089,7 +1145,12 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn mark_linked_references_recursively(&self, c: &mut Checker, file: Option<P<SourceFile>>) {
+    pub fn mark_linked_references_recursively(
+        &self,
+        c: &mut crate::CheckerView,
+        file: Option<P<SourceFile>>,
+    ) {
+        let c = c.state_mut();
         if let Some(file) = file
             && !ast::is_parse_tree_node(file.as_node())
         {
@@ -1129,9 +1190,10 @@ impl EmitResolver {
     )]
     pub fn get_external_module_file_from_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         declaration: P<Node>,
     ) -> Option<P<SourceFile>> {
+        let c = c.state_mut();
         if !ast::is_parse_tree_node(declaration) {
             return None;
         }
@@ -1169,10 +1231,11 @@ impl EmitResolver {
     // emitresolver.go:858
     pub fn get_referenced_export_container(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         node: P<Node>,
         prefix_locals: bool,
     ) -> Option<P<Node>> /*SourceFile|ModuleDeclaration|EnumDeclaration*/ {
+        let c = c.state_mut();
         if !ast::is_parse_tree_node(node) {
             return None;
         }
@@ -1183,19 +1246,21 @@ impl EmitResolver {
     // emitresolver.go:869
     pub fn set_referenced_import_declaration(
         &self,
-        _c: &mut Checker,
+        _c: &mut crate::CheckerView,
         node: P<Node>,
         ref_: P<Node>,
     ) {
+        let _c = _c.state_mut();
         self.links.jsx_links.get(node).import_ref.set(Some(ref_));
     }
 
     // emitresolver.go:875
     pub fn get_referenced_import_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         node: P<Node>,
     ) -> Option<P<Node>> {
+        let c = c.state_mut();
         if !ast::is_parse_tree_node(node) {
             return self.links.jsx_links.get(node).import_ref.get();
         }
@@ -1212,9 +1277,10 @@ impl EmitResolver {
     // emitresolver.go:889
     pub fn get_referenced_value_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         node: P<Node>,
     ) -> Option<P<Node>> {
+        let c = c.state_mut();
         if !ast::is_parse_tree_node(node) {
             return None;
         }
@@ -1225,18 +1291,20 @@ impl EmitResolver {
     // emitresolver.go:900
     pub fn get_referenced_value_declaration_unsafe(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         node: P<Node>,
     ) -> Option<P<Node>> {
+        let c = c.state_mut();
         self.get_reference_resolver(c).get_referenced_value_declaration(c, node)
     }
 
     // emitresolver.go:904
     pub fn get_referenced_value_declarations(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         node: P<Node>,
     ) -> Vec<P<Node>> {
+        let c = c.state_mut();
         if !ast::is_parse_tree_node(node) {
             return Vec::new();
         }
@@ -1252,10 +1320,11 @@ impl EmitResolver {
     )]
     pub fn is_name_resolvable(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         location: Option<P<Node>>,
         name: &str,
     ) -> bool {
+        let c = c.state_mut();
         let symbol = c.resolve_name(
             location,
             name,
@@ -1270,9 +1339,10 @@ impl EmitResolver {
     // emitresolver.go:924
     pub fn get_element_access_expression_name(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         expression: P<Node>,
     ) -> String {
+        let c = c.state_mut();
         if !ast::is_parse_tree_node(expression) {
             return String::new();
         }
@@ -1283,9 +1353,10 @@ impl EmitResolver {
     // emitresolver.go:935
     pub fn get_referenced_member_value_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         node: P<Node>,
     ) -> Option<P<Node>> {
+        let c = c.state_mut();
         if !ast::is_parse_tree_node(node) {
             return None;
         }
@@ -1300,13 +1371,14 @@ impl EmitResolver {
     // emitresolver.go:950
     pub fn create_return_type_of_signature_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         signature_declaration: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
         tracker: &'static dyn SymbolTracker,
     ) -> Option<P<Node>> {
+        let c = c.state_mut();
         let emit_context = self.emit_context;
         let Some(original) = emit_context.parse_node(Some(signature_declaration)) else {
             return Some(emit_context.factory.new_keyword_type_node(Kind::AnyKeyword));
@@ -1326,13 +1398,14 @@ impl EmitResolver {
     // emitresolver.go:962
     pub fn create_type_parameters_of_signature_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         signature_declaration: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
         tracker: &'static dyn SymbolTracker,
     ) -> Option<Vec<P<Node>>> {
+        let c = c.state_mut();
         let emit_context = self.emit_context;
         let original = emit_context.parse_node(Some(signature_declaration))?;
 
@@ -1356,13 +1429,14 @@ impl EmitResolver {
     // emitresolver.go:974
     pub fn create_type_of_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         declaration: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
         tracker: &'static dyn SymbolTracker,
     ) -> Option<P<Node>> {
+        let c = c.state_mut();
         let emit_context = self.emit_context;
         if emit_context.parse_node(Some(declaration)).is_none() {
             return Some(emit_context.factory.new_keyword_type_node(Kind::AnyKeyword));
@@ -1385,10 +1459,11 @@ impl EmitResolver {
     // emitresolver.go:988
     pub fn create_literal_const_value(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         node: P<Node>,
         tracker: &'static dyn SymbolTracker,
     ) -> Option<P<Node>> {
+        let c = c.state_mut();
         let emit_context = self.emit_context;
         let node = emit_context.parse_node(Some(node)).unwrap();
         let symbol = c.get_symbol_of_declaration(node).unwrap();
@@ -1463,13 +1538,14 @@ impl EmitResolver {
     // emitresolver.go:1049
     pub fn create_type_of_expression(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         expression: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
         tracker: &'static dyn SymbolTracker,
     ) -> Option<P<Node>> {
+        let c = c.state_mut();
         let emit_context = self.emit_context;
         let Some(expression) = emit_context.parse_node(Some(expression)) else {
             return Some(emit_context.factory.new_keyword_type_node(Kind::AnyKeyword));
@@ -1489,13 +1565,14 @@ impl EmitResolver {
     // emitresolver.go:1061
     pub fn create_late_bound_index_signatures(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         container: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
         tracker: &'static dyn SymbolTracker,
     ) -> Vec<P<Node>> {
+        let c = c.state_mut();
         let emit_context = self.emit_context;
         let container = emit_context.parse_node(Some(container)).unwrap();
 
@@ -1640,10 +1717,11 @@ impl EmitResolver {
     )]
     pub fn get_effective_declaration_flags(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         node: P<Node>,
         flags: ModifierFlags,
     ) -> ModifierFlags {
+        let c = c.state_mut();
         // node = emitContext.ParseNode(node)
         c.get_effective_declaration_flags(node, flags)
     }
@@ -1653,7 +1731,12 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn get_constant_value(&self, c: &mut Checker, node: P<Node>) -> Option<LiteralValue> {
+    pub fn get_constant_value(
+        &self,
+        c: &mut crate::CheckerView,
+        node: P<Node>,
+    ) -> Option<LiteralValue> {
+        let c = c.state_mut();
         // node = emitContext.ParseNode(node)
         c.get_constant_value(node)
     }
@@ -1665,10 +1748,11 @@ impl EmitResolver {
     )]
     pub fn get_type_reference_serialization_kind(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         type_name: Option<P<Node>>,
         location: Option<P<Node>>,
     ) -> TypeReferenceSerializationKind {
+        let c = c.state_mut();
         // typeName = emitContext.ParseNode(typeName)
         // location = emitContext.ParseNode(location)
         let (Some(type_name), Some(_)) = (type_name, location) else {
@@ -1793,9 +1877,10 @@ impl EmitResolver {
     )]
     pub fn get_properties_of_container_function(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         node: Option<P<Node>>,
     ) -> Vec<P<Symbol>> {
+        let c = c.state_mut();
         // This is explicitly _not locked_ because it is only called via error reporters invoked via node builder calls
         // to the symbol tracker already within locked contexts.
         let Some(node) = node else {
@@ -1811,13 +1896,14 @@ impl EmitResolver {
     // emitresolver.go:1272
     pub fn try_js_type_node_to_type_node(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         type_node: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
         tracker: &'static dyn SymbolTracker,
     ) -> Option<P<Node>> {
+        let c = c.state_mut();
         let emit_context = self.emit_context;
         let type_node = emit_context.parse_node(Some(type_node)).unwrap();
 
@@ -1850,9 +1936,10 @@ impl EmitResolver {
     )]
     pub fn is_this_property_assignment_declaration_redundant(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         node: Option<P<Node>>,
     ) -> bool {
+        let c = c.state_mut();
         let Some(node) = node else {
             return false;
         };

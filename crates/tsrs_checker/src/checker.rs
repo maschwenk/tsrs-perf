@@ -2082,12 +2082,17 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         c.undefined_type,
     ]);
     c.unique_literal_type = c.new_intrinsic_type(TypeFlags::Never, "never"); // Special `never` flagged by union reduction to behave as a literal
-    c.unique_literal_mapper =
-        new_function_type_mapper(Checker::get_unique_literal_type_for_type_parameter);
-    c.report_unreliable_mapper = new_function_type_mapper(Checker::report_unreliable_worker);
-    c.report_unmeasurable_mapper = new_function_type_mapper(Checker::report_unmeasurable_worker);
-    c.restrictive_mapper = new_function_type_mapper(Checker::restrictive_mapper_worker);
-    c.permissive_mapper = new_function_type_mapper(Checker::permissive_mapper_worker);
+    c.unique_literal_mapper = new_function_type_mapper(|c, t| {
+        c.state_mut().get_unique_literal_type_for_type_parameter(t)
+    });
+    c.report_unreliable_mapper =
+        new_function_type_mapper(|c, t| c.state_mut().report_unreliable_worker(t));
+    c.report_unmeasurable_mapper =
+        new_function_type_mapper(|c, t| c.state_mut().report_unmeasurable_worker(t));
+    c.restrictive_mapper =
+        new_function_type_mapper(|c, t| c.state_mut().restrictive_mapper_worker(t));
+    c.permissive_mapper =
+        new_function_type_mapper(|c, t| c.state_mut().permissive_mapper_worker(t));
     c.empty_object_type = c.new_anonymous_type(None /*symbol*/, None, &[], &[], &[]);
     c.empty_jsx_object_type = c.new_anonymous_type(None /*symbol*/, None, &[], &[], &[]);
     c.empty_fresh_jsx_object_type = c.new_anonymous_type(None /*symbol*/, None, &[], &[], &[]);
@@ -2707,12 +2712,12 @@ impl Checker {
     /// `c.compareTypesAssignable` used as a value (`TypeComparer`): a function item, so no arena allocation per call.
     pub(crate) fn compare_types_assignable_comparer() -> TypeComparer {
         fn compare_types_assignable(
-            c: &mut Checker,
+            c: &mut crate::CheckerView,
             s: P<Type>,
             t: P<Type>,
             report_errors: bool,
         ) -> Ternary {
-            c.compare_types_assignable(s, t, report_errors)
+            c.state_mut().compare_types_assignable(s, t, report_errors)
         }
         &compare_types_assignable
     }
@@ -3463,15 +3468,16 @@ pub struct ObjectLiteralDiscriminator {
     pub(crate) members: Vec<P<Symbol>>,
 }
 
-impl Checker {
+impl crate::CheckerView {
     /// tsrs-only (`--maxMemory`, notes/mem-recycle-checkers.md): entries in the relation caches.
     pub fn relation_cache_entries(&self) -> usize {
+        let checker = self.state();
         [
-            self.subtype_relation,
-            self.strict_subtype_relation,
-            self.assignable_relation,
-            self.comparable_relation,
-            self.identity_relation,
+            checker.subtype_relation,
+            checker.strict_subtype_relation,
+            checker.assignable_relation,
+            checker.comparable_relation,
+            checker.identity_relation,
         ]
         .iter()
         .map(|r| r.size())
@@ -3481,14 +3487,97 @@ impl Checker {
     /// tsrs-only (`--maxMemory`): empties the relation caches between two files (results are recomputed on
     /// demand).
     pub fn clear_relation_caches(&self) {
+        let checker = self.state();
         for r in [
-            self.subtype_relation,
-            self.strict_subtype_relation,
-            self.assignable_relation,
-            self.comparable_relation,
-            self.identity_relation,
+            checker.subtype_relation,
+            checker.strict_subtype_relation,
+            checker.assignable_relation,
+            checker.comparable_relation,
+            checker.identity_relation,
         ] {
             r.clear();
         }
+    }
+
+    pub fn assert_freezable(&self) {
+        self.state().assert_freezable()
+    }
+}
+
+/// A checker borrowed from a pool. Only its operations are exposed. The checker record stays in
+/// its original slot with its program and scratch region.
+pub type CheckerView = dyn CheckerOperations;
+
+// The concrete checker stays in its slot. Rust unsizes its borrow to this interface without a
+// pointer cast. Only this module can construct the key for access to the whole record.
+mod checker_access {
+    pub struct Key(pub(super) ());
+}
+
+pub trait CheckerOperations {
+    #[doc(hidden)]
+    fn record(&self, key: checker_access::Key) -> &Checker;
+    #[doc(hidden)]
+    fn record_mut(&mut self, key: checker_access::Key) -> &mut Checker;
+}
+
+impl CheckerOperations for Checker {
+    fn record(&self, _: checker_access::Key) -> &Checker {
+        self
+    }
+    fn record_mut(&mut self, _: checker_access::Key) -> &mut Checker {
+        self
+    }
+}
+
+impl CheckerView {
+    pub fn from_ref(checker: &Checker) -> &Self {
+        checker
+    }
+    pub fn from_mut(checker: &mut Checker) -> &mut Self {
+        checker
+    }
+    pub(crate) fn state(&self) -> &Checker {
+        self.record(checker_access::Key(()))
+    }
+    pub(crate) fn state_mut(&mut self) -> &mut Checker {
+        self.record_mut(checker_access::Key(()))
+    }
+}
+
+impl std::ops::Deref for Checker {
+    type Target = CheckerView;
+    fn deref(&self) -> &CheckerView {
+        CheckerView::from_ref(self)
+    }
+}
+
+impl std::ops::DerefMut for Checker {
+    fn deref_mut(&mut self) -> &mut CheckerView {
+        CheckerView::from_mut(self)
+    }
+}
+
+impl CheckerView {
+    pub fn id(&self) -> u32 {
+        self.state().id
+    }
+    pub fn symbol_count(&self) -> u32 {
+        self.state().symbol_count
+    }
+    pub fn type_count(&self) -> u32 {
+        self.state().type_count
+    }
+    pub fn instantiation_count(&self) -> u32 {
+        self.state().total_instantiation_count
+    }
+    pub fn lazy_member_stats(&self) -> tsrs_core::lazymembers::LazyMemberStats {
+        self.state().lazy_member_stats
+    }
+}
+
+impl CheckerView {
+    pub fn is_global_reg_exp_type(&self, t: P<Type>) -> bool {
+        self.state().global_reg_exp_type == t
     }
 }

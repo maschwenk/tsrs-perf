@@ -230,13 +230,18 @@ impl Checker {
         }
         self.statements_checked_in_pieces = Some(source_file);
     }
+}
 
+impl crate::CheckerView {
     /// tsrs-only: the diagnostics this checker holds for `source_file`, without checking anything (the split check's
     /// shadow mode compares the owner's whole-file result with the merged pieces).
     pub fn file_diagnostics_so_far(&mut self, source_file: P<SourceFile>) -> Vec<P<Diagnostic>> {
-        self.diagnostics.get_diagnostics_for_file(source_file)
+        let checker = self.state_mut();
+        checker.diagnostics.get_diagnostics_for_file(source_file)
     }
+}
 
+impl Checker {
     // checker.go:2273
     pub(crate) fn check_source_elements(&mut self, nodes: &[P<Node>]) {
         for &node in nodes {
@@ -3327,5 +3332,33 @@ impl Checker {
                 self.get_type_of_symbol(property);
             }
         }
+    }
+}
+
+impl crate::CheckerView {
+    pub fn get_type_only_alias_declaration(&mut self, symbol: P<Symbol>) -> Option<P<Node>> {
+        self.state_mut().get_type_only_alias_declaration(symbol)
+    }
+
+    pub fn get_immediate_aliased_symbol(&mut self, symbol: P<Symbol>) -> Option<P<Symbol>> {
+        self.state_mut().get_immediate_aliased_symbol(symbol)
+    }
+
+    pub fn check_source_file_piece(
+        &mut self,
+        ctx: &Context,
+        source_file: P<SourceFile>,
+        range: std::ops::Range<usize>,
+    ) -> (Vec<P<Diagnostic>>, Vec<P<Diagnostic>>) {
+        self.state_mut().check_source_file_piece(ctx, source_file, range)
+    }
+
+    pub fn add_piece_diagnostics(
+        &mut self,
+        source_file: P<SourceFile>,
+        diagnostics: &[P<Diagnostic>],
+        suggestions: &[P<Diagnostic>],
+    ) {
+        self.state_mut().add_piece_diagnostics(source_file, diagnostics, suggestions)
     }
 }

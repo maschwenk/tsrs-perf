@@ -196,8 +196,7 @@ impl NoFloatingPromises {
                 .get_type_of_symbol_at_location(then, Some(node))
                 .expect("then property type");
             for &part in union_type_parts(&then_type) {
-                for &signature in context.checker.get_signatures_of_type(part, SignatureKind::Call)
-                {
+                for signature in context.checker.get_signatures_of_type(part, SignatureKind::Call) {
                     let parameters = signature.parameters();
                     if parameters.len() >= 2
                         && is_function_param(context, parameters[0], node)
@@ -221,7 +220,7 @@ impl NoFloatingPromises {
                 }
             }
             if checker::is_tuple_type_exported(apparent) {
-                for &element in context.checker.get_type_arguments(apparent) {
+                for element in context.checker.get_type_arguments(apparent) {
                     if self.is_promise_like(context, node, element) {
                         return true;
                     }

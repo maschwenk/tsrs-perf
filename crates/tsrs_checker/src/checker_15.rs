@@ -3179,12 +3179,17 @@ impl Checker {
         self.cached_arguments_referenced.insert(node, contains_arguments);
         contains_arguments
     }
+}
 
+impl crate::CheckerView {
     // checker.go:32652
     pub fn get_type_at_location(&mut self, node: P<Node>) -> P<Type> {
-        self.get_type_of_node(ast::get_reparsed_node_for_node(node).unwrap())
+        let checker = self.state_mut();
+        checker.get_type_of_node(ast::get_reparsed_node_for_node(node).unwrap())
     }
+}
 
+impl Checker {
     // checker.go:32656
     pub(crate) fn get_emit_resolver(&mut self) -> P<EmitResolver> {
         if self.emit_resolver.is_none() {
@@ -3215,5 +3220,39 @@ impl Checker {
     // checker.go:32664
     pub fn get_aliased_symbol(&mut self, symbol: P<Symbol>) -> P<Symbol> {
         self.resolve_alias(symbol)
+    }
+}
+
+impl crate::CheckerView {
+    pub fn get_apparent_type_of_contextual_type(
+        &mut self,
+        node: P<Node>,
+        context_flags: ContextFlags,
+    ) -> Option<P<Type>> {
+        self.state_mut().get_apparent_type_of_contextual_type(node, context_flags)
+    }
+
+    pub fn has_type_facts(&mut self, t: P<Type>, mask: TypeFacts) -> bool {
+        self.state_mut().has_type_facts(t, mask)
+    }
+
+    pub fn get_awaited_type(&mut self, t: P<Type>) -> Option<P<Type>> {
+        self.state_mut().get_awaited_type(t)
+    }
+
+    pub fn get_symbol_at_location_exported(&mut self, node: P<Node>) -> Option<P<Symbol>> {
+        self.state_mut().get_symbol_at_location_exported(node)
+    }
+
+    pub fn new_emit_resolver(&self, emit_context: P<EmitContext>) -> P<EmitResolver> {
+        self.state().new_emit_resolver(emit_context)
+    }
+
+    pub fn forget_scratch_keyed_caches(&mut self) {
+        self.state_mut().forget_scratch_keyed_caches()
+    }
+
+    pub fn get_aliased_symbol(&mut self, symbol: P<Symbol>) -> P<Symbol> {
+        self.state_mut().get_aliased_symbol(symbol)
     }
 }

@@ -116,7 +116,7 @@ pub enum TypeMapperData {
     Array { sources: &'static [P<Type>], targets: &'static [P<Type>] },
     ArrayToSingle { sources: &'static [P<Type>], target: P<Type> },
     Deferred { data: &'static DeferredTypeMapper },
-    Function { f: fn(&mut Checker, P<Type>) -> P<Type> },
+    Function { f: fn(&mut crate::CheckerView, P<Type>) -> P<Type> },
     Merged { m1: P<TypeMapper>, m2: P<TypeMapper> },
     Composite { m1: P<TypeMapper>, m2: P<TypeMapper> },
     Inference { n: P<InferenceContext>, fixing: bool },
@@ -128,12 +128,12 @@ enum RareTypeMapper {
     OrderedArray { sources: &'static [P<Type>], targets: &'static [P<Type>] },
     ArrayToSingle { sources: &'static [P<Type>], target: P<Type> },
     Deferred(DeferredTypeMapper),
-    Function(fn(&mut Checker, P<Type>) -> P<Type>),
+    Function(fn(&mut crate::CheckerView, P<Type>) -> P<Type>),
 }
 
 pub struct DeferredTypeMapper {
     sources: &'static [P<Type>],
-    targets: Vec<Box<dyn Fn(&mut Checker) -> P<Type>>>,
+    targets: Vec<Box<dyn Fn(&mut crate::CheckerView) -> P<Type>>>,
 }
 
 impl TypeMapperData {
@@ -654,14 +654,16 @@ pub fn new_array_to_single_type_mapper(
 #[cfg_attr(feature = "site-counts", track_caller)]
 pub fn new_deferred_type_mapper(
     sources: &'static [P<Type>],
-    targets: Vec<Box<dyn Fn(&mut Checker) -> P<Type>>>,
+    targets: Vec<Box<dyn Fn(&mut crate::CheckerView) -> P<Type>>>,
 ) -> P<TypeMapper> {
     crate::sitecount::hit("mapper", "deferred");
     TypeMapper::alloc_rare(RareTypeMapper::Deferred(DeferredTypeMapper { sources, targets }))
 }
 
 #[cfg_attr(feature = "site-counts", track_caller)]
-pub fn new_function_type_mapper(f: fn(&mut Checker, P<Type>) -> P<Type>) -> P<TypeMapper> {
+pub fn new_function_type_mapper(
+    f: fn(&mut crate::CheckerView, P<Type>) -> P<Type>,
+) -> P<TypeMapper> {
     crate::sitecount::hit("mapper", "function");
     TypeMapper::alloc_rare(RareTypeMapper::Function(f))
 }

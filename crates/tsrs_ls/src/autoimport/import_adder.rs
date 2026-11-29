@@ -7,7 +7,7 @@ use tsrs_ast::{
     self as ast, Node, NodeFactory, NodeFactoryHooks, NodeVisitor, NodeVisitorHooks, SourceFile,
     Symbol,
 };
-use tsrs_checker::{Checker, Flags, Type};
+use tsrs_checker::{CheckerView as Checker, Flags, Type};
 use tsrs_compiler::Program;
 use tsrs_core::P;
 use tsrs_core::collections::OrderedMap;

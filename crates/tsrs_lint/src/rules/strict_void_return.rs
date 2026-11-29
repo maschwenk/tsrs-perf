@@ -38,7 +38,7 @@ impl MessageId {
 fn is_void_returning_function_type(context: &mut RuleContext<'_>, t: P<Type>) -> bool {
     let mut return_types = Vec::new();
     for &part in union_type_parts(&t) {
-        for &signature in context.checker.get_signatures_of_type(part, SignatureKind::Call) {
+        for signature in context.checker.get_signatures_of_type(part, SignatureKind::Call) {
             return_types.push(context.checker.get_return_type_of_signature(signature));
         }
     }
@@ -220,7 +220,7 @@ impl StrictVoidReturn {
             SignatureKind::Construct
         };
         for &part in union_type_parts(&function_type) {
-            signatures.extend_from_slice(context.checker.get_signatures_of_type(part, kind));
+            signatures.extend(context.checker.get_signatures_of_type(part, kind));
         }
         for (index, &argument) in call.arguments().iter().enumerate() {
             if argument.kind() == Kind::SpreadElement {
@@ -236,7 +236,7 @@ impl StrictVoidReturn {
                     .get_type_of_symbol_at_location(parameter, Some(callee))
                     .expect("parameter type");
                 for &part in union_type_parts(&parameter_type) {
-                    for &parameter_signature in
+                    for parameter_signature in
                         context.checker.get_signatures_of_type(part, SignatureKind::Call)
                     {
                         expected_returns.push(

@@ -415,7 +415,8 @@ impl AffectedFilesHandler<'_> {
                             .get_type_checker_for_file_exclusive(self.ctx, affected_file),
                     );
                 }
-                let aliased = tsrs_checker::skip_alias(exported, type_checker.as_mut().unwrap());
+                let aliased =
+                    tsrs_checker::skip_alias(exported, type_checker.as_deref_mut().unwrap());
                 if aliased == exported {
                     continue;
                 }

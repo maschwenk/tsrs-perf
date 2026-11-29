@@ -46,7 +46,7 @@ pub(crate) fn new_node_builder_impl(
     // Go: b.cloneBindingNameVisitor = ast.NewNodeVisitor(b.cloneBindingName, b.f, ast.NodeVisitorHooks{})
     let slot = b.checker_slot;
     let visit: VisitFn = Rc::new(move |_v: &mut NodeVisitor, node: P<Node>| {
-        Some(slot.with(|c| b.clone_binding_name(c, node)))
+        Some(slot.with_checker(|c| b.clone_binding_name(c, node)))
     });
     let _ = b.clone_binding_name_visitor.set(visit);
     b

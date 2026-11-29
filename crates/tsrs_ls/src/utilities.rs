@@ -5,7 +5,7 @@ use tsrs_ast::{
     SemanticMeaning, SourceFile, Symbol, SymbolFlags,
 };
 use tsrs_checker::{
-    Checker, ContextFlags, LiteralValue, Signature, SignatureKind, Type, TypeFlags,
+    CheckerView as Checker, ContextFlags, LiteralValue, Signature, SignatureKind, Type, TypeFlags,
 };
 use tsrs_compiler::Program;
 use tsrs_core::jsnum::{self, PseudoBigInt};

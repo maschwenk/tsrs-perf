@@ -270,7 +270,6 @@ struct ProgramOwner {
     _content_mappers: Option<ContentMappers>,
 }
 
-
 // A program's content mapper project and host, closed in that order as the CLI's `ContentMapperCloser` does: a host
 // that is still open keeps its mapper processes running.
 struct ContentMappers {
@@ -737,7 +736,7 @@ fn run_program(
 }
 
 type FileVisitor<'a> = dyn Fn(
-        &mut tsrs_checker::Checker,
+        &mut tsrs_checker::CheckerView,
         usize,
         P<SourceFile>,
         &mut Vec<u8>,
@@ -759,7 +758,7 @@ fn lint_file(
     file: P<SourceFile>,
     configured: &[ConfiguredRule],
     options: Options,
-    checker: &mut tsrs_checker::Checker,
+    checker: &mut tsrs_checker::CheckerView,
     timings: &mut BTreeMap<String, (u64, u64)>,
 ) -> Result<Vec<Diagnostic>, String> {
     let mut diagnostics = Vec::new();

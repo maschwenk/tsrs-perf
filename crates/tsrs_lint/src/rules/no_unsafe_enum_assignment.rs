@@ -4,7 +4,8 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_ast::{self as ast, Kind, Node};
 use tsrs_checker::{
-    CheckMode, Checker, ContextFlags, ElementFlags, LiteralValue, ObjectFlags, Type, TypeFlags,
+    CheckMode, CheckerView as Checker, ContextFlags, ElementFlags, LiteralValue, ObjectFlags, Type,
+    TypeFlags,
 };
 use tsrs_core::P;
 
@@ -72,13 +73,13 @@ fn constraint(checker: &mut Checker, t: P<Type>) -> P<Type> {
     checker.get_base_constraint_of_type(t).unwrap_or(t)
 }
 
-fn type_arguments(checker: &mut Checker, t: P<Type>) -> &'static [P<Type>] {
+fn type_arguments(checker: &mut Checker, t: P<Type>) -> Vec<P<Type>> {
     if t.flags().intersects(TypeFlags::Object)
         && t.object_flags().intersects(ObjectFlags::Reference)
     {
         checker.get_type_arguments(t)
     } else {
-        &[]
+        Vec::new()
     }
 }
 
@@ -143,13 +144,13 @@ fn describe(checker: &mut Checker, types: &[P<Type>]) -> String {
         for enum_type in utils::get_enum_types(checker, t) {
             names.insert(checker.type_to_string_exported(enum_type));
         }
-        for &argument in type_arguments(checker, t) {
+        for argument in type_arguments(checker, t) {
             visit(checker, argument, depth + 1, names, visited);
         }
         if let Some(element) = checker.get_number_index_type(t) {
             visit(checker, element, depth + 1, names, visited);
         }
-        for &property in checker.get_properties_of_type(t) {
+        for property in checker.get_properties_of_type(t) {
             let property_type = checker.get_type_of_symbol(property);
             visit(checker, property_type, depth + 1, names, visited);
         }
@@ -397,7 +398,8 @@ impl NoUnsafeEnumAssignment {
         let sender_arguments = type_arguments(checker, sender);
         let receiver_arguments = type_arguments(checker, receiver);
         if sender_arguments.len() == receiver_arguments.len() {
-            for (&argument, &receiver_argument) in sender_arguments.iter().zip(receiver_arguments) {
+            for (&argument, &receiver_argument) in sender_arguments.iter().zip(&receiver_arguments)
+            {
                 if self.deep_mismatch(
                     checker,
                     argument,
@@ -428,7 +430,7 @@ impl NoUnsafeEnumAssignment {
         {
             return true;
         }
-        for &receiver_property in checker.get_properties_of_type(receiver) {
+        for receiver_property in checker.get_properties_of_type(receiver) {
             let Some(sender_property) =
                 checker.get_property_of_type(sender, receiver_property.name())
             else {
@@ -565,7 +567,7 @@ impl NoUnsafeEnumAssignment {
                     context.checker.get_type_at_location(argument.expression().unwrap());
                 if spread_type.is_tuple_type() {
                     let mut mismatches = Vec::new();
-                    for &element in type_arguments(context.checker, spread_type) {
+                    for element in type_arguments(context.checker, spread_type) {
                         if let Some(parameter) = signature.next()
                             && self.mismatch(context.checker, element, parameter)
                         {

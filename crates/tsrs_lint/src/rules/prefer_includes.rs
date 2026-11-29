@@ -1,5 +1,5 @@
 use tsrs_ast::{self as ast, Kind, Node, Symbol};
-use tsrs_checker::Checker;
+use tsrs_checker::CheckerView as Checker;
 use tsrs_core::P;
 
 use crate::protocol::{Fix, Range, RuleMessage, Suggestion};

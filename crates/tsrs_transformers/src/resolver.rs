@@ -25,7 +25,7 @@ impl Resolver {
     }
 
     /// Borrows the lent checker (Go: `checkerMu.Lock()` around the call).
-    pub fn lock<R>(self, f: impl FnOnce(&mut Checker) -> R) -> R {
+    pub fn lock<R>(self, f: impl FnOnce(&mut tsrs_checker::CheckerView) -> R) -> R {
         self.slot.with(f)
     }
 

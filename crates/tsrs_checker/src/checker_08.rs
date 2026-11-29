@@ -1032,29 +1032,34 @@ impl Checker {
         }
         symbol
     }
+}
 
+impl crate::CheckerView {
     // checker.go:15859
     pub fn get_ambient_modules(&mut self) -> Vec<P<Symbol>> {
-        if !self.ambient_modules_once {
-            self.ambient_modules_once = true;
+        let checker = self.state_mut();
+        if !checker.ambient_modules_once {
+            checker.ambient_modules_once = true;
             let mut seen: FxHashSet<P<Symbol>> = FxHashSet::default();
-            for (sym, global) in self.globals.entries() {
+            for (sym, global) in checker.globals.entries() {
                 if ast::is_ambient_module_symbol_name(sym) {
-                    self.ambient_modules.push(global);
+                    checker.ambient_modules.push(global);
                     seen.insert(global);
                 }
             }
-            let pattern_ambient_modules = self.pattern_ambient_modules.clone();
+            let pattern_ambient_modules = checker.pattern_ambient_modules.clone();
             for module in pattern_ambient_modules {
-                let symbol = self.get_merged_symbol(module.symbol);
+                let symbol = checker.get_merged_symbol(module.symbol);
                 if seen.insert(symbol) {
-                    self.ambient_modules.push(symbol);
+                    checker.ambient_modules.push(symbol);
                 }
             }
         }
-        self.ambient_modules.clone()
+        checker.ambient_modules.clone()
     }
+}
 
+impl Checker {
     // Go accepts and returns nil (nil in, nil out); callers with an Option map over it.
     // checker.go:15879
     pub(crate) fn resolve_external_module_symbol(
@@ -2214,19 +2219,24 @@ impl Checker {
             }
         }
     }
+}
 
+impl crate::CheckerView {
     // checker.go:16578
     pub fn resolve_alias_exported(
         &mut self,
         symbol: Option<P<Symbol>>,
     ) -> (Option<P<Symbol>>, bool) {
+        let checker = self.state_mut();
         let Some(symbol) = symbol else {
             return (None, false);
         };
-        let resolved = self.resolve_alias(symbol);
-        (Some(resolved), resolved != self.unknown_symbol)
+        let resolved = checker.resolve_alias(symbol);
+        (Some(resolved), resolved != checker.unknown_symbol)
     }
+}
 
+impl Checker {
     // Resolve an alias symbol to the first target symbol in the resolution chain that includes some other
     // meaning. Pure aliases are eagerly resolved and any type-only markers are back-propagated to the original
     // symbol. The function panics if the argument is not a symbol with an alias meaning.
@@ -3428,5 +3438,27 @@ impl Checker {
             return tp.constraint.get();
         }
         None
+    }
+}
+
+impl crate::CheckerView {
+    pub fn get_symbol_flags(&mut self, symbol: P<Symbol>) -> SymbolFlags {
+        self.state_mut().get_symbol_flags(symbol)
+    }
+
+    pub fn get_type_of_symbol_at_location(
+        &mut self,
+        symbol: P<Symbol>,
+        location: Option<P<Node>>,
+    ) -> Option<P<Type>> {
+        self.state_mut().get_type_of_symbol_at_location(symbol, location)
+    }
+
+    pub fn get_type_of_symbol(&mut self, symbol: P<Symbol>) -> P<Type> {
+        self.state_mut().get_type_of_symbol(symbol)
+    }
+
+    pub fn get_constraint_of_type_parameter(&mut self, type_parameter: P<Type>) -> Option<P<Type>> {
+        self.state_mut().get_constraint_of_type_parameter(type_parameter)
     }
 }

@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 use tsrs_ast::{Kind, ModifierFlags, Node, SymbolFlags};
-use tsrs_checker::{Checker, ObjectFlags, Type, TypeFlags};
+use tsrs_checker::{CheckerView as Checker, ObjectFlags, Type, TypeFlags};
 use tsrs_core::{P, collections::OrderedMap, json::Value};
 
 use crate::protocol::{Diagnostic, Fix, Range, RuleMessage};
@@ -193,7 +193,7 @@ fn type_is_or_has_base_type(checker: &mut Checker, t: P<Type>, base_type: P<Type
         {
             continue;
         }
-        queue.extend_from_slice(checker.get_base_types(current));
+        queue.extend(checker.get_base_types(current));
     }
     false
 }

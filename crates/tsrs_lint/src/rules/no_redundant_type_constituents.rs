@@ -142,7 +142,7 @@ fn get_type_node_type_part_flags(
         return result;
     }
     let t = context.checker.get_type_at_location(node);
-    let parts = if t == context.checker.boolean_type {
+    let parts = if t == context.checker.get_boolean_type() {
         std::slice::from_ref(&t)
     } else {
         union_type_parts(&t)

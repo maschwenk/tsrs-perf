@@ -6,7 +6,7 @@ use tsrs_ast::{
     SymbolFlags,
 };
 use tsrs_binder::{self as binder, NameResolver};
-use tsrs_checker::Checker;
+use tsrs_checker::CheckerView as Checker;
 use tsrs_core::tspath::{self, Path};
 use tsrs_core::{ModuleKind, P};
 use tsrs_module::DefaultResolver;

@@ -3449,3 +3449,41 @@ impl Checker {
         )
     }
 }
+
+impl crate::CheckerView {
+    pub fn get_promised_type_of_promise(&mut self, t: P<Type>) -> Option<P<Type>> {
+        self.state_mut().get_promised_type_of_promise(t)
+    }
+
+    pub fn remove_definitely_falsy_types(&mut self, t: P<Type>) -> P<Type> {
+        self.state_mut().remove_definitely_falsy_types(t)
+    }
+
+    pub fn extract_definitely_falsy_types(&mut self, t: P<Type>) -> P<Type> {
+        self.state_mut().extract_definitely_falsy_types(t)
+    }
+
+    pub fn get_type_of_property_or_index_signature_of_type(
+        &mut self,
+        t: P<Type>,
+        name: &str,
+    ) -> Option<P<Type>> {
+        self.state_mut().get_type_of_property_or_index_signature_of_type(t, name)
+    }
+
+    pub fn get_contextual_type(
+        &mut self,
+        node: P<Node>,
+        context_flags: ContextFlags,
+    ) -> Option<P<Type>> {
+        self.state_mut().get_contextual_type(node, context_flags)
+    }
+
+    pub fn get_contextual_type_for_argument_at_index(
+        &mut self,
+        call_target: P<Node>,
+        arg_index: usize,
+    ) -> P<Type> {
+        self.state_mut().get_contextual_type_for_argument_at_index(call_target, arg_index)
+    }
+}

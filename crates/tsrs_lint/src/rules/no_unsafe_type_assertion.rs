@@ -79,7 +79,7 @@ fn report(
     id: MessageId,
     ty: &str,
 ) {
-    let render = |checker: &mut tsrs_checker::Checker, ty| {
+    let render = |checker: &mut tsrs_checker::CheckerView, ty| {
         if utils::is_intrinsic_error_type(ty) {
             Some("error".into())
         } else {

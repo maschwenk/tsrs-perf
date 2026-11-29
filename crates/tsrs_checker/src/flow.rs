@@ -4649,3 +4649,40 @@ impl Checker {
         pos
     }
 }
+
+impl crate::CheckerView {
+    pub fn get_flow_type_of_reference(
+        &mut self,
+        reference: P<Node>,
+        declared_type: P<Type>,
+    ) -> P<Type> {
+        self.state_mut().get_flow_type_of_reference(reference, declared_type)
+    }
+
+    pub fn get_accessed_property_name(
+        &mut self,
+        access: P<Node>,
+    ) -> (std::borrow::Cow<'static, str>, bool) {
+        self.state_mut().get_accessed_property_name(access)
+    }
+
+    pub fn get_property_name_for_known_symbol_name(&mut self, symbol_name: &str) -> String {
+        self.state_mut().get_property_name_for_known_symbol_name(symbol_name)
+    }
+
+    pub fn get_type_with_default(
+        &mut self,
+        t: P<Type>,
+        default_expression: Option<P<Node>>,
+    ) -> P<Type> {
+        self.state_mut().get_type_with_default(t, default_expression)
+    }
+
+    pub fn get_assignment_reduced_type(
+        &mut self,
+        declared_type: P<Type>,
+        assigned_type: P<Type>,
+    ) -> P<Type> {
+        self.state_mut().get_assignment_reduced_type(declared_type, assigned_type)
+    }
+}

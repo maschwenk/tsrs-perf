@@ -4754,3 +4754,20 @@ pub(crate) fn are_different_plain_literals(a: P<Type>, b: P<Type>) -> bool {
         )
         && a.as_literal_type().regular_type.get() != b.as_literal_type().regular_type.get()
 }
+
+impl crate::CheckerView {
+    pub fn is_type_identical_to(&mut self, source: P<Type>, target: P<Type>) -> bool {
+        self.state_mut().is_type_identical_to(source, target)
+    }
+
+    pub fn is_type_assignable_to(&mut self, source: P<Type>, target: P<Type>) -> bool {
+        self.state_mut().is_type_assignable_to(source, target)
+    }
+
+    pub fn get_type_predicate_of_signature(
+        &mut self,
+        sig: P<Signature>,
+    ) -> Option<P<TypePredicate>> {
+        self.state_mut().get_type_predicate_of_signature(sig)
+    }
+}

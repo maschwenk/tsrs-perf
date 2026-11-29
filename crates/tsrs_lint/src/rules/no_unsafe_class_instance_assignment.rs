@@ -3,7 +3,7 @@
 
 use rustc_hash::FxHashSet;
 use tsrs_ast::{self as ast, Kind, Node};
-use tsrs_checker::{Checker, ContextFlags, ObjectFlags, Type, TypeFlags};
+use tsrs_checker::{CheckerView as Checker, ContextFlags, ObjectFlags, Type, TypeFlags};
 use tsrs_core::P;
 
 use crate::protocol::RuleMessage;
@@ -223,7 +223,7 @@ fn find_active_violation(
     {
         let source_arguments = checker.get_type_arguments(resolved_source);
         let target_arguments = checker.get_type_arguments(resolved_target);
-        return source_arguments.iter().zip(target_arguments).find_map(
+        return source_arguments.iter().zip(&target_arguments).find_map(
             |(&source_argument, &target_argument)| {
                 find_violation_worker(checker, source_argument, target_argument, false, active)
             },

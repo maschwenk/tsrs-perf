@@ -203,17 +203,22 @@ impl Checker {
         }
         Some(symbol)
     }
+}
 
+impl crate::CheckerView {
     // checker.go:1212
     pub fn get_type_alias_type_parameters(&mut self, symbol: P<Symbol>) -> Vec<P<Type>> {
+        let checker = self.state_mut();
         assert!(
             symbol.flags().intersects(SymbolFlags::TypeAlias),
             "Attempted to fetch type alias parameters for non-type-alias symbol"
         );
-        self.get_declared_type_of_symbol(symbol);
-        self.type_alias_links.get(symbol).type_parameters.get().to_vec()
+        checker.get_declared_type_of_symbol(symbol);
+        checker.type_alias_links.get(symbol).type_parameters.get().to_vec()
     }
+}
 
+impl Checker {
     // checker.go:1220
     pub(crate) fn get_global_type(
         &mut self,

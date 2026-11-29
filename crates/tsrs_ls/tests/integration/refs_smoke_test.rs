@@ -135,13 +135,20 @@ struct TestPoolState {
 struct TestPool(Arc<TestPoolState>);
 
 impl CheckerPool for TestPool {
-    fn get_checker(&self, _ctx: &Context, _file: Option<P<tsrs_ast::SourceFile>>) -> CheckerHandle<'_> {
+    fn get_checker(
+        &self,
+        _ctx: &Context,
+        _file: Option<P<tsrs_ast::SourceFile>>,
+    ) -> CheckerHandle<'_> {
         let state = Arc::clone(&self.0);
         let mut slots = state.slots.lock().unwrap();
         let index = if let Some(index) = slots.iter().position(|(_, held)| !held) {
             index
         } else {
-            slots.push((PooledChecker::new(tsrs_checker::new_checker(*state.program.get().unwrap())), false));
+            slots.push((
+                PooledChecker::new(tsrs_checker::new_checker(*state.program.get().unwrap())),
+                false,
+            ));
             slots.len() - 1
         };
         slots[index].1 = true;
@@ -177,7 +184,8 @@ fn setup(d: &Dataset) -> (LanguageService, Context) {
     let mut options = ProgramOptions::new(P::new(config.unwrap()), host);
     let state = Arc::new(TestPoolState { program: OnceLock::new(), slots: Mutex::new(Vec::new()) });
     let pool_state = Arc::clone(&state);
-    options.create_checker_pool = Some(Arc::new(move |_| Box::new(TestPool(Arc::clone(&pool_state)))));
+    options.create_checker_pool =
+        Some(Arc::new(move |_| Box::new(TestPool(Arc::clone(&pool_state)))));
     let program = new_program(options);
     assert!(state.program.set(program).is_ok());
     program.bind_source_files();

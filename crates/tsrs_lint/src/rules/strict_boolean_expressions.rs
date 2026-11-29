@@ -1,8 +1,8 @@
 use rustc_hash::FxHashSet;
 use tsrs_ast::{self as ast, Kind, Node};
 use tsrs_checker::{
-    CheckMode, Checker, LiteralValue, SignatureKind, Type, TypeData, TypeFlags, TypePredicate,
-    TypePredicateKind,
+    CheckMode, CheckerView as Checker, LiteralValue, SignatureKind, Type, TypeData, TypeFlags,
+    TypePredicate, TypePredicateKind,
 };
 use tsrs_core::{P, json::Value};
 
@@ -226,7 +226,7 @@ impl Rule for StrictBooleanExpressions {
                     let signatures =
                         context.checker.get_signatures_of_type(function_type, SignatureKind::Call);
                     let mut types = Vec::new();
-                    for &signature in signatures {
+                    for signature in signatures {
                         let mut return_type =
                             context.checker.get_return_type_of_signature(signature);
                         if return_type.flags().intersects(TypeFlags::TypeParameter)
@@ -289,7 +289,7 @@ fn find_truthiness_asserted_argument_in_union_signatures(
     arguments: &[P<Node>],
 ) -> Option<P<Node>> {
     for &t in union_types {
-        for &signature in checker.get_signatures_of_type(t, SignatureKind::Call) {
+        for signature in checker.get_signatures_of_type(t, SignatureKind::Call) {
             let predicate = checker.get_type_predicate_of_signature_exported(signature);
             if let Some(argument) =
                 find_truthiness_asserted_argument_in_predicate(predicate, arguments)

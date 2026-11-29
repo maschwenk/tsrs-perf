@@ -73,7 +73,7 @@ fn build_use_unknown_object_destructuring_pattern_message(method: &str) -> RuleM
 
 fn is_flaggable_handler_type(context: &mut RuleContext<'_>, t: P<Type>) -> bool {
     for &part in union_type_parts(&t) {
-        for &signature in context.checker.get_signatures_of_type(part, SignatureKind::Call) {
+        for signature in context.checker.get_signatures_of_type(part, SignatureKind::Call) {
             let Some(&first_param) = signature.parameters().first() else {
                 continue;
             };

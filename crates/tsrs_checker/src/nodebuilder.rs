@@ -103,13 +103,14 @@ impl NodeBuilder {
     // nodebuilder.go:111
     pub fn index_info_to_index_signature_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         info: P<IndexInfo>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
         tracker: Option<&'static dyn SymbolTracker>,
     ) -> Option<P<Node>> {
+        let c = c.state_mut();
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result = self.impl_.index_info_to_index_signature_declaration_helper(c, info, None);
         self.exit_context(Some(result))
@@ -195,7 +196,7 @@ impl NodeBuilder {
     // nodebuilder.go:146
     pub fn signature_to_signature_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         signature: P<Signature>,
         kind: Kind,
         enclosing_declaration: Option<P<Node>>,
@@ -203,6 +204,7 @@ impl NodeBuilder {
         internal_flags: InternalFlags,
         tracker: Option<&'static dyn SymbolTracker>,
     ) -> Option<P<Node>> {
+        let c = c.state_mut();
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result = self.impl_.signature_to_signature_declaration_helper(c, signature, kind, None);
         self.exit_context(Some(result))
@@ -379,13 +381,14 @@ impl NodeBuilder {
     // nodebuilder.go:243
     pub fn symbol_to_parameter_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         symbol: P<Symbol>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
         tracker: Option<&'static dyn SymbolTracker>,
     ) -> Option<P<Node>> {
+        let c = c.state_mut();
         // Go has a value receiver here (the copy's ctxStack is pushed/popped); the net effect on the shared impl ctx is
         // the same as with a pointer receiver.
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
@@ -413,13 +416,14 @@ impl NodeBuilder {
     // nodebuilder.go:255
     pub fn type_parameter_to_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         parameter: P<Type>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
         tracker: Option<&'static dyn SymbolTracker>,
     ) -> Option<P<Node>> {
+        let c = c.state_mut();
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result = self.impl_.type_parameter_to_declaration(c, parameter);
         self.exit_context(Some(result))
@@ -445,13 +449,14 @@ impl NodeBuilder {
     // nodebuilder.go:267
     pub fn type_to_type_node(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         typ: P<Type>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
         tracker: Option<&'static dyn SymbolTracker>,
     ) -> Option<P<Node>> {
+        let c = c.state_mut();
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result = self.impl_.type_to_type_node(c, Some(typ));
         self.exit_context(result)
@@ -474,7 +479,8 @@ impl NodeBuilder {
 }
 
 // nodebuilder.go:279
-pub fn new_node_builder(ch: &Checker, e: P<EmitContext>) -> P<NodeBuilder> {
+pub fn new_node_builder(ch: &crate::CheckerView, e: P<EmitContext>) -> P<NodeBuilder> {
+    let ch = ch.state();
     new_node_builder_ex(ch, e, None /*idToSymbol*/)
 }
 
@@ -484,10 +490,11 @@ pub fn new_node_builder(ch: &Checker, e: P<EmitContext>) -> P<NodeBuilder> {
     reason = "The API deliberately accepts only FxHashMap, as required by the workspace hashing policy."
 )]
 pub fn new_node_builder_ex(
-    ch: &Checker,
+    ch: &crate::CheckerView,
     e: P<EmitContext>,
     id_to_symbol: Option<P<RefCell<FxHashMap<P<Node>, P<Symbol>>>>>,
 ) -> P<NodeBuilder> {
+    let ch = ch.state();
     // Hover reads identifier bindings even when the caller did not supply a map.
     let id_to_symbol = id_to_symbol
         .unwrap_or_else(|| P::new_in(e.factory.is_scratch(), RefCell::new(FxHashMap::default())));
@@ -495,10 +502,11 @@ pub fn new_node_builder_ex(
 }
 
 pub fn new_node_builder_with_symbol_map(
-    ch: &Checker,
+    ch: &crate::CheckerView,
     e: P<EmitContext>,
     id_to_symbol: Option<P<RefCell<FxHashMap<P<Node>, P<Symbol>>>>>,
 ) -> P<NodeBuilder> {
+    let ch = ch.state();
     let impl_ = new_node_builder_impl(ch, e, id_to_symbol);
     P::new_in(
         e.factory.is_scratch(),

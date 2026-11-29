@@ -1923,14 +1923,17 @@ impl Checker {
             }
         }
     }
+}
 
+impl crate::CheckerView {
     // checker.go:14186
     pub fn get_diagnostics_exported(
         &mut self,
         ctx: &Context,
         source_file: P<SourceFile>,
     ) -> Vec<P<Diagnostic>> {
-        self.get_diagnostics(ctx, source_file, false)
+        let checker = self.state_mut();
+        checker.get_diagnostics(ctx, source_file, false)
     }
 
     // checker.go:14190
@@ -1939,9 +1942,12 @@ impl Checker {
         ctx: &Context,
         source_file: P<SourceFile>,
     ) -> Vec<P<Diagnostic>> {
-        self.get_diagnostics(ctx, source_file, true)
+        let checker = self.state_mut();
+        checker.get_diagnostics(ctx, source_file, true)
     }
+}
 
+impl Checker {
     // checker.go:14194
     // Go passes `&c.diagnostics` / `&c.suggestionDiagnostics`; the collections are plain Checker fields, so the
     // Rust port selects the collection with `suggestions` (true = `c.suggestionDiagnostics`).
@@ -3710,5 +3716,23 @@ impl Checker {
             self.get_target_of_alias_like_expression(node.as_binary_expression().right());
         self.mark_symbol_of_alias_declaration_if_type_only(Some(node), None);
         resolved
+    }
+}
+
+impl crate::CheckerView {
+    pub fn get_global_diagnostics(&mut self) -> Vec<P<Diagnostic>> {
+        self.state_mut().get_global_diagnostics()
+    }
+
+    pub fn is_deprecated_declaration(&mut self, declaration: P<Node>) -> bool {
+        self.state_mut().is_deprecated_declaration(declaration)
+    }
+
+    pub fn is_deprecated_symbol(&mut self, symbol: P<Symbol>) -> bool {
+        self.state_mut().is_deprecated_symbol(symbol)
+    }
+
+    pub fn get_merged_symbol(&mut self, symbol: P<Symbol>) -> P<Symbol> {
+        self.state_mut().get_merged_symbol(symbol)
     }
 }

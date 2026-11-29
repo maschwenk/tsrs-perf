@@ -1,7 +1,7 @@
 //! Rule execution contracts on native tsrs compiler objects.
 
 use tsrs_ast::{Kind, Node, SourceFile};
-use tsrs_checker::Checker;
+use tsrs_checker::CheckerView as Checker;
 use tsrs_compiler::Program;
 use tsrs_core::P;
 

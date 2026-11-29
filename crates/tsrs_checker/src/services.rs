@@ -3,16 +3,19 @@ use tsrs_ast as ast;
 use tsrs_ast::*;
 use tsrs_core::*;
 
-impl Checker {
+impl crate::CheckerView {
     // services.go:17
     pub fn get_symbols_in_scope_exported(
         &mut self,
         location: P<Node>,
         meaning: SymbolFlags,
     ) -> Vec<P<Symbol>> {
-        self.get_symbols_in_scope(location, meaning)
+        let checker = self.state_mut();
+        checker.get_symbols_in_scope(location, meaning)
     }
+}
 
+impl Checker {
     // services.go:21
     fn get_symbols_in_scope(&mut self, location: P<Node>, meaning: SymbolFlags) -> Vec<P<Symbol>> {
         if location.flags().intersects(NodeFlags::InWithStatement) {
@@ -141,10 +144,13 @@ impl Checker {
         symbols.delete(INTERNAL_SYMBOL_NAME_THIS); // Not a symbol, a keyword
         symbols_to_array(Some(symbols))
     }
+}
 
+impl crate::CheckerView {
     // services.go:132
     pub fn get_exports_of_module_exported(&mut self, symbol: P<Symbol>) -> Vec<P<Symbol>> {
-        symbols_to_array(Some(self.get_exports_of_module(symbol)))
+        let checker = self.state_mut();
+        symbols_to_array(Some(checker.get_exports_of_module(symbol)))
     }
 
     // services.go:165
@@ -153,9 +159,12 @@ impl Checker {
         node: P<Node>,
         property_name: &str,
     ) -> bool {
-        self.is_valid_property_access(node, property_name)
+        let checker = self.state_mut();
+        checker.is_valid_property_access(node, property_name)
     }
+}
 
+impl Checker {
     // services.go:169
     fn is_valid_property_access(&mut self, node: P<Node>, property_name: &str) -> bool {
         match node.kind() {
@@ -214,7 +223,9 @@ impl Checker {
             None => false,
         }
     }
+}
 
+impl crate::CheckerView {
     // services.go:199
     // Checks if an existing property access is valid for completions purposes.
     // node: a property access-like node where we want to check if we can access a property.
@@ -230,7 +241,8 @@ impl Checker {
         t: P<Type>,
         property: P<Symbol>,
     ) -> bool {
-        self.is_property_accessible(
+        let checker = self.state_mut();
+        checker.is_property_accessible(
             node,
             node.kind() == Kind::PropertyAccessExpression
                 && node.expression().unwrap().kind() == Kind::SuperKeyword,
@@ -243,17 +255,18 @@ impl Checker {
 
     // services.go:210
     pub fn get_all_possible_properties_of_types(&mut self, types: &[P<Type>]) -> Vec<P<Symbol>> {
-        let union_type = self.get_union_type(types);
+        let checker = self.state_mut();
+        let union_type = checker.get_union_type(types);
         if !union_type.flags().intersects(TypeFlags::Union) {
-            return self.get_augmented_properties_of_type(union_type);
+            return checker.get_augmented_properties_of_type(union_type);
         }
 
         let props = SymbolTable::new();
         for &member_type in types {
-            let augmented_props = self.get_augmented_properties_of_type(member_type);
+            let augmented_props = checker.get_augmented_properties_of_type(member_type);
             for p in augmented_props {
                 if !props.has(p.name()) {
-                    let prop = self.create_union_or_intersection_property(
+                    let prop = checker.create_union_or_intersection_property(
                         union_type,
                         p.name(),
                         false, /*skipObjectFunctionPropertyAugment*/
@@ -270,50 +283,64 @@ impl Checker {
 
     // services.go:232
     pub fn is_unknown_symbol(&self, symbol: P<Symbol>) -> bool {
-        symbol == self.unknown_symbol
+        let checker = self.state();
+        symbol == checker.unknown_symbol
     }
 
     // services.go:236
     pub fn is_undefined_symbol(&self, symbol: P<Symbol>) -> bool {
-        symbol == self.undefined_symbol
+        let checker = self.state();
+        symbol == checker.undefined_symbol
     }
 
     // services.go:240
     pub fn is_arguments_symbol(&self, symbol: P<Symbol>) -> bool {
-        symbol == self.arguments_symbol
+        let checker = self.state();
+        symbol == checker.arguments_symbol
     }
 
     // services.go:245
     // Originally from services.ts
     pub fn get_non_optional_type(&mut self, t: P<Type>) -> P<Type> {
-        self.remove_optional_type_marker(t)
+        let checker = self.state_mut();
+        checker.remove_optional_type_marker(t)
     }
 
     // services.go:249
     pub fn get_string_index_type(&mut self, t: P<Type>) -> Option<P<Type>> {
-        self.get_index_type_of_type(t, self.string_type)
+        let checker = self.state_mut();
+        checker.get_index_type_of_type(t, checker.string_type)
     }
 
     // services.go:253
     pub fn get_number_index_type(&mut self, t: P<Type>) -> Option<P<Type>> {
-        self.get_index_type_of_type(t, self.number_type)
+        let checker = self.state_mut();
+        checker.get_index_type_of_type(t, checker.number_type)
     }
 
     // services.go:257
     pub fn get_element_type_of_array_type_exported(&mut self, t: P<Type>) -> Option<P<Type>> {
-        self.get_element_type_of_array_type(t)
+        let checker = self.state_mut();
+        checker.get_element_type_of_array_type(t)
     }
+}
 
+impl Checker {
     // services.go:261
     pub fn get_call_signatures(&mut self, t: P<Type>) -> &'static [P<Signature>] {
         self.get_signatures_of_type(t, SignatureKind::Call)
     }
+}
 
+impl crate::CheckerView {
     // services.go:269
     pub fn get_apparent_properties(&mut self, t: P<Type>) -> Vec<P<Symbol>> {
-        self.get_augmented_properties_of_type(t)
+        let checker = self.state_mut();
+        checker.get_augmented_properties_of_type(t)
     }
+}
 
+impl Checker {
     // services.go:273
     fn get_augmented_properties_of_type(&mut self, t: P<Type>) -> Vec<P<Symbol>> {
         let t = self.get_apparent_type(t);
@@ -336,31 +363,36 @@ impl Checker {
         }
         self.get_named_members(Some(props_by_name), None)
     }
+}
 
+impl crate::CheckerView {
     // services.go:296
     pub fn try_get_member_in_module_exports_and_properties(
         &mut self,
         member_name: &str,
         module_symbol: P<Symbol>,
     ) -> Option<P<Symbol>> {
-        let symbol = self.try_get_member_in_module_exports(member_name, module_symbol);
+        let checker = self.state_mut();
+        let symbol = checker.try_get_member_in_module_exports(member_name, module_symbol);
         if symbol.is_some() {
             return symbol;
         }
 
         let export_equals =
-            self.resolve_external_module_symbol(module_symbol, false /*dontResolveAlias*/);
+            checker.resolve_external_module_symbol(module_symbol, false /*dontResolveAlias*/);
         if export_equals == module_symbol {
             return None;
         }
 
-        let t = self.get_type_of_symbol(export_equals);
-        if self.should_treat_properties_of_external_module_as_exports(t) {
-            return self.get_property_of_type(t, member_name);
+        let t = checker.get_type_of_symbol(export_equals);
+        if checker.should_treat_properties_of_external_module_as_exports(t) {
+            return checker.get_property_of_type(t, member_name);
         }
         None
     }
+}
 
+impl Checker {
     // services.go:314
     pub fn try_get_member_in_module_exports(
         &mut self,
@@ -382,21 +414,26 @@ impl Checker {
             || self.is_array_type(resolved_external_module_type)
             || is_tuple_type(resolved_external_module_type)
     }
+}
 
+impl crate::CheckerView {
     // services.go:327
     pub fn get_contextual_type_exported(
         &mut self,
         node: P<Node>,
         context_flags: ContextFlags,
     ) -> Option<P<Type>> {
+        let checker = self.state_mut();
         if context_flags.intersects(ContextFlags::IgnoreNodeInferences) {
-            return self.run_with_inference_blocked_from_source_node(node, |c| {
+            return checker.run_with_inference_blocked_from_source_node(node, |c| {
                 c.get_contextual_type(node, context_flags)
             });
         }
-        self.get_contextual_type(node, context_flags)
+        checker.get_contextual_type(node, context_flags)
     }
+}
 
+impl Checker {
     // services.go:334
     fn run_with_inference_blocked_from_source_node<T>(
         &mut self,
@@ -428,8 +465,9 @@ impl Checker {
 pub fn get_resolved_signature_for_signature_help(
     node: P<Node>,
     argument_count: usize,
-    c: &mut Checker,
+    c: &mut crate::CheckerView,
 ) -> (Option<P<Signature>>, Vec<P<Signature>>) {
+    let c = c.state_mut();
     c.run_without_resolved_signature_caching(node, |c| {
         c.get_resolved_signature_worker(node, CheckMode::IsForSignatureHelp, argument_count)
     })
@@ -493,15 +531,20 @@ impl Checker {
         result.extend(roots.into_iter().flat_map(|root| self.get_root_symbols(root)));
         result
     }
+}
 
+impl crate::CheckerView {
     // services.go:415
     pub fn get_mapped_type_symbol_of_property(&self, symbol: P<Symbol>) -> Option<P<Symbol>> {
-        if let Some(value_links) = self.value_symbol_links.try_get(symbol) {
+        let checker = self.state();
+        if let Some(value_links) = checker.value_symbol_links.try_get(symbol) {
             return value_links.containing_type().unwrap().symbol();
         }
         None
     }
+}
 
+impl Checker {
     // services.go:422
     fn get_immediate_root_symbols(&mut self, symbol: P<Symbol>) -> Vec<P<Symbol>> {
         if symbol.check_flags().intersects(CheckFlags::Synthetic) {
@@ -555,12 +598,17 @@ impl Checker {
         }
         target
     }
+}
 
+impl crate::CheckerView {
     // services.go:472
     pub fn get_export_symbol_of_symbol(&mut self, symbol: P<Symbol>) -> P<Symbol> {
-        self.get_merged_symbol(symbol.export_symbol().unwrap_or(symbol))
+        let checker = self.state_mut();
+        checker.get_merged_symbol(symbol.export_symbol().unwrap_or(symbol))
     }
+}
 
+impl Checker {
     // services.go:476
     pub fn get_export_specifier_local_target_symbol(&mut self, node: P<Node>) -> Option<P<Symbol>> {
         // node should be ExportSpecifier | Identifier
@@ -625,7 +673,9 @@ impl Checker {
         }
         None
     }
+}
 
+impl crate::CheckerView {
     // services.go:508
     /**
      * Get symbols that represent parameter-property-declaration as parameter and as property declaration
@@ -638,13 +688,17 @@ impl Checker {
         parameter: P<Node>, /*ParameterPropertyDeclaration*/
         parameter_name: &str,
     ) -> (P<Symbol>, P<Symbol>) {
+        let checker = self.state_mut();
         let constructor_declaration = parameter.parent().unwrap();
         let class_declaration = parameter.parent().unwrap().parent().unwrap();
 
-        let parameter_symbol =
-            self.get_symbol(constructor_declaration.locals(), parameter_name, SymbolFlags::Value);
-        let members = self.get_members_of_symbol(class_declaration.symbol().unwrap());
-        let property_symbol = self.get_symbol(members, parameter_name, SymbolFlags::Value);
+        let parameter_symbol = checker.get_symbol(
+            constructor_declaration.locals(),
+            parameter_name,
+            SymbolFlags::Value,
+        );
+        let members = checker.get_members_of_symbol(class_declaration.symbol().unwrap());
+        let property_symbol = checker.get_symbol(members, parameter_name, SymbolFlags::Value);
 
         if let (Some(parameter_symbol), Some(property_symbol)) = (parameter_symbol, property_symbol)
         {
@@ -666,9 +720,10 @@ impl Checker {
         jsx_elements_present: bool,
         jsx_mode_needs_explicit_import: bool,
     ) -> bool {
+        let checker = self.state_mut();
         if jsx_elements_present && jsx_mode_needs_explicit_import {
-            let jsx_namespace = self.get_jsx_namespace(Some(source_file.as_node()));
-            let jsx_fragment_factory = self.get_jsx_fragment_factory(source_file.as_node());
+            let jsx_namespace = checker.get_jsx_namespace(Some(source_file.as_node()));
+            let jsx_fragment_factory = checker.get_jsx_fragment_factory(source_file.as_node());
             let identifier_text = identifier.text();
             if identifier_text == jsx_namespace {
                 return true;
@@ -678,14 +733,16 @@ impl Checker {
             }
         }
 
-        let symbol = self.get_symbol_at_location_exported(identifier);
+        let symbol = checker.get_symbol_at_location_exported(identifier);
         let Some(symbol) = symbol else {
             return true;
         };
 
-        self.is_symbol_referenced_in_file(source_file, identifier, symbol)
+        checker.is_symbol_referenced_in_file(source_file, identifier, symbol)
     }
+}
 
+impl Checker {
     // services.go:552
     // IsSymbolReferencedInFile checks if a symbol is referenced in the source file (besides its definition).
     // This is used as a quick check for whether a symbol is used at all in a file.
@@ -898,15 +955,19 @@ pub fn get_possible_symbol_reference_positions(
 }
 
 // Go strings.Index; Go slices strings at byte offsets that need not be character boundaries.
-impl Checker {
+
+impl crate::CheckerView {
     // services.go:700
     pub fn get_type_argument_constraint_exported(&mut self, node: P<Node>) -> Option<P<Type>> {
+        let checker = self.state_mut();
         if !ast::is_type_node(node) {
             return None;
         }
-        self.get_type_argument_constraint(node)
+        checker.get_type_argument_constraint(node)
     }
+}
 
+impl Checker {
     // services.go:708
     // getUninstantiatedSignatures gets generic signatures from the function's/constructor's type.
     fn get_uninstantiated_signatures(&mut self, node: P<Node>) -> &'static [P<Signature>] {
@@ -1083,25 +1144,30 @@ impl Checker {
             }
         })
     }
+}
 
+impl crate::CheckerView {
     // services.go:841
     // Unlike `getExportsOfModule`, this includes properties of an `export =` value.
     pub fn get_exports_and_properties_of_module(
         &mut self,
         module_symbol: P<Symbol>,
     ) -> Vec<P<Symbol>> {
-        let mut exports = self.get_exports_of_module_as_array(module_symbol);
+        let checker = self.state_mut();
+        let mut exports = checker.get_exports_of_module_as_array(module_symbol);
         let export_equals =
-            self.resolve_external_module_symbol(module_symbol, false /*dontResolveAlias*/);
+            checker.resolve_external_module_symbol(module_symbol, false /*dontResolveAlias*/);
         if export_equals != module_symbol {
-            let t = self.get_type_of_symbol(export_equals);
-            if self.should_treat_properties_of_external_module_as_exports(t) {
-                exports.extend_from_slice(self.get_properties_of_type(t));
+            let t = checker.get_type_of_symbol(export_equals);
+            if checker.should_treat_properties_of_external_module_as_exports(t) {
+                exports.extend_from_slice(checker.get_properties_of_type(t));
             }
         }
         exports
     }
+}
 
+impl Checker {
     // services.go:853
     fn get_exports_of_module_as_array(&mut self, module_symbol: P<Symbol>) -> Vec<P<Symbol>> {
         symbols_to_array(Some(self.get_exports_of_module(module_symbol)))
@@ -1113,15 +1179,20 @@ impl Checker {
         let intrinsics = self.get_jsx_type(JSX_NAMES.intrinsic_elements, location);
         self.get_properties_of_type_exported(intrinsics)
     }
+}
 
+impl crate::CheckerView {
     // services.go:866
     pub fn get_contextual_type_for_jsx_attribute_exported(
         &mut self,
         attribute: P<Node>,
     ) -> Option<P<Type>> {
-        self.get_contextual_type_for_jsx_attribute(attribute, ContextFlags::None)
+        let checker = self.state_mut();
+        checker.get_contextual_type_for_jsx_attribute(attribute, ContextFlags::None)
     }
+}
 
+impl Checker {
     // services.go:870
     pub fn get_constant_value(&mut self, node: P<Node>) -> Option<LiteralValue> {
         if node.kind() == Kind::EnumMember {
@@ -1177,16 +1248,19 @@ impl Checker {
         self.apparent_argument_count = None;
         (res, candidates_out_array)
     }
+}
 
+impl crate::CheckerView {
     // services.go:911
     pub fn get_candidate_signatures_for_string_literal_completions(
         &mut self,
         call: P<Node>,
         editing_argument: P<Node>,
     ) -> Vec<P<Signature>> {
+        let checker = self.state_mut();
         // first, get candidates when inference is blocked from the source node.
         let mut candidates =
-            self.run_with_inference_blocked_from_source_node(editing_argument, |c| {
+            checker.run_with_inference_blocked_from_source_node(editing_argument, |c| {
                 let (_, blocked_inference_candidates) =
                     c.get_resolved_signature_worker(call, CheckMode::Normal, 0);
                 blocked_inference_candidates
@@ -1194,11 +1268,12 @@ impl Checker {
         let candidates_set: FxHashSet<P<Signature>> = candidates.iter().copied().collect();
 
         // next, get candidates where the source node is considered for inference.
-        let other_candidates = self.run_without_resolved_signature_caching(editing_argument, |c| {
-            let (_, inference_candidates) =
-                c.get_resolved_signature_worker(call, CheckMode::Normal, 0);
-            inference_candidates
-        });
+        let other_candidates =
+            checker.run_without_resolved_signature_caching(editing_argument, |c| {
+                let (_, inference_candidates) =
+                    c.get_resolved_signature_worker(call, CheckMode::Normal, 0);
+                inference_candidates
+            });
 
         candidates.extend(
             other_candidates.into_iter().filter(|candidate| !candidates_set.contains(candidate)),
@@ -1210,16 +1285,19 @@ impl Checker {
     // services.go:936
     // GetTypeAtPosition returns the type of a parameter at a given index in a signature.
     pub fn get_type_at_position_exported(&mut self, s: P<Signature>, pos: usize) -> P<Type> {
-        self.get_type_at_position(s, pos)
+        let checker = self.state_mut();
+        checker.get_type_at_position(s, pos)
     }
 
     // services.go:940
     pub fn get_type_parameter_at_position(&mut self, s: P<Signature>, pos: usize) -> P<Type> {
-        let t = self.get_type_at_position(s, pos);
+        let checker = self.state_mut();
+        let t = checker.get_type_at_position(s, pos);
         if t.is_index() && is_this_type_parameter(t.as_index_type().target().unwrap()) {
-            let constraint = self.get_base_constraint_of_type(t.as_index_type().target().unwrap());
+            let constraint =
+                checker.get_base_constraint_of_type(t.as_index_type().target().unwrap());
             if let Some(constraint) = constraint {
-                return self.get_index_type(constraint);
+                return checker.get_index_type(constraint);
             }
         }
         t
@@ -1234,6 +1312,7 @@ impl Checker {
         array_literal: P<Node>,
         position: u32,
     ) -> Option<P<Type>> {
+        let checker = self.state_mut();
         contextual_array_type?;
         let (mut first_spread_index, mut last_spread_index) = (None, None);
         let mut element_index = 0;
@@ -1250,7 +1329,7 @@ impl Checker {
             }
         }
         // The array may be incomplete, so we don't know its final length.
-        self.get_contextual_type_for_element_expression(
+        checker.get_contextual_type_for_element_expression(
             contextual_array_type,
             element_index,
             None, /*length*/
@@ -1289,22 +1368,24 @@ pub fn is_known_generic_type_name(name: &str) -> bool {
     KNOWN_GENERIC_TYPE_NAMES.contains(&name)
 }
 
-impl Checker {
+impl crate::CheckerView {
     // services.go:1009
     pub fn get_first_type_argument_from_known_type(&mut self, t: P<Type>) -> Option<P<Type>> {
+        let checker = self.state_mut();
         if t.object_flags().intersects(ObjectFlags::Reference)
             && let Some(t_symbol) = t.symbol()
             && is_known_generic_type_name(t_symbol.name())
         {
-            let symbol = self.get_global_symbol(t_symbol.name(), SymbolFlags::Type, None);
+            let symbol = checker.get_global_symbol(t_symbol.name(), SymbolFlags::Type, None);
             if symbol.is_some() && symbol == t.target().unwrap().symbol() {
-                return self.get_type_arguments(t).first().copied();
+                return checker.get_type_arguments(t).first().copied();
             }
         }
         if let Some(alias) = t.alias() {
             let alias_symbol = alias.symbol().unwrap();
             if is_known_generic_type_name(alias_symbol.name()) {
-                let symbol = self.get_global_symbol(alias_symbol.name(), SymbolFlags::Type, None);
+                let symbol =
+                    checker.get_global_symbol(alias_symbol.name(), SymbolFlags::Type, None);
                 if symbol == Some(alias_symbol) {
                     return alias.type_arguments().first().copied();
                 }
@@ -1312,7 +1393,9 @@ impl Checker {
         }
         None
     }
+}
 
+impl Checker {
     // services.go:1026
     // Gets all symbols for one property. Does not get symbols for every property.
     pub fn get_property_symbols_from_contextual_type(
@@ -1357,7 +1440,9 @@ impl Checker {
         // that helps with displaying better quick infos on properties of union types
         deduplicate(&discriminated_property_symbols).into_owned()
     }
+}
 
+impl crate::CheckerView {
     // services.go:1071
     // Gets the property symbol corresponding to the property in destructuring assignment
     // 'property1' from
@@ -1372,18 +1457,21 @@ impl Checker {
         &mut self,
         location: P<Node>,
     ) -> Option<P<Symbol>> {
+        let checker = self.state_mut();
         let grandparent = location.parent().unwrap().parent();
         if ast::is_array_literal_or_object_literal_destructuring_pattern(grandparent) {
             // Get the type of the object or array literal and then look for property of given name in the type
             if let Some(type_of_object_literal) =
-                self.get_type_of_assignment_pattern(grandparent.unwrap())
+                checker.get_type_of_assignment_pattern(grandparent.unwrap())
             {
-                return self.get_property_of_type(type_of_object_literal, location.text());
+                return checker.get_property_of_type(type_of_object_literal, location.text());
             }
         }
         None
     }
+}
 
+impl Checker {
     // services.go:1090
     // Gets the type of object literal or array literal of destructuring assignment.
     // { a } from
@@ -1455,12 +1543,17 @@ impl Checker {
             CheckMode::Normal,
         )
     }
+}
 
+impl crate::CheckerView {
     // services.go:1120
     pub fn get_signature_from_declaration_exported(&mut self, node: P<Node>) -> P<Signature> {
-        self.get_signature_from_declaration(node)
+        let checker = self.state_mut();
+        checker.get_signature_from_declaration(node)
     }
+}
 
+impl Checker {
     // services.go:1125
     // IsLibSymbolForHoverVerbosity returns true if a symbol is declared in a lib file.
     pub(crate) fn is_lib_symbol_for_hover_verbosity(&self, symbol: Option<P<Symbol>>) -> bool {
@@ -1493,5 +1586,79 @@ impl Checker {
             return true;
         }
         is_tuple_type(t)
+    }
+}
+
+impl crate::CheckerView {
+    pub fn get_call_signatures(&mut self, t: P<Type>) -> Vec<P<Signature>> {
+        self.state_mut().get_call_signatures(t).to_vec()
+    }
+
+    pub fn try_get_member_in_module_exports(
+        &mut self,
+        member_name: &str,
+        module_symbol: P<Symbol>,
+    ) -> Option<P<Symbol>> {
+        self.state_mut().try_get_member_in_module_exports(member_name, module_symbol)
+    }
+
+    pub fn skip_alias(&mut self, symbol: P<Symbol>) -> P<Symbol> {
+        self.state_mut().skip_alias(symbol)
+    }
+
+    pub fn get_root_symbols(&mut self, symbol: P<Symbol>) -> Vec<P<Symbol>> {
+        self.state_mut().get_root_symbols(symbol)
+    }
+
+    pub fn get_export_specifier_local_target_symbol(&mut self, node: P<Node>) -> Option<P<Symbol>> {
+        self.state_mut().get_export_specifier_local_target_symbol(node)
+    }
+
+    pub fn get_shorthand_assignment_value_symbol(
+        &mut self,
+        location: Option<P<Node>>,
+    ) -> Option<P<Symbol>> {
+        self.state_mut().get_shorthand_assignment_value_symbol(location)
+    }
+
+    pub fn get_references_to_symbol_in_file(
+        &mut self,
+        source_file: P<SourceFile>,
+        symbol: P<Symbol>,
+    ) -> Vec<P<Node>> {
+        self.state_mut().get_references_to_symbol_in_file(source_file, symbol)
+    }
+
+    pub fn is_type_invalid_due_to_union_discriminant(
+        &mut self,
+        contextual_type: P<Type>,
+        obj: P<Node>,
+    ) -> bool {
+        self.state_mut().is_type_invalid_due_to_union_discriminant(contextual_type, obj)
+    }
+
+    pub fn get_jsx_intrinsic_tag_names_at(&mut self, location: P<Node>) -> Vec<P<Symbol>> {
+        self.state_mut().get_jsx_intrinsic_tag_names_at(location).to_vec()
+    }
+
+    pub fn get_constant_value(&mut self, node: P<Node>) -> Option<LiteralValue> {
+        self.state_mut().get_constant_value(node)
+    }
+
+    pub fn get_property_symbols_from_contextual_type(
+        &mut self,
+        node: P<Node>,
+        contextual_type: P<Type>,
+        union_symbol_ok: bool,
+    ) -> Vec<P<Symbol>> {
+        self.state_mut().get_property_symbols_from_contextual_type(
+            node,
+            contextual_type,
+            union_symbol_ok,
+        )
+    }
+
+    pub fn is_lib_type_for_hover_verbosity(&self, t: P<Type>) -> bool {
+        self.state().is_lib_type_for_hover_verbosity(t)
     }
 }

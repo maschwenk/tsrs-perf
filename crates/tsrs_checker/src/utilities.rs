@@ -1968,7 +1968,8 @@ pub(crate) fn symbols_to_array(symbols: Option<P<SymbolTable>>) -> Vec<P<Symbol>
 }
 
 // utilities.go:1700
-pub fn skip_alias(symbol: P<Symbol>, checker: &mut Checker) -> P<Symbol> {
+pub fn skip_alias(symbol: P<Symbol>, checker: &mut crate::CheckerView) -> P<Symbol> {
+    let checker = checker.state_mut();
     if symbol.flags().intersects(SymbolFlags::Alias) {
         return checker.get_aliased_symbol(symbol);
     }

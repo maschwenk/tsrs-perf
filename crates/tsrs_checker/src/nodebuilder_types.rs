@@ -221,17 +221,28 @@ pub struct CheckerSlot {
 
 impl CheckerSlot {
     /// Makes `c` available to `with` while `f` runs (nests; the previous state is restored afterwards).
-    pub fn lend<R>(&self, c: &mut Checker, f: impl FnOnce() -> R) -> R {
-        let saved =
-            (self.ptr.replace(Some(std::ptr::NonNull::from(c))), self.in_use.replace(false));
-        let result = f();
-        self.ptr.set(saved.0);
-        self.in_use.set(saved.1);
-        result
+    pub fn lend<R>(&self, c: &mut crate::CheckerView, f: impl FnOnce() -> R) -> R {
+        let saved = (
+            self.ptr.replace(Some(std::ptr::NonNull::from(c.state_mut()))),
+            self.in_use.replace(false),
+        );
+        struct Restore<'a>(&'a CheckerSlot, Option<std::ptr::NonNull<Checker>>, bool);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.ptr.set(self.1);
+                self.0.in_use.set(self.2);
+            }
+        }
+        let _restore = Restore(self, saved.0, saved.1);
+        f()
     }
 
     /// Calls `f` with the checker lent by the innermost `lend`.
-    pub fn with<R>(&self, f: impl FnOnce(&mut Checker) -> R) -> R {
+    pub fn with<R>(&self, f: impl FnOnce(&mut crate::CheckerView) -> R) -> R {
+        self.with_checker(|c| f(c))
+    }
+
+    pub(crate) fn with_checker<R>(&self, f: impl FnOnce(&mut Checker) -> R) -> R {
         // The checker's allocations (types, symbols, caches) outlive a scratch region (one file's emit) the caller
         // may have entered (notes/mem-emit-regions.md), and stay in the checker's own region if it has one.
         let _outer = tsrs_core::arena::escape_scratch_one_level();
@@ -240,12 +251,17 @@ impl CheckerSlot {
             !self.in_use.replace(true),
             "CheckerSlot::with re-entered without CheckerSlot::lend"
         );
+        struct Release<'a>(&'a Cell<bool>);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        let _release = Release(&self.in_use);
         // SAFETY: `ptr` comes from the `&mut Checker` passed to the innermost active `lend`, which is borrowed for
         // the whole `lend` call and not otherwise usable while `f` runs; `in_use` guarantees that at most one
         // reference derived from it is live (a nested `with` needs a nested `lend`, which derives from this one).
-        let result = f(unsafe { ptr.as_mut() });
-        self.in_use.set(false);
-        result
+        f(unsafe { ptr.as_mut() })
     }
 }
 
@@ -331,11 +347,12 @@ pub struct WrappingTracker {
 impl SymbolTracker for WrappingTracker {
     fn track_symbol(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         symbol: P<Symbol>,
         enclosing_declaration: Option<P<Node>>,
         meaning: SymbolFlags,
     ) -> bool {
+        let c = c.state_mut();
         WrappingTracker::track_symbol(self, c, symbol, enclosing_declaration, meaning)
     }
     fn report_inaccessible_this_error(&self) {
@@ -372,7 +389,8 @@ impl SymbolTracker for WrappingTracker {
     fn report_non_serializable_property(&self, property_name: &str) {
         WrappingTracker::report_non_serializable_property(self, property_name);
     }
-    fn report_inference_fallback(&self, c: &mut Checker, node: P<Node>) {
+    fn report_inference_fallback(&self, c: &mut crate::CheckerView, node: P<Node>) {
+        let c = c.state_mut();
         WrappingTracker::report_inference_fallback(self, c, node);
     }
     fn push_error_fallback_node(&self, node: Option<P<Node>>) {

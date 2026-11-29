@@ -2,7 +2,7 @@ use tsrs_ast::{
     self as ast, CheckFlags, FindAncestorResult, Kind, ModifierFlags, Node, NodeFlags, Symbol,
     SymbolFlags,
 };
-use tsrs_checker::Checker;
+use tsrs_checker::CheckerView as Checker;
 use tsrs_core::P;
 
 // symbol_display.go:10

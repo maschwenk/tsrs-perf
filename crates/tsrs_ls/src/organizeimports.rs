@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
 use tsrs_ast::{self as ast, Kind, Node, NodeFactory, NodeFactoryHooks, SourceFile};
-use tsrs_checker::Checker;
+use tsrs_checker::CheckerView as Checker;
 use tsrs_compiler::Program;
 use tsrs_core::collections::OrderedMap;
 use tsrs_core::context::Context;
@@ -213,7 +213,7 @@ fn organize_imports_worker(
         processed_imports = remove_unused_imports(
             &processed_imports,
             source_file,
-            &mut type_checker,
+            &mut *type_checker,
             program,
             change_tracker,
         );

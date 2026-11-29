@@ -5,7 +5,8 @@ use std::cell::RefCell;
 use rustc_hash::FxHashMap;
 use tsrs_ast::{self as ast, Kind, Node, SourceFile, Symbol, SymbolFlags};
 use tsrs_checker::{
-    self as checker, Checker, ElementFlags, Flags, Signature, Type, TypeFlags, TypePredicate,
+    self as checker, CheckerView as Checker, ElementFlags, Flags, Signature, Type, TypeFlags,
+    TypePredicate,
 };
 use tsrs_core::context::Context;
 use tsrs_core::stringutil;
@@ -56,7 +57,7 @@ impl LanguageService {
                 preferences: inlay_hint_preferences,
                 quote_preference,
                 file: projection,
-                checker: &mut checker,
+                checker: &mut *checker,
                 converters: &self.converters,
                 result: Vec::new(),
             };

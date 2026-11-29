@@ -6,7 +6,8 @@ use tsrs_ast::{
     SourceFile, Symbol, SymbolFlags, TokenFlags,
 };
 use tsrs_checker::{
-    self as checker, Checker, Flags, IndexInfo, InternalFlags, NodeBuilder, Signature, Type,
+    self as checker, CheckerView as Checker, Flags, IndexInfo, InternalFlags, NodeBuilder,
+    Signature, Type,
 };
 use tsrs_compiler::Program;
 use tsrs_core::context::Locale;
@@ -306,9 +307,7 @@ impl<'a> MissingMemberFixer<'a> {
         if t.is_union() {
             let mut result = Vec::new();
             result.extend(
-                t.types().iter().flat_map(|&member| {
-                    self.type_checker.get_call_signatures(member).iter().copied()
-                }),
+                t.types().iter().flat_map(|&member| self.type_checker.get_call_signatures(member)),
             );
             return result;
         }

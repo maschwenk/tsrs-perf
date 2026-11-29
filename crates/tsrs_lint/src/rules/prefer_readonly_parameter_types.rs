@@ -1,6 +1,8 @@
 use rustc_hash::FxHashSet;
 use tsrs_ast::{CheckFlags, Kind, ModifierFlags, Node, Symbol, SymbolFlags};
-use tsrs_checker::{Checker, SignatureKind, Type, TypeFlags, is_tuple_type_exported};
+use tsrs_checker::{
+    CheckerView as Checker, SignatureKind, Type, TypeFlags, is_tuple_type_exported,
+};
 use tsrs_core::{P, json::Value};
 
 use crate::protocol::{Range, RuleMessage};
@@ -37,7 +39,7 @@ fn is_type_readonly_array_or_tuple(
 ) -> Readonlyness {
     let check_type_arguments =
         |context: &mut RuleContext<'_>, seen_types: &mut FxHashSet<P<Type>>| {
-            for &type_arg in context.checker.get_type_arguments(t) {
+            for type_arg in context.checker.get_type_arguments(t) {
                 if is_type_readonly_recurser(context, type_arg, opts, seen_types)
                     == Readonlyness::Mutable
                 {
@@ -112,7 +114,7 @@ fn is_type_readonly_object(
     seen_types: &mut FxHashSet<P<Type>>,
 ) -> Readonlyness {
     let properties = context.checker.get_properties_of_type(t);
-    for &property in properties {
+    for &property in &properties {
         if opts.treat_methods_as_readonly && property.flags().intersects(SymbolFlags::Method) {
             continue;
         }
@@ -128,7 +130,7 @@ fn is_type_readonly_object(
         return Readonlyness::Mutable;
     }
 
-    for &property in properties {
+    for &property in &properties {
         if property.flags().intersects(SymbolFlags::Method) {
             continue;
         }
@@ -151,7 +153,7 @@ fn is_type_readonly_object(
         }
     }
 
-    for &info in context.checker.get_index_infos_of_type(t) {
+    for info in context.checker.get_index_infos_of_type(t) {
         if !info.is_readonly() {
             return Readonlyness::Mutable;
         }

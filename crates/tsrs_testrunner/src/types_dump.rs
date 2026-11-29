@@ -135,7 +135,9 @@ pub fn run(args: &DumpArgs) {
         writeln!(
             mw,
             "#counts\t{}\t{}\t{}",
-            c.type_count, c.symbol_count, c.total_instantiation_count
+            c.type_count(),
+            c.symbol_count(),
+            c.instantiation_count()
         )
         .unwrap();
         drop(c);

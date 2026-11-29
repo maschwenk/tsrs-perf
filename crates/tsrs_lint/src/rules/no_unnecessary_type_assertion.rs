@@ -89,14 +89,14 @@ fn context_sensitive_call(node: P<Node>) -> bool {
     ) || (node.kind() == Kind::AwaitExpression
         && context_sensitive_call(ast::skip_parentheses(node.expression().unwrap())))
 }
-fn type_arguments(context: &mut RuleContext<'_>, ty: P<Type>) -> &'static [P<Type>] {
+fn type_arguments(context: &mut RuleContext<'_>, ty: P<Type>) -> Vec<P<Type>> {
     if let Some(alias) = ty.alias()
         && !alias.type_arguments().is_empty()
     {
-        return alias.type_arguments();
+        return alias.type_arguments().to_vec();
     }
     if !ty.object_flags().intersects(ObjectFlags::Reference) {
-        return &[];
+        return Vec::new();
     }
     context.checker.get_type_arguments(ty)
 }
@@ -119,12 +119,12 @@ fn type_contains(
             .iter()
             .any(|&part| type_contains(context, part, flags, seen, active_signatures));
     }
-    for &argument in type_arguments(context, ty) {
+    for argument in type_arguments(context, ty) {
         if type_contains(context, argument, flags, seen, active_signatures) {
             return true;
         }
     }
-    for &signature in context.checker.get_signatures_of_type(ty, SignatureKind::Call) {
+    for signature in context.checker.get_signatures_of_type(ty, SignatureKind::Call) {
         let mut identity = signature;
         while let Some(target) = identity.target() {
             identity = target;
@@ -274,7 +274,7 @@ fn generic_inference_parameter(
             let arguments = context.checker.get_type_arguments(ty);
             (!arguments.is_empty()).then(|| arguments[index.min(arguments.len() - 1)])
         } else {
-            context.checker.get_index_type_of_type(ty, context.checker.number_type)
+            context.checker.get_number_index_type(ty)
         };
         let Some(element) = element else {
             break;
@@ -479,7 +479,7 @@ fn in_narrowing_assignment(
                 other_type = other_type.and_then(|ty| {
                     context.checker.get_type_of_property_of_type(ty, name).or_else(|| {
                         name.parse::<i64>().ok()?;
-                        context.checker.get_index_type_of_type(ty, context.checker.number_type)
+                        context.checker.get_number_index_type(ty)
                     })
                 });
             }
@@ -668,7 +668,7 @@ fn type_unchanged(
     if [uncast, cast].iter().any(|ty| ty.flags().intersects(TypeFlags::Any))
         || uncast_arguments
             .iter()
-            .chain(cast_arguments)
+            .chain(&cast_arguments)
             .any(|ty| ty.flags().intersects(TypeFlags::Any))
     {
         return false;
@@ -721,7 +721,7 @@ fn uncast_type(context: &mut RuleContext<'_>, node: P<Node>) -> P<Type> {
                 if callee.type_node().is_none()
                     && return_type.flags().intersects(TypeFlags::Undefined)
                 {
-                    return context.checker.void_type;
+                    return context.checker.get_void_type();
                 }
                 return return_type;
             }
@@ -811,7 +811,7 @@ fn argument_to_overloaded_function(context: &mut RuleContext<'_>, node: P<Node>)
         return false;
     }
     let mut types = Vec::with_capacity(signatures.len());
-    for &signature in signatures {
+    for signature in signatures {
         let Some(&parameter) = signature.parameters().get(index) else {
             return true;
         };

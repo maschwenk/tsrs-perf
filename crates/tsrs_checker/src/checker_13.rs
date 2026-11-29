@@ -4187,3 +4187,30 @@ fn parse_small_tuple_index(s: &str) -> Option<usize> {
     }
     Some(n)
 }
+
+impl crate::CheckerView {
+    pub fn is_empty_anonymous_object_type(&mut self, t: P<Type>) -> bool {
+        self.state_mut().is_empty_anonymous_object_type(t)
+    }
+
+    pub fn get_indexed_access_type_or_undefined(
+        &mut self,
+        object_type: P<Type>,
+        index_type: P<Type>,
+        access_flags: AccessFlags,
+        access_node: Option<P<Node>>,
+        alias: AliasArg<'_>,
+    ) -> Option<P<Type>> {
+        self.state_mut().get_indexed_access_type_or_undefined(
+            object_type,
+            index_type,
+            access_flags,
+            access_node,
+            alias,
+        )
+    }
+
+    pub fn get_base_constraint_of_type(&mut self, t: P<Type>) -> Option<P<Type>> {
+        self.state_mut().get_base_constraint_of_type(t)
+    }
+}

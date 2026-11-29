@@ -43,7 +43,11 @@ for (const name of fs.readdirSync(dir).filter((f) => f.endsWith('.rs')).sort()) 
     ok = false;
     out = `${e.stdout ?? ''}${e.stderr ?? ''}`;
   }
-  const pass = expect === null ? ok : !ok && out.split('\n').some((line) => line.startsWith('src/lib.rs:') && line.includes(expect.startsWith('E') ? `error[${expect}]` : `error: ${expect}`));
+  const detail = src.match(/^\/\/ diagnostic-contains: (.+)$/m)?.[1];
+  const diagnostic = expect?.startsWith('E') ? `error[${expect}]` : `error: ${expect}`;
+  const pass = expect === null ? ok : !ok && out.split('\n').some((line) =>
+    line.startsWith('src/lib.rs:') && line.includes(diagnostic) && (!detail || line.includes(detail)),
+  );
   console.log(`${pass ? 'pass' : 'FAIL'} ${name}${expect ? ` (${expect})` : ' (compiles)'}`);
   if (!pass) {
     console.log(out.split('\n').filter((l) => l.includes('error')).slice(0, 5).join('\n'));

@@ -3,7 +3,7 @@ use std::collections::hash_map::Entry;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_ast::{self as ast, Kind, Node, SourceFile, Symbol};
-use tsrs_checker::{Checker, ContextFlags, LiteralValue, Type};
+use tsrs_checker::{CheckerView as Checker, ContextFlags, LiteralValue, Type};
 use tsrs_compiler::Program;
 use tsrs_core::PathSubstitutions;
 use tsrs_core::collections::OrderedMap;

@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 use tsrs_ast::{self as ast, Kind, Node, NodeFlags, Symbol};
-use tsrs_checker::{Checker, Type, TypeFlags, is_tuple_type_exported};
+use tsrs_checker::{CheckerView as Checker, Type, TypeFlags, is_tuple_type_exported};
 use tsrs_core::{P, jsnum};
 
 use crate::protocol::{Fix, Range, RuleMessage, Suggestion};

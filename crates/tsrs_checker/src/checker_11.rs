@@ -3738,3 +3738,25 @@ pub(crate) fn is_tuple_type(t: P<Type>) -> bool {
     t.object_flags().intersects(ObjectFlags::Reference)
         && t.target().unwrap().object_flags().intersects(ObjectFlags::Tuple)
 }
+
+impl crate::CheckerView {
+    pub fn get_apparent_type(&mut self, t: P<Type>) -> P<Type> {
+        self.state_mut().get_apparent_type(t)
+    }
+
+    pub fn get_reduced_apparent_type(&mut self, t: P<Type>) -> P<Type> {
+        self.state_mut().get_reduced_apparent_type(t)
+    }
+
+    pub fn get_type_arguments(&mut self, t: P<Type>) -> Vec<P<Type>> {
+        self.state_mut().get_type_arguments(t).to_vec()
+    }
+
+    pub fn get_type_from_type_node(&mut self, node: P<Node>) -> P<Type> {
+        self.state_mut().get_type_from_type_node(node)
+    }
+
+    pub fn is_array_type(&self, t: P<Type>) -> bool {
+        self.state().is_array_type(t)
+    }
+}

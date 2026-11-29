@@ -2,7 +2,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_ast::{self as ast, Kind, Node};
-use tsrs_checker::{self as checker, Checker, Type, TypeFlags};
+use tsrs_checker::{self as checker, CheckerView as Checker, Type, TypeFlags};
 use tsrs_core::{P, json::Value};
 
 use crate::protocol::RuleMessage;
@@ -150,7 +150,7 @@ impl NoBaseToString {
     ) -> Usefulness {
         let mut never = false;
         let mut sometimes = false;
-        for &argument in checker.get_type_arguments(t) {
+        for argument in checker.get_type_arguments(t) {
             let value = self.collect_to_string_certainty(checker, argument, visited);
             never |= value == Usefulness::Never;
             sometimes |= value == Usefulness::Sometimes;
@@ -170,9 +170,8 @@ impl NoBaseToString {
         t: P<Type>,
         visited: &[P<Type>],
     ) -> Usefulness {
-        let element = checker
-            .get_index_type_of_type(t, checker.number_type)
-            .expect("array should have number index type");
+        let element =
+            checker.get_number_index_type(t).expect("array should have number index type");
         self.collect_to_string_certainty(checker, element, visited)
     }
 

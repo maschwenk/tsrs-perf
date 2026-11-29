@@ -59,10 +59,13 @@ impl Checker {
     pub fn type_to_string_exported(&mut self, t: P<Type>) -> String {
         self.type_to_string(t, None)
     }
+}
 
+impl crate::CheckerView {
     /// Preserves Go's byte truncation, including a possible incomplete UTF-8 character.
     pub fn type_to_string_bytes_exported(&mut self, t: P<Type>) -> Vec<u8> {
-        self.type_to_string_ex_with(
+        let checker = self.state_mut();
+        checker.type_to_string_ex_with(
             t,
             None,
             TypeFormatFlags::AllowUniqueESSymbolType
@@ -78,7 +81,9 @@ impl Checker {
             },
         )
     }
+}
 
+impl Checker {
     // printer.go:47
     pub(crate) fn type_to_string(
         &mut self,
@@ -100,7 +105,7 @@ fn to_node_builder_flags(flags: TypeFormatFlags) -> Flags {
     Flags::from_bits_retain((flags & TypeFormatFlags::NodeBuilderFlagsMask).bits())
 }
 
-impl Checker {
+impl crate::CheckerView {
     // printer.go:55
     pub fn type_to_string_ex_exported(
         &mut self,
@@ -109,9 +114,12 @@ impl Checker {
         flags: TypeFormatFlags,
         vc: Option<P<VerbosityContext>>,
     ) -> String {
-        self.type_to_string_ex(t, enclosing_declaration, flags, vc)
+        let checker = self.state_mut();
+        checker.type_to_string_ex(t, enclosing_declaration, flags, vc)
     }
+}
 
+impl Checker {
     // printer.go:59
     pub fn type_to_string_ex(
         &mut self,
@@ -220,7 +228,9 @@ impl Checker {
             SymbolFormatFlags::AllowAnyNodeKind,
         )
     }
+}
 
+impl crate::CheckerView {
     // printer.go:128
     pub fn symbol_to_string_ex_exported(
         &mut self,
@@ -229,9 +239,12 @@ impl Checker {
         meaning: SymbolFlags,
         flags: SymbolFormatFlags,
     ) -> String {
-        self.symbol_to_string_ex(symbol, enclosing_declaration, meaning, flags)
+        let checker = self.state_mut();
+        checker.symbol_to_string_ex(symbol, enclosing_declaration, meaning, flags)
     }
+}
 
+impl Checker {
     // printer.go:132
     pub fn symbol_to_string_ex(
         &mut self,
@@ -531,7 +544,9 @@ impl Checker {
         release(self);
         b
     }
+}
 
+impl crate::CheckerView {
     // TypeParameterToStringEx renders a type parameter declaration (e.g. "T extends Foo") with optional verbosity support.
     // printer.go:328
     pub fn type_parameter_to_string_ex(
@@ -540,11 +555,12 @@ impl Checker {
         enclosing_declaration: Option<P<Node>>,
         vc: Option<P<VerbosityContext>>,
     ) -> String {
-        let (node_builder, mut release) = self.get_node_builder();
+        let checker = self.state_mut();
+        let (node_builder, mut release) = checker.get_node_builder();
         let old_verbosity = node_builder.verbosity.get();
         node_builder.verbosity.set(vc);
         let type_param_node = node_builder.type_parameter_to_declaration(
-            self,
+            checker,
             t,
             enclosing_declaration,
             Flags::IgnoreErrors,
@@ -552,7 +568,7 @@ impl Checker {
             None,
         );
         let result = match type_param_node {
-            None => self.type_to_string_exported(t),
+            None => checker.type_to_string_exported(t),
             Some(type_param_node) => {
                 let mut p = create_printer_with_remove_comments(node_builder.emit_context());
                 let mut source_file = None;
@@ -563,7 +579,7 @@ impl Checker {
             }
         };
         node_builder.verbosity.set(old_verbosity);
-        release(self);
+        release(checker);
         result
     }
 
@@ -576,10 +592,20 @@ impl Checker {
         internal_flags: InternalFlags,
         id_to_symbol: Option<P<RefCell<FxHashMap<P<Node>, P<Symbol>>>>>,
     ) -> Option<P<Node>> {
-        let node_builder = self.get_node_builder_ex(id_to_symbol);
-        node_builder.type_to_type_node(self, t, enclosing_declaration, flags, internal_flags, None)
+        let checker = self.state_mut();
+        let node_builder = checker.get_node_builder_ex(id_to_symbol);
+        node_builder.type_to_type_node(
+            checker,
+            t,
+            enclosing_declaration,
+            flags,
+            internal_flags,
+            None,
+        )
     }
+}
 
+impl Checker {
     // printer.go:353
     pub fn type_predicate_to_type_predicate_node(
         &mut self,
@@ -1356,7 +1382,9 @@ impl Checker {
             visited_symbol_tables_map: std::rc::Rc::default(),
         })
     }
+}
 
+impl crate::CheckerView {
     // symbolaccessibility.go:382
     pub fn get_accessible_symbol_chain_exported(
         &mut self,
@@ -1365,7 +1393,8 @@ impl Checker {
         meaning: SymbolFlags,
         use_only_external_aliasing: bool,
     ) -> Vec<P<Symbol>> {
-        self.get_accessible_symbol_chain(
+        let checker = self.state_mut();
+        checker.get_accessible_symbol_chain(
             symbol,
             enclosing_declaration,
             meaning,
@@ -2331,5 +2360,94 @@ impl ExportsByTarget {
             .enumerate()
             .filter(|&(i, &(t, _))| i == 0 || self.entries[i - 1].0 != t)
             .map(|(_, &(t, _))| t)
+    }
+}
+
+impl crate::CheckerView {
+    pub fn type_to_string_exported(&mut self, t: P<Type>) -> String {
+        self.state_mut().type_to_string_exported(t)
+    }
+
+    pub fn type_to_string_ex(
+        &mut self,
+        t: P<Type>,
+        enclosing_declaration: Option<P<Node>>,
+        flags: TypeFormatFlags,
+        vc: Option<P<VerbosityContext>>,
+    ) -> String {
+        self.state_mut().type_to_string_ex(t, enclosing_declaration, flags, vc)
+    }
+
+    pub fn symbol_to_string_exported(&mut self, s: P<Symbol>) -> String {
+        self.state_mut().symbol_to_string_exported(s)
+    }
+
+    pub fn symbol_to_string_ex(
+        &mut self,
+        symbol: P<Symbol>,
+        enclosing_declaration: Option<P<Node>>,
+        meaning: SymbolFlags,
+        flags: SymbolFormatFlags,
+    ) -> String {
+        self.state_mut().symbol_to_string_ex(symbol, enclosing_declaration, meaning, flags)
+    }
+
+    pub fn signature_to_string_ex(
+        &mut self,
+        signature: P<Signature>,
+        enclosing_declaration: Option<P<Node>>,
+        flags: TypeFormatFlags,
+        vc: Option<P<VerbosityContext>>,
+    ) -> String {
+        self.state_mut().signature_to_string_ex(signature, enclosing_declaration, flags, vc)
+    }
+
+    pub fn type_to_type_node(
+        &mut self,
+        t: P<Type>,
+        enclosing_declaration: Option<P<Node>>,
+        flags: Flags,
+        id_to_symbol: Option<P<RefCell<FxHashMap<P<Node>, P<Symbol>>>>>,
+    ) -> Option<P<Node>> {
+        self.state_mut().type_to_type_node(t, enclosing_declaration, flags, id_to_symbol)
+    }
+
+    pub fn signature_to_signature_declaration(
+        &mut self,
+        signature: P<Signature>,
+        kind: Kind,
+        enclosing_declaration: Option<P<Node>>,
+        flags: Flags,
+    ) -> Option<P<Node>> {
+        self.state_mut().signature_to_signature_declaration(
+            signature,
+            kind,
+            enclosing_declaration,
+            flags,
+        )
+    }
+
+    pub fn expand_symbol_for_hover(
+        &mut self,
+        symbol: P<Symbol>,
+        meaning: SymbolFlags,
+        vc: Option<P<VerbosityContext>>,
+    ) -> String {
+        self.state_mut().expand_symbol_for_hover(symbol, meaning, vc)
+    }
+
+    pub fn type_predicate_to_type_predicate_node(
+        &mut self,
+        t: P<TypePredicate>,
+        enclosing_declaration: Option<P<Node>>,
+        flags: Flags,
+        id_to_symbol: Option<P<RefCell<FxHashMap<P<Node>, P<Symbol>>>>>,
+    ) -> Option<P<Node>> {
+        self.state_mut().type_predicate_to_type_predicate_node(
+            t,
+            enclosing_declaration,
+            flags,
+            id_to_symbol,
+        )
     }
 }

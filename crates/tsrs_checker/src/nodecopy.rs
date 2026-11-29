@@ -427,8 +427,9 @@ pub fn get_existing_node_tree_visitor(
     let t = ExistingNodeTree { b, bound };
     let slot = b.checker_slot;
     let non_local_node = Rc::new(Cell::new(true));
-    let visit: VisitFn =
-        Rc::new(move |v: &mut NodeVisitor, node: P<Node>| slot.with(|c| t.visit(c, v, node)));
+    let visit: VisitFn = Rc::new(move |v: &mut NodeVisitor, node: P<Node>| {
+        slot.with_checker(|c| t.visit(c, v, node))
+    });
     let visit_nodes: VisitNodesHook = {
         let non_local_node = Rc::clone(&non_local_node);
         Rc::new(move |nodes: Option<P<NodeList>>, v: &mut NodeVisitor| {
@@ -531,7 +532,9 @@ impl ExistingNodeTree {
     ) -> P<Node> {
         let slot = self.b.checker_slot;
         let visitor_func: VisitFn = Rc::new(move |vis: &mut NodeVisitor, node: P<Node>| {
-            slot.with(|c| Some(self.attach_symbol_visitor_func(c, vis, leftmost, sym, node)))
+            slot.with_checker(|c| {
+                Some(self.attach_symbol_visitor_func(c, vis, leftmost, sym, node))
+            })
         });
         let mut vis = new_node_visitor(
             Some(visitor_func),

@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_ast::{
     self as ast, Kind, ModifierFlags, Node, NodeFlags, SourceFile, Symbol, SymbolFlags, SymbolId,
 };
-use tsrs_checker::{self as checker, Checker, ContextFlags, LiteralValue, Type};
+use tsrs_checker::{self as checker, CheckerView as Checker, ContextFlags, LiteralValue, Type};
 use tsrs_core::context::Context;
 use tsrs_core::{P, stringutil, tspath};
 use tsrs_lsproto as lsproto;
@@ -620,7 +620,7 @@ impl LanguageService {
         // !!! see if incomplete completion list and continue or clean
 
         let mut checker_handle = self.get_program().get_type_checker_for_file(ctx, file);
-        let checker: &mut Checker = &mut checker_handle;
+        let checker: &mut Checker = &mut *checker_handle;
 
         let string_completions = self.get_string_literal_completions(
             ctx,
@@ -2236,17 +2236,12 @@ impl GetCompletionDataState {
                                 let type_of_symbol = type_checker
                                     .get_type_of_symbol_at_location(t_symbol, Some(decl))
                                     .unwrap();
-                                Some(
-                                    type_checker
-                                        .get_properties_of_type_exported(type_of_symbol)
-                                        .iter()
-                                        .copied(),
-                                )
+                                Some(type_checker.get_properties_of_type_exported(type_of_symbol))
                             } else {
                                 None
                             }
                         } else {
-                            Some(type_checker.get_properties_of_type_exported(t).iter().copied())
+                            Some(type_checker.get_properties_of_type_exported(t))
                         }
                     })
                     .flatten(),

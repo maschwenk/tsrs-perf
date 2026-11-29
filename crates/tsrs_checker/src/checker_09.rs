@@ -66,16 +66,18 @@ impl Checker {
                                     // the instantiated constraint for U is X, so we discard that inference.
                                     let type_parameters: &'static [P<Type>] =
                                         alloc_vec(type_parameters);
-                                    let targets: Vec<Box<dyn Fn(&mut Checker) -> P<Type>>> = (0
-                                        ..type_parameters.len())
+                                    let targets: Vec<
+                                        Box<dyn Fn(&mut crate::CheckerView) -> P<Type>>,
+                                    > = (0..type_parameters.len())
                                         .map(|index| {
-                                            let f: Box<dyn Fn(&mut Checker) -> P<Type>> =
-                                                Box::new(move |c: &mut Checker| {
-                                                    c.get_effective_type_argument_at_index(
-                                                        parent,
-                                                        type_parameters,
-                                                        index,
-                                                    )
+                                            let f: Box<dyn Fn(&mut crate::CheckerView) -> P<Type>> =
+                                                Box::new(move |c: &mut crate::CheckerView| {
+                                                    c.state_mut()
+                                                        .get_effective_type_argument_at_index(
+                                                            parent,
+                                                            type_parameters,
+                                                            index,
+                                                        )
                                                 });
                                             f
                                         })
@@ -3543,16 +3545,21 @@ impl Checker {
         }
         (type_parameters, type_arguments)
     }
+}
 
+impl crate::CheckerView {
     /// Whether Go's checker would report `ObjectFlagsMembersResolved` for `t` at this point: its members were
     /// resolved, or a member query was answered through a lazy member table (the port's replacement for
     /// `resolveStructuredTypeMembers` on instantiated references, which leaves the flag unset). Read-only;
     /// never resolves anything. Used by the Node API to report Go's objectFlags.
     pub fn members_resolved_like_go(&self, t: P<Type>) -> bool {
+        let checker = self.state();
         t.object_flags_lazy().intersects(ObjectFlags::MembersResolved)
-            || self.lazy_member_tables.contains_key(&t)
+            || checker.lazy_member_tables.contains_key(&t)
     }
+}
 
+impl Checker {
     // Returns nil if t has no lazy member table or it is still being prepared.
     pub(crate) fn get_ready_lazy_member_table(&mut self, t: P<Type>) -> Option<P<LazyMemberTable>> {
         if !self.lazy_members || !may_have_lazy_members(t) {
@@ -4257,4 +4264,46 @@ pub(crate) struct ResolvedPropertySource {
     t: P<Type>,
     members: Option<P<SymbolTable>>,
     epoch: u32,
+}
+
+impl crate::CheckerView {
+    pub fn get_widened_type(&mut self, t: P<Type>) -> P<Type> {
+        self.state_mut().get_widened_type(t)
+    }
+
+    pub fn get_non_nullable_type(&mut self, t: P<Type>) -> P<Type> {
+        self.state_mut().get_non_nullable_type(t)
+    }
+
+    pub fn is_nullable_type(&mut self, t: P<Type>) -> bool {
+        self.state_mut().is_nullable_type(t)
+    }
+
+    pub fn get_properties_of_type(&mut self, t: P<Type>) -> Vec<P<Symbol>> {
+        self.state_mut().get_properties_of_type(t).to_vec()
+    }
+
+    pub fn get_property_of_type(&mut self, t: P<Type>, name: &str) -> Option<P<Symbol>> {
+        self.state_mut().get_property_of_type(t, name)
+    }
+
+    pub fn get_type_of_property_of_type(&mut self, t: P<Type>, name: &str) -> Option<P<Type>> {
+        self.state_mut().get_type_of_property_of_type(t, name)
+    }
+
+    pub fn get_signatures_of_type(&mut self, t: P<Type>, kind: SignatureKind) -> Vec<P<Signature>> {
+        self.state_mut().get_signatures_of_type(t, kind).to_vec()
+    }
+
+    pub fn get_index_infos_of_type(&mut self, t: P<Type>) -> Vec<P<IndexInfo>> {
+        self.state_mut().get_index_infos_of_type(t).to_vec()
+    }
+
+    pub fn get_index_type_of_type(&mut self, t: P<Type>, key_type: P<Type>) -> Option<P<Type>> {
+        self.state_mut().get_index_type_of_type(t, key_type)
+    }
+
+    pub fn get_base_types(&mut self, t: P<Type>) -> Vec<P<Type>> {
+        self.state_mut().get_base_types(t).to_vec()
+    }
 }

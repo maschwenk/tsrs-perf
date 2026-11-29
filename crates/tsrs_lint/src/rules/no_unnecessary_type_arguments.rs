@@ -129,14 +129,11 @@ fn constructor_arguments_can_infer(
     })
 }
 
-fn type_for_comparison(
-    context: &mut RuleContext<'_>,
-    ty: P<Type>,
-) -> (P<Type>, &'static [P<Type>]) {
+fn type_for_comparison(context: &mut RuleContext<'_>, ty: P<Type>) -> (P<Type>, Vec<P<Type>>) {
     if ty.object_flags().intersects(ObjectFlags::Reference) {
         (ty.target().expect("reference type target"), context.checker.get_type_arguments(ty))
     } else {
-        (ty, &[])
+        (ty, Vec::new())
     }
 }
 

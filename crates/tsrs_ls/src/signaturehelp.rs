@@ -1,7 +1,7 @@
 use tsrs_ast::{self as ast, CheckFlags, Kind, Node, NodeList, SourceFile, Symbol, SymbolFlags};
 use tsrs_checker::{
-    self as checker, Checker, ContextFlags, ElementFlags, Flags, InternalFlags, Signature,
-    SymbolFormatFlags, Type,
+    self as checker, CheckerView as Checker, ContextFlags, ElementFlags, Flags, InternalFlags,
+    Signature, SymbolFormatFlags, Type,
 };
 use tsrs_compiler::Program;
 use tsrs_core::context::Context;
@@ -112,7 +112,7 @@ impl LanguageService {
         }
 
         let mut checker_handle = program.get_type_checker_for_file(ctx, source_file);
-        let type_checker: &mut Checker = &mut checker_handle;
+        let type_checker: &mut Checker = &mut *checker_handle;
 
         // Decide whether to show signature help
         // We are at the beginning of the file
@@ -399,7 +399,7 @@ impl LanguageService {
                 if !call_signatures.is_empty() {
                     *result = l.create_signature_help_items(
                         ctx,
-                        call_signatures,
+                        &call_signatures,
                         Some(call_signatures[0]),
                         argument_info,
                         source_file,

@@ -380,7 +380,7 @@ fn import_adder_edits(
         source_file,
         project_id,
         program,
-        &mut checker,
+        &mut *checker,
         preferences.module_specifier_preferences(),
     );
     let format = tsrs_ls::Host::get_preferences(working.as_ref(), source_file.file_name())
@@ -388,7 +388,7 @@ fn import_adder_edits(
     let mut adder = tsrs_ls::autoimport::new_import_adder(
         &ctx,
         program,
-        &mut checker,
+        &mut *checker,
         source_file,
         view,
         format,

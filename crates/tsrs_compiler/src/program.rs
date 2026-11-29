@@ -284,12 +284,10 @@ impl std::ops::Deref for Program {
     }
 }
 
-/// A program the caller owns: dropping it frees the program (the language server, lint and API one-shot programs).
-///
-/// The program is reachable only through borrows of this value: `get` and `Deref` give `&Program`, and what the
-/// program hands out (checker handles, see `CheckerHandle`) borrows it too. So no reference can outlive the
-/// program, which is what makes freeing it here safe. `leak` gives up ownership for programs that live until the
-/// process exits (the batch CLI), where `&'static` is simply true.
+/// Owns the boxed program and lends its program and checker interfaces for a borrow of the owner.
+/// The compiler enforces this for the program, checker lease and borrowed file list. Arena handles
+/// returned by queries still have their own lifetime contract (see `tsrs_core::P`).
+/// Use `leak` for a program that lives until process exit.
 pub struct OwnedProgram {
     program: Box<Program>,
 }
@@ -1225,9 +1223,14 @@ impl Program {
     }
 
     // program.go:605
-    pub fn for_each_checker_parallel(&self, cb: impl Fn(usize, &mut Checker) + Sync) {
+    pub fn for_each_checker_parallel(
+        &self,
+        cb: impl Fn(usize, &mut tsrs_checker::CheckerView) + Sync,
+    ) {
         if let Some(pool) = self.compiler_checker_pool() {
-            pool.for_each_checker_parallel(cb);
+            pool.for_each_checker_parallel(|i, checker| {
+                cb(i, tsrs_checker::CheckerView::from_mut(checker))
+            });
         }
     }
 
@@ -1237,12 +1240,14 @@ impl Program {
     pub fn for_each_checker_group(
         &self,
         files: &[P<SourceFile>],
-        cb: impl Fn(&mut Checker, usize, P<SourceFile>) + Sync,
+        cb: impl Fn(&mut tsrs_checker::CheckerView, usize, P<SourceFile>) + Sync,
     ) -> bool {
         let Some(pool) = self.compiler_checker_pool() else {
             return false;
         };
-        pool.for_each_checker_group_do(files, self.single_threaded(), cb);
+        pool.for_each_checker_group_do(files, self.single_threaded(), |checker, i, file| {
+            cb(tsrs_checker::CheckerView::from_mut(checker), i, file)
+        });
         true
     }
 
@@ -1395,7 +1400,7 @@ impl Program {
                 return Vec::new();
             }
             let mut c = self.get_type_checker_for_file_exclusive(ctx, source_file);
-            let result = collect(ctx, &mut c, source_file);
+            let result = collect(ctx, c.checker_mut(), source_file);
             drop(c);
             return filter_and_sort_diagnostics(&result);
         }
@@ -1441,7 +1446,7 @@ impl Program {
                     return;
                 }
                 let mut c = self.get_checker_pool().get_checker(ctx, Some(file));
-                *diagnostics[i].lock().unwrap() = collect(ctx, &mut c, file);
+                *diagnostics[i].lock().unwrap() = collect(ctx, c.checker_mut(), file);
                 drop(c);
             };
             if self.single_threaded() {
@@ -2676,7 +2681,7 @@ impl Program {
     pub fn get_declaration_diagnostics_with_checker(
         &self,
         ctx: &Context,
-        c: &mut Checker,
+        c: &mut tsrs_checker::CheckerView,
         source_file: P<SourceFile>,
     ) -> Vec<P<Diagnostic>> {
         filter_and_sort_diagnostics(&self.get_declaration_diagnostics_for_file(
@@ -2691,7 +2696,7 @@ impl Program {
     fn get_declaration_diagnostics_for_file(
         &self,
         ctx: &Context,
-        c: Option<&mut Checker>,
+        c: Option<&mut tsrs_checker::CheckerView>,
         source_file: P<SourceFile>,
     ) -> Vec<P<Diagnostic>> {
         crate::fileregions::assert_not_freed(source_file);
@@ -2739,7 +2744,7 @@ impl Program {
     pub fn get_semantic_diagnostics_with_checker(
         &self,
         ctx: &Context,
-        c: &mut Checker,
+        c: &mut tsrs_checker::CheckerView,
         source_file: P<SourceFile>,
     ) -> Vec<P<Diagnostic>> {
         let mut result = filter_no_emit_semantic_diagnostics(
@@ -2762,7 +2767,7 @@ impl Program {
     fn get_bind_and_check_diagnostics_with_checker(
         &self,
         ctx: &Context,
-        file_checker: &mut Checker,
+        file_checker: &mut tsrs_checker::CheckerView,
         source_file: P<SourceFile>,
         include_deferred_globals: bool,
     ) -> Vec<P<Diagnostic>> {
@@ -2913,7 +2918,7 @@ impl Program {
         let val =
             std::sync::atomic::AtomicUsize::new(count + self.retired_checkers(|r| r.symbol_count));
         self.for_each_checker_parallel(|_, c| {
-            val.fetch_add(c.symbol_count as usize, std::sync::atomic::Ordering::Relaxed);
+            val.fetch_add(c.symbol_count() as usize, std::sync::atomic::Ordering::Relaxed);
         });
         val.into_inner()
     }
@@ -2921,7 +2926,7 @@ impl Program {
     pub fn type_count(&self) -> usize {
         let val = std::sync::atomic::AtomicUsize::new(self.retired_checkers(|r| r.type_count));
         self.for_each_checker_parallel(|_, c| {
-            val.fetch_add(c.type_count as usize, std::sync::atomic::Ordering::Relaxed);
+            val.fetch_add(c.type_count() as usize, std::sync::atomic::Ordering::Relaxed);
         });
         val.into_inner()
     }
@@ -2930,10 +2935,7 @@ impl Program {
         let val =
             std::sync::atomic::AtomicUsize::new(self.retired_checkers(|r| r.instantiation_count));
         self.for_each_checker_parallel(|_, c| {
-            val.fetch_add(
-                c.total_instantiation_count as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
+            val.fetch_add(c.instantiation_count() as usize, std::sync::atomic::Ordering::Relaxed);
         });
         val.into_inner()
     }
@@ -2945,7 +2947,7 @@ impl Program {
         }
         let total = std::sync::Mutex::new(retired);
         self.for_each_checker_parallel(|_, c| {
-            total.lock().unwrap().add(&c.lazy_member_stats);
+            total.lock().unwrap().add(&c.lazy_member_stats());
         });
         total.into_inner().unwrap()
     }

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use tsrs_ast::{self as ast, Diagnostic, Node, SourceFile, Symbol, SymbolFlags};
-use tsrs_checker::Checker;
+use tsrs_checker::CheckerView as Checker;
 use tsrs_core::context::Context;
 use tsrs_core::{CompilerOptions, JsxEmit, P, tspath};
 use tsrs_diagnostics as diagnostics;
@@ -72,7 +72,7 @@ fn get_import_code_actions(
     let mut ch = fix_context.program.get_type_checker(ctx);
 
     let info = get_fix_infos(
-        &mut ch,
+        &mut *ch,
         fix_context,
         fix_context.error_code,
         fix_context.span.pos().expect_source("code-fix spans have source positions"),
@@ -128,12 +128,12 @@ fn get_all_import_code_actions(
     let mut ch = fix_context.program.get_type_checker(ctx);
 
     // Go falls back to the current view when the prepared view is nil; a prepared view is never nil.
-    let view = fix_context.ls.get_prepared_auto_import_view(fix_context.source_file, &mut ch)?;
+    let view = fix_context.ls.get_prepared_auto_import_view(fix_context.source_file, &mut *ch)?;
 
     let mut import_adder = autoimport::new_import_adder(
         ctx,
         fix_context.program,
-        &mut ch,
+        &mut *ch,
         fix_context.source_file,
         view,
         fix_context.ls.format_options(),
@@ -142,7 +142,7 @@ fn get_all_import_code_actions(
     );
 
     for diag in &import_diags {
-        add_import_from_diagnostic(&mut ch, &mut *import_adder, *diag, fix_context)?;
+        add_import_from_diagnostic(&mut *ch, &mut *import_adder, *diag, fix_context)?;
     }
 
     if !import_adder.has_fixes() {

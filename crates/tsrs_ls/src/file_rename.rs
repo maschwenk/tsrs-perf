@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use tsrs_ast::{self as ast, Node, SourceFile, Symbol, TokenFlags};
-use tsrs_checker::Checker;
+use tsrs_checker::CheckerView as Checker;
 use tsrs_compiler::Program;
 use tsrs_core::context::Context;
 use tsrs_core::tspath::{self, ComparePathsOptions};
@@ -389,7 +389,7 @@ impl LanguageService {
             for &import_string_literal in source_file.imports() {
                 let updated = self.get_updated_import_specifier(
                     program,
-                    &mut checker,
+                    &mut *checker,
                     source_file,
                     import_string_literal,
                     old_to_new,

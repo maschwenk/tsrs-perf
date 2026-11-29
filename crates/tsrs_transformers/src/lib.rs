@@ -16,7 +16,8 @@ pub(crate) use std::rc::Rc;
 pub(crate) use rustc_hash::{FxHashMap, FxHashSet};
 pub(crate) use tsrs_ast::{self as ast, *};
 pub(crate) use tsrs_checker::{
-    self as checker, Checker, CheckerSlot, EmitResolver, SymbolAccessibilityResult, SymbolTracker,
+    self as checker, CheckerSlot, CheckerView as Checker, EmitResolver, SymbolAccessibilityResult,
+    SymbolTracker,
 };
 pub(crate) use tsrs_core::collections::{MultiMap, OrderedSet, Set};
 pub(crate) use tsrs_core::jsnum::{self, Number};

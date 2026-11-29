@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use tsrs_ast::{self as ast, Diagnostic, DiagnosticExt, Node, SourceFile, Symbol};
 use tsrs_checker::Program as _;
-use tsrs_compiler::{Checker, Context, Program as CompilerProgram};
+use tsrs_compiler::{CheckerView as Checker, Context, Program as CompilerProgram};
 use tsrs_core::P;
 use tsrs_core::collections::{Set, SyncMap};
 use tsrs_core::tspath::{self, Path};
@@ -237,7 +237,7 @@ impl ToProgramSnapshot {
                 let checker_references = checker_references.unwrap_or_else(|| {
                     let mut checker =
                         self.program.get_type_checker_for_file_exclusive(&Context::default(), file);
-                    checker_references_of(file, &mut checker, &ambient_module_files_by_checker)
+                    checker_references_of(file, &mut *checker, &ambient_module_files_by_checker)
                 });
                 referenced_files_of(
                     self.program,
@@ -701,7 +701,7 @@ fn checker_references_of(
     }
     // From ambient modules. A checker's ambient modules and their declarations are fixed once it is initialized,
     // so their declaring files are collected once per checker and only filtered per file.
-    let key = std::ptr::from_ref::<Checker>(&*checker) as usize;
+    let key = std::ptr::from_ref::<Checker>(&*checker).addr();
     let declaring_files = ambient_module_files_by_checker.lock().unwrap().get(&key).cloned();
     let ambient_module_files = declaring_files.unwrap_or_else(|| {
         let mut declaring_files = Vec::new();

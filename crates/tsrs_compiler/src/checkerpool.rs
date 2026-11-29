@@ -8,7 +8,7 @@ use tsrs_core::P;
 use crate::program::{Program, sort_and_deduplicate_diagnostics};
 use crate::splitcheck;
 
-pub use tsrs_checker::{Checker, Context};
+pub use tsrs_checker::{Checker, CheckerView, Context};
 
 fn new_checker(program: &'static Program) -> Box<Checker> {
     tsrs_checker::new_checker(program)
@@ -70,28 +70,32 @@ impl<'a> CheckerHandle<'a> {
     fn of(kind: CheckerHandleKind<'a>) -> CheckerHandle<'a> {
         CheckerHandle { kind }
     }
-
-    // Go `done()`.
 }
 
-impl std::ops::Deref for CheckerHandle<'_> {
-    type Target = Checker;
-    fn deref(&self) -> &Checker {
-        match &self.kind {
-            CheckerHandleKind::Locked { guard, .. } => &guard.checker,
-            // SAFETY: `from_raw`'s contract: the checker is alive and exclusively ours until release.
-            CheckerHandleKind::External { checker, .. } => unsafe { checker.as_ref() },
+impl CheckerHandle<'_> {
+    pub(crate) fn checker_mut(&mut self) -> &mut Checker {
+        match &mut self.kind {
+            CheckerHandleKind::Locked { guard, .. } => &mut guard.checker,
+            // SAFETY: the external pool owns this checker exclusively until the release callback runs.
+            CheckerHandleKind::External { checker, .. } => unsafe { checker.as_mut() },
         }
     }
 }
 
-impl std::ops::DerefMut for CheckerHandle<'_> {
-    fn deref_mut(&mut self) -> &mut Checker {
-        match &mut self.kind {
-            CheckerHandleKind::Locked { guard, .. } => &mut guard.checker,
+impl std::ops::Deref for CheckerHandle<'_> {
+    type Target = CheckerView;
+    fn deref(&self) -> &CheckerView {
+        CheckerView::from_ref(match &self.kind {
+            CheckerHandleKind::Locked { guard, .. } => &guard.checker,
             // SAFETY: `from_raw`'s contract: the checker is alive and exclusively ours until release.
-            CheckerHandleKind::External { checker, .. } => unsafe { checker.as_mut() },
-        }
+            CheckerHandleKind::External { checker, .. } => unsafe { checker.as_ref() },
+        })
+    }
+}
+
+impl std::ops::DerefMut for CheckerHandle<'_> {
+    fn deref_mut(&mut self) -> &mut CheckerView {
+        CheckerView::from_mut(self.checker_mut())
     }
 }
 

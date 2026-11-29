@@ -5,7 +5,7 @@ use tsrs_ast::{
     self as ast, FileReference, JSDeclarationKind, Kind, ModifierFlags, Node, SourceFile,
     SourceFileParseOptions,
 };
-use tsrs_checker::{self as checker, Checker};
+use tsrs_checker::{self as checker, CheckerView as Checker};
 use tsrs_compiler::{CompilerHost, Program};
 use tsrs_core::context::Context;
 use tsrs_core::{
@@ -342,7 +342,7 @@ fn get_source_def_checker_info(
     node: P<Node>,
 ) -> (Vec<P<Node>>, String) {
     let mut c = program.get_type_checker_for_file(ctx, file);
-    let c: &mut Checker = &mut c;
+    let c: &mut Checker = &mut *c;
 
     let mut declarations = get_declarations_from_location(c, node);
     let is_property_name =

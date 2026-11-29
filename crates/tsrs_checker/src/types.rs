@@ -2526,7 +2526,8 @@ impl MappedType {
         self.template_type.get()
     }
     #[inline]
-    pub fn resolve_components(c: &mut Checker, typ: P<Type>) {
+    pub fn resolve_components(c: &mut crate::CheckerView, typ: P<Type>) {
+        let c = c.state_mut();
         c.get_type_parameter_from_mapped_type(typ);
         c.get_constraint_type_from_mapped_type(typ);
         c.get_name_type_from_mapped_type(typ);
@@ -3330,12 +3331,12 @@ impl std::ops::BitOrAssign for Ternary {
 
 /// Go `type TypeComparer func(s *Type, t *Type, reportErrors bool) Ternary`. Stored in `InferenceContext` and the
 /// checker, so it is a `Copy` handle; build one with `type_comparer(|c, s, t, report_errors| ...)`.
-pub type TypeComparer = &'static dyn Fn(&mut Checker, P<Type>, P<Type>, bool) -> Ternary;
+pub type TypeComparer = &'static dyn Fn(&mut crate::CheckerView, P<Type>, P<Type>, bool) -> Ternary;
 
 pub(crate) fn type_comparer(
     f: impl Fn(&mut Checker, P<Type>, P<Type>, bool) -> Ternary + 'static,
 ) -> TypeComparer {
-    alloc(f)
+    alloc(move |c: &mut crate::CheckerView, s, t, report| f(c.state_mut(), s, t, report))
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use tsrs_ast::{self as ast, SourceFile, Symbol, SymbolFlags};
-use tsrs_checker::{self as checker, Checker};
+use tsrs_checker::{self as checker, CheckerView as Checker};
 use tsrs_core::P;
 use tsrs_core::tspath::Path;
 

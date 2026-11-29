@@ -1,7 +1,7 @@
 //! Shared helpers ported from tsgolint's `internal/utils`.
 
 use tsrs_ast::{self as ast, Kind, Node, SourceFile, Symbol, SymbolFlags};
-use tsrs_checker::{Checker, SignatureKind, Type, TypeFlags};
+use tsrs_checker::{CheckerView as Checker, SignatureKind, Type, TypeFlags};
 use tsrs_compiler::Program;
 use tsrs_core::P;
 use tsrs_core::tspath::{self, ComparePathsOptions};
@@ -190,7 +190,7 @@ pub fn is_callback(checker: &mut Checker, parameter: P<Symbol>, node: P<Node>) -
         declaration.kind() == Kind::Parameter
             && declaration.as_parameter_declaration().dot_dot_dot_token().is_some()
     }) {
-        let Some(index) = checker.get_index_type_of_type(t, checker.number_type) else {
+        let Some(index) = checker.get_number_index_type(t) else {
             return false;
         };
         t = index;
@@ -210,7 +210,7 @@ pub fn is_thenable_type(checker: &mut Checker, node: P<Node>, t: P<Type>) -> boo
             continue;
         };
         for &subtype in union_type_parts(&then_type) {
-            for &signature in checker.get_signatures_of_type(subtype, SignatureKind::Call) {
+            for signature in checker.get_signatures_of_type(subtype, SignatureKind::Call) {
                 if let Some(&parameter) = signature.parameters().first()
                     && is_callback(checker, parameter, node)
                 {
@@ -347,7 +347,7 @@ fn is_builtin_symbol_like_recurser(
         && symbol.flags().intersects(SymbolFlags::Class | SymbolFlags::Interface)
     {
         let declared = checker.get_declared_type_of_symbol(symbol);
-        for &base in checker.get_base_types(declared) {
+        for base in checker.get_base_types(declared) {
             if is_builtin_symbol_like_recurser(checker, base, predicate) {
                 return true;
             }
@@ -681,7 +681,7 @@ pub fn collect_all_call_signatures(
     if ty.flags().intersects(TypeFlags::Union) {
         let mut signatures = Vec::new();
         for &part in ty.types() {
-            signatures.extend_from_slice(checker.get_signatures_of_type(part, SignatureKind::Call));
+            signatures.extend(checker.get_signatures_of_type(part, SignatureKind::Call));
         }
         return signatures;
     }
@@ -693,7 +693,7 @@ pub fn collect_all_call_signatures(
                 if !signatures.is_empty() {
                     return Vec::new();
                 }
-                signatures.extend_from_slice(part_signatures);
+                signatures.extend(part_signatures);
             }
         }
         return signatures;

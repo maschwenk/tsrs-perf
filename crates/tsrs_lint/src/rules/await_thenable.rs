@@ -1,7 +1,7 @@
 //! Port of tsgolint's `internal/rules/await_thenable/await_thenable.go`.
 
 use tsrs_ast::{self as ast, Kind, Node};
-use tsrs_checker::{Checker, ObjectFlags, Type, TypeFlags};
+use tsrs_checker::{CheckerView as Checker, ObjectFlags, Type, TypeFlags};
 use tsrs_core::{P, json::Value};
 
 use crate::protocol::{Diagnostic, Fix, LabeledRange, Range, RuleMessage, Suggestion};
@@ -389,7 +389,7 @@ fn get_value_types_of_array_like(checker: &mut Checker, t: P<Type>) -> Vec<P<Typ
     if t.is_tuple_type() {
         return checker.get_type_arguments(t).to_vec();
     }
-    if let Some(index) = checker.get_index_type_of_type(t, checker.number_type) {
+    if let Some(index) = checker.get_number_index_type(t) {
         return vec![index];
     }
     if !t.object_flags().intersects(ObjectFlags::Reference) {

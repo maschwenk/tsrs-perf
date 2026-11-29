@@ -3754,3 +3754,9 @@ impl Checker {
         prop
     }
 }
+
+impl crate::CheckerView {
+    pub fn get_return_type_of_signature(&mut self, sig: P<Signature>) -> P<Type> {
+        self.state_mut().get_return_type_of_signature(sig)
+    }
+}

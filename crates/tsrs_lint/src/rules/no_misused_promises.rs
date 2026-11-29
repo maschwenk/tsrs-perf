@@ -285,7 +285,7 @@ fn is_always_thenable(context: &mut RuleContext<'_>, node: P<Node>) -> bool {
             .expect("then property type");
         let mut has_thenable_signature = false;
         for &part in union_type_parts(&then_type) {
-            for &signature in context.checker.get_signatures_of_type(part, SignatureKind::Call) {
+            for signature in context.checker.get_signatures_of_type(part, SignatureKind::Call) {
                 if signature
                     .parameters()
                     .first()
@@ -389,7 +389,7 @@ fn is_void_returning_function_type(
 ) -> bool {
     let mut had_void_return = false;
     if !visit_function_type_parts(context, t, &mut |context, part| {
-        for &signature in context.checker.get_signatures_of_type(part, SignatureKind::Call) {
+        for signature in context.checker.get_signatures_of_type(part, SignatureKind::Call) {
             let return_type = context.checker.get_return_type_of_signature(signature);
             if is_thenable_type(context.checker, node, return_type) {
                 return false;
@@ -462,7 +462,7 @@ fn void_function_arguments(context: &mut RuleContext<'_>, node: P<Node>) -> Void
         } else {
             SignatureKind::Construct
         };
-        for &signature in context.checker.get_signatures_of_type(part, kind) {
+        for signature in context.checker.get_signatures_of_type(part, kind) {
             for (index, &parameter) in signature.parameters().iter().enumerate() {
                 if index >= node.arguments().len() {
                     break;
@@ -845,7 +845,7 @@ impl NoMisusedPromises {
                 } else if let Some(function_type) =
                     context.checker.get_contextual_type(function, ContextFlags::None)
                 {
-                    for &signature in
+                    for signature in
                         context.checker.get_signatures_of_type(function_type, SignatureKind::Call)
                     {
                         expectation =

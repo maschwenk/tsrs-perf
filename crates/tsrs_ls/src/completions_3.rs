@@ -7,7 +7,7 @@ use tsrs_ast::{
     self as ast, FindAncestorResult, Kind, ModifierFlags, NameTableEntry, Node, SourceFile, Symbol,
     SymbolFlags,
 };
-use tsrs_checker::{self as checker, Checker, ContextFlags, Type, TypeFlags};
+use tsrs_checker::{self as checker, CheckerView as Checker, ContextFlags, Type, TypeFlags};
 use tsrs_core::context::Context;
 use tsrs_core::stringutil::{self, Comparison};
 use tsrs_core::{LanguageVariant, P};

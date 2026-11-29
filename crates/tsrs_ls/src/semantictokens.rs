@@ -5,7 +5,7 @@ use tsrs_ast::{
     self as ast, Kind, ModifierFlags, Node, NodeFlags, SemanticMeaning, SourceFile, Symbol,
     SymbolFlags,
 };
-use tsrs_checker::{Checker, SignatureKind, Type, TypeFlags};
+use tsrs_checker::{CheckerView as Checker, SignatureKind, Type, TypeFlags};
 use tsrs_compiler::Program;
 use tsrs_core::context::Context;
 use tsrs_core::goslices;
@@ -136,7 +136,7 @@ impl LanguageService {
         for projection in files {
             let mut c = program.get_type_checker_for_file(ctx, projection);
             tokens.extend(
-                Self::collect_semantic_tokens(ctx, &mut c, projection, program).into_iter().map(
+                Self::collect_semantic_tokens(ctx, &mut *c, projection, program).into_iter().map(
                     |mut token| {
                         token.file = Some(projection);
                         token
@@ -184,7 +184,7 @@ impl LanguageService {
             tokens.extend(
                 Self::collect_semantic_tokens_in_range(
                     ctx,
-                    &mut c,
+                    &mut *c,
                     projection,
                     program,
                     mapped

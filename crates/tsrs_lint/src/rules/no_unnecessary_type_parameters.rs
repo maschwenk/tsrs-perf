@@ -298,7 +298,7 @@ impl UsageCounts<'_> {
             let arguments = context.checker.get_type_arguments(ty);
             if !arguments.is_empty() {
                 let target = ty.target().expect("reference type target");
-                for &argument in arguments {
+                for argument in arguments {
                     let mut assume_multiple = self.from_class || multiple;
                     if target.is_tuple_type() {
                         assume_multiple |= return_type && !target.as_tuple_type().is_readonly();
@@ -325,7 +325,7 @@ impl UsageCounts<'_> {
         }
         if ty.flags().intersects(TypeFlags::Object) {
             let properties = context.checker.get_properties_of_type(ty);
-            self.visit_symbols(context, properties, false);
+            self.visit_symbols(context, &properties, false);
             if ty.object_flags().intersects(ObjectFlags::Mapped) {
                 let mapped = ty.as_mapped_type();
                 self.visit_type(context, mapped.type_parameter(), false, false);
@@ -343,7 +343,7 @@ impl UsageCounts<'_> {
             let string_index = context.checker.get_string_index_type(ty);
             self.visit_type(context, string_index, true, false);
             for kind in [SignatureKind::Call, SignatureKind::Construct] {
-                for &signature in context.checker.get_signatures_of_type(ty, kind) {
+                for signature in context.checker.get_signatures_of_type(ty, kind) {
                     if self.remaining == 0 {
                         return;
                     }

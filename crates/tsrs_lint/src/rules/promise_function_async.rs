@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 use tsrs_ast::{Kind, Node};
-use tsrs_checker::{Checker, ObjectFlags, SignatureKind, Type, TypeFlags};
+use tsrs_checker::{CheckerView as Checker, ObjectFlags, SignatureKind, Type, TypeFlags};
 use tsrs_core::{P, json::Value};
 
 use crate::protocol::{Fix, Range, RuleMessage, Suggestion};
@@ -136,7 +136,7 @@ impl PromiseFunctionAsync {
         }
         let has_explicit_return_type = node.type_node().is_some();
         let mut every_signature_returns_promise = true;
-        for &signature in signatures {
+        for &signature in &signatures {
             let return_type = context.checker.get_return_type_of_signature(signature);
             if !self.allow_any && return_type.flags().intersects(TypeFlags::AnyOrUnknown) {
                 context.report_node(node, build_missing_async_message());
@@ -154,7 +154,7 @@ impl PromiseFunctionAsync {
         }
         let mut is_hybrid_return_type = false;
         if !has_explicit_return_type {
-            for &signature in signatures {
+            for &signature in &signatures {
                 let return_type = context.checker.get_return_type_of_signature(signature);
                 if return_type.flags().intersects(TypeFlags::Union)
                     && !return_type

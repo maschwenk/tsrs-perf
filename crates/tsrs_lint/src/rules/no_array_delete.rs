@@ -1,7 +1,7 @@
 //! Port of tsgolint's `internal/rules/no_array_delete/no_array_delete.go`.
 
 use tsrs_ast::{self as ast, Kind, Node};
-use tsrs_checker::{Checker, Type, TypeFlags};
+use tsrs_checker::{CheckerView as Checker, Type, TypeFlags};
 use tsrs_core::P;
 
 use crate::protocol::{Diagnostic, Fix, LabeledRange, Range, RuleMessage, Suggestion};

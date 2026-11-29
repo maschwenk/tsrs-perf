@@ -1,4 +1,5 @@
 // compile-fail: E0597
+// diagnostic-contains: does not live long enough
 use std::sync::Arc;
 use tsrs_compiler::CreateModuleResolver;
 

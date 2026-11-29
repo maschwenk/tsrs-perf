@@ -2493,7 +2493,9 @@ impl Checker {
     fn try_get_this_type_at(&mut self, node: P<Node>) -> Option<P<Type>> {
         self.try_get_this_type_at_ex(node, true /*includeGlobalThis*/, None /*container*/)
     }
+}
 
+impl crate::CheckerView {
     // checker.go:12341
     pub fn try_get_this_type_at_ex_exported(
         &mut self,
@@ -2501,19 +2503,22 @@ impl Checker {
         include_global_this: bool,
         container: Option<P<Node>>,
     ) -> Option<P<Type>> {
+        let checker = self.state_mut();
         let reparsed = ast::get_reparsed_node_for_node(node).unwrap();
         if reparsed.flags().intersects(NodeFlags::JSDoc)
             && !reparsed.flags().intersects(NodeFlags::Reparsed)
         {
             return None; // Binder doesn't process non-reparsed JSDoc nodes
         }
-        self.try_get_this_type_at_ex(
+        checker.try_get_this_type_at_ex(
             reparsed,
             include_global_this,
             ast::get_reparsed_node_for_node(container),
         )
     }
+}
 
+impl Checker {
     // checker.go:12349
     fn try_get_this_type_at_ex(
         &mut self,

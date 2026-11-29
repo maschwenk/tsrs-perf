@@ -193,8 +193,12 @@ impl Program {
         collect_map_data: bool,
     ) -> EmitResult {
         if !options.force_emit && options.emit_only != EmitOnly::EmitOnlyBuilderSignature {
-            let result =
-                handle_no_emit_options(ctx, &self.this(), options.target_source_files.as_deref(), None);
+            let result = handle_no_emit_options(
+                ctx,
+                &self.this(),
+                options.target_source_files.as_deref(),
+                None,
+            );
             if let Some(result) = result {
                 return result;
             }
@@ -244,58 +248,59 @@ impl Program {
         // the emit context and the node builder's per-request state are allocated there and freed once the file is
         // printed and written; the checker escapes to its own arena (`CheckerSlot::with`), and so do diagnostics
         // and the program's caches (`EmitHost`).
-        let transform =
-            |c: &mut tsrs_checker::Checker, source_file: P<SourceFile>| -> (Emitter, Region) {
-                let outer_before = if mem_log { tsrs_core::ptr::arena_used_bytes() } else { 0 };
-                let region = Region::new_scratch(EMIT_REGION_FIRST_CHUNK);
-                let e = {
-                    let _scratch = region.enter_scratch();
-                    let emit_context = tsrs_printer::new_scratch_emit_context();
-                    let emit_resolver = c.new_emit_resolver(emit_context);
-                    let checker_slot = P::new(tsrs_checker::CheckerSlot::default());
-                    let host = crate::emithost::new_emit_host(self.this(), emit_resolver, checker_slot);
-                    let paths = outputpaths::get_output_paths_for(
-                        source_file,
-                        &self.options(),
-                        host,
-                        ForceEmitPaths {
-                            dts: force_dts_emit,
-                            js: force_js_emit,
-                            declaration_map: options.force_emit
-                                && options.emit_only == EmitOnly::EmitOnlyDts,
-                        },
-                    );
-                    let mut e = Emitter {
-                        host,
-                        emit_only: options.emit_only,
-                        emitter_diagnostics: tsrs_ast::DiagnosticsCollection::default(),
-                        paths,
-                        source_file,
-                        emit_result: EmitResult::default(),
-                        collect_map_data,
-                        force_emit: options.force_emit,
-                        write_file: options.write_file,
-                        times: &times,
-                        pending_js: None,
-                        declaration_diagnostics: Vec::new(),
-                        pending_declaration: None,
-                        emit_context,
-                    };
-                    checker_slot.lend(c, || e.transform());
-                    e
+        let transform = |c: &mut tsrs_checker::Checker,
+                         source_file: P<SourceFile>|
+         -> (Emitter, Region) {
+            let outer_before = if mem_log { tsrs_core::ptr::arena_used_bytes() } else { 0 };
+            let region = Region::new_scratch(EMIT_REGION_FIRST_CHUNK);
+            let e = {
+                let _scratch = region.enter_scratch();
+                let emit_context = tsrs_printer::new_scratch_emit_context();
+                let emit_resolver = c.new_emit_resolver(emit_context);
+                let checker_slot = P::new(tsrs_checker::CheckerSlot::default());
+                let host = crate::emithost::new_emit_host(self.this(), emit_resolver, checker_slot);
+                let paths = outputpaths::get_output_paths_for(
+                    source_file,
+                    &self.options(),
+                    host,
+                    ForceEmitPaths {
+                        dts: force_dts_emit,
+                        js: force_js_emit,
+                        declaration_map: options.force_emit
+                            && options.emit_only == EmitOnly::EmitOnlyDts,
+                    },
+                );
+                let mut e = Emitter {
+                    host,
+                    emit_only: options.emit_only,
+                    emitter_diagnostics: tsrs_ast::DiagnosticsCollection::default(),
+                    paths,
+                    source_file,
+                    emit_result: EmitResult::default(),
+                    collect_map_data,
+                    force_emit: options.force_emit,
+                    write_file: options.write_file,
+                    times: &times,
+                    pending_js: None,
+                    declaration_diagnostics: Vec::new(),
+                    pending_declaration: None,
+                    emit_context,
                 };
-                c.forget_scratch_keyed_caches();
-                if mem_log {
-                    let outer = tsrs_core::ptr::arena_used_bytes() - outer_before;
-                    eprintln!(
-                        "emitmem\ttransform\t{}\t{}\t{}",
-                        source_file.file_name(),
-                        region.used_bytes(),
-                        outer
-                    );
-                }
-                (e, region)
+                checker_slot.lend(c, || e.transform());
+                e
             };
+            c.forget_scratch_keyed_caches();
+            if mem_log {
+                let outer = tsrs_core::ptr::arena_used_bytes() - outer_before;
+                eprintln!(
+                    "emitmem\ttransform\t{}\t{}\t{}",
+                    source_file.file_name(),
+                    region.used_bytes(),
+                    outer
+                );
+            }
+            (e, region)
+        };
         let print = |(mut e, region): (Emitter, Region), index: usize| {
             let outer_before = if mem_log { tsrs_core::ptr::arena_used_bytes() } else { 0 };
             let used_before = if mem_log { region.used_bytes() } else { 0 };
@@ -347,7 +352,7 @@ impl Program {
                 for (index, &file) in source_files.iter().enumerate() {
                     let e = {
                         let mut guard = self.get_type_checker_for_file(ctx, file);
-                        transform(&mut guard, file)
+                        transform(guard.checker_mut(), file)
                     };
                     print(e, index);
                 }

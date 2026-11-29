@@ -6,7 +6,9 @@ use tsrs_ast::{
     self as ast, Kind, ModifierFlags, ModifierList, Node, NodeFactory, NodeFlags, SourceFile,
     Symbol, TokenFlags,
 };
-use tsrs_checker::{Checker, Flags, InternalFlags, ObjectFlags, Type, TypeFlags, UnionReduction};
+use tsrs_checker::{
+    CheckerView as Checker, Flags, InternalFlags, ObjectFlags, Type, TypeFlags, UnionReduction,
+};
 use tsrs_core::context::Context;
 use tsrs_core::{LanguageVariant, NewLineKind, P, TextRange, alloc_str};
 use tsrs_diagnostics as diagnostics;
@@ -129,21 +131,21 @@ fn get_isolated_declarations_code_actions(
     let modes = [TypePrintMode::Full, TypePrintMode::Relative, TypePrintMode::Widened];
 
     for mode in modes {
-        add_fix(try_code_action(ctx, fix_context, &mut ch, &mut |f| {
+        add_fix(try_code_action(ctx, fix_context, &mut *ch, &mut |f| {
             f.type_print_mode = mode;
             f.add_type_annotation(fix_context.span)
         }));
     }
 
     for mode in modes {
-        add_fix(try_code_action(ctx, fix_context, &mut ch, &mut |f| {
+        add_fix(try_code_action(ctx, fix_context, &mut *ch, &mut |f| {
             f.type_print_mode = mode;
             f.add_inline_assertion(fix_context.span)
         }));
     }
 
     // extractAsVariable only in Full mode
-    add_fix(try_code_action(ctx, fix_context, &mut ch, &mut |f| {
+    add_fix(try_code_action(ctx, fix_context, &mut *ch, &mut |f| {
         f.type_print_mode = TypePrintMode::Full;
         f.extract_as_variable(fix_context.span)
     }));
@@ -173,7 +175,7 @@ fn get_all_isolated_declarations_code_actions(
 
     let mut fixer = IsolatedDeclarationsFixer {
         source_file: fix_context.source_file,
-        checker: &mut ch,
+        checker: &mut *ch,
         change_tracker: &mut change_tracker,
         fixed_nodes: FxHashMap::default(),
         type_print_mode: TypePrintMode::Full,

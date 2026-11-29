@@ -22,7 +22,7 @@ pub use tsrs_printer::{
 pub trait SymbolTracker {
     fn track_symbol(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         symbol: P<Symbol>,
         enclosing_declaration: Option<P<Node>>,
         meaning: SymbolFlags,
@@ -40,7 +40,7 @@ pub trait SymbolTracker {
         augmenting_symbol: P<Symbol>,
     );
     fn report_non_serializable_property(&self, property_name: &str);
-    fn report_inference_fallback(&self, c: &mut Checker, node: P<Node>);
+    fn report_inference_fallback(&self, c: &mut crate::CheckerView, node: P<Node>);
     fn push_error_fallback_node(&self, node: Option<P<Node>>);
     fn pop_error_fallback_node(&self);
 
@@ -200,11 +200,12 @@ pub struct SymbolTrackerImpl {
 impl SymbolTracker for SymbolTrackerImpl {
     fn track_symbol(
         &self,
-        c: &mut Checker,
+        c: &mut crate::CheckerView,
         symbol: P<Symbol>,
         enclosing_declaration: Option<P<Node>>,
         meaning: SymbolFlags,
     ) -> bool {
+        let c = c.state_mut();
         SymbolTrackerImpl::track_symbol(self, c, symbol, enclosing_declaration, meaning)
     }
     fn report_inaccessible_this_error(&self) {
@@ -241,7 +242,8 @@ impl SymbolTracker for SymbolTrackerImpl {
     fn report_non_serializable_property(&self, property_name: &str) {
         SymbolTrackerImpl::report_non_serializable_property(self, property_name);
     }
-    fn report_inference_fallback(&self, c: &mut Checker, node: P<Node>) {
+    fn report_inference_fallback(&self, c: &mut crate::CheckerView, node: P<Node>) {
+        let c = c.state_mut();
         SymbolTrackerImpl::report_inference_fallback(self, c, node);
     }
     fn push_error_fallback_node(&self, node: Option<P<Node>>) {

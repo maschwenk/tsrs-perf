@@ -150,7 +150,7 @@ impl RestrictPlusOperands {
             if part.flags().intersects(self.invalid_flags) {
                 return (flags, Some(base_type_string));
             }
-            if part == context.checker.global_reg_exp_type {
+            if context.checker.is_global_reg_exp_type(part) {
                 if self.allow_reg_exp && !other_type.flags().intersects(TypeFlags::NumberLike) {
                     continue;
                 }

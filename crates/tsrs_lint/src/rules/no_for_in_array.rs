@@ -21,7 +21,7 @@ impl Rule for NoForInArray {
             node.as_for_in_or_of_statement().expression,
         );
         let array_like = type_recurser(t, &mut |t| {
-            if context.checker.get_index_type_of_type(t, context.checker.number_type).is_none() {
+            if context.checker.get_number_index_type(t).is_none() {
                 return false;
             }
             let Some(length) = context.checker.get_property_of_type(t, "length") else {

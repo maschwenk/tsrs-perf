@@ -1,7 +1,7 @@
 //! Port of tsgolint's `internal/utils/type_matches_specifier.go`.
 
 use tsrs_ast::{self as ast, Kind, Node, Symbol, SymbolFlags};
-use tsrs_checker::{Checker, Type, TypeFlags};
+use tsrs_checker::{CheckerView as Checker, Type, TypeFlags};
 use tsrs_compiler::Program;
 use tsrs_core::{
     P,

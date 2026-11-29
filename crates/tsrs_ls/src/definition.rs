@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 use tsrs_ast::{self as ast, Kind, Node, SourceFile, Symbol, SymbolFlags};
-use tsrs_checker::{Checker, ContextFlags, Type, TypeExt as _};
+use tsrs_checker::{CheckerView as Checker, ContextFlags, Type, TypeExt as _};
 use tsrs_compiler::Program;
 use tsrs_core::context::Context;
 use tsrs_core::{P, TextRange};
@@ -96,7 +96,7 @@ impl LanguageService {
         }
 
         let mut c = program.get_type_checker_for_file(ctx, file);
-        let c: &mut Checker = &mut c;
+        let c: &mut Checker = &mut *c;
 
         if node.kind() == Kind::OverrideKeyword
             && let Some(sym) = get_symbol_for_overridden_member(c, node)
@@ -242,7 +242,7 @@ impl LanguageService {
         let (origin_selection_range, _) = self.create_lsp_range_from_node(node, file);
 
         let mut c = program.get_type_checker_for_file(ctx, file);
-        let c: &mut Checker = &mut c;
+        let c: &mut Checker = &mut *c;
 
         let node = get_declaration_name_for_keyword(node);
 

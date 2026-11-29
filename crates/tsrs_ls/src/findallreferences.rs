@@ -7,7 +7,7 @@ use tsrs_ast::{
     self as ast, CheckFlags, FileReference, Kind, ModifierFlags, Node, SemanticMeaning, SourceFile,
     SubtreeFacts, Symbol, SymbolFlags,
 };
-use tsrs_checker::{Checker, ContextFlags, EmitResolver};
+use tsrs_checker::{CheckerView as Checker, ContextFlags, EmitResolver};
 use tsrs_compiler::Program;
 use tsrs_core::collections::{Set, new_set_with_size_hint};
 use tsrs_core::context::Context;
@@ -724,7 +724,7 @@ impl LanguageService {
 
         let program = self.get_program();
         let mut checker = program.get_type_checker(ctx);
-        let checker: &mut Checker = &mut checker;
+        let checker: &mut Checker = &mut *checker;
         let emit_resolver = checker.new_emit_resolver(printer::new_emit_context());
         if let Some(result) =
             entry.definition.as_ref().unwrap().symbol.unwrap().declarations().iter().find_map(
@@ -1345,7 +1345,7 @@ impl LanguageService {
     ) -> lsproto::VSClassifiedTextElement {
         let program = self.get_program();
         let mut c = program.get_type_checker(ctx);
-        let c: &mut Checker = &mut c;
+        let c: &mut Checker = &mut *c;
 
         let meaning = get_intersecting_meaning_from_declarations(
             Some(original_node),
@@ -1765,7 +1765,7 @@ impl LanguageService {
         }
 
         let mut checker = program.get_type_checker(ctx);
-        let checker: &mut Checker = &mut checker;
+        let checker: &mut Checker = &mut *checker;
 
         if node.kind() == Kind::SourceFile {
             let resolved_ref =

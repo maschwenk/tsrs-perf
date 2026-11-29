@@ -50,7 +50,7 @@ fn emit(files: &[(&str, &str)], file: &str, transforms: &[TransformerFactory]) -
     let context = printer::new_emit_context();
     let resolver = Resolver::new((*checker).new_emit_resolver(context), slot);
     let options = program.options();
-    slot.lend(&mut checker, || {
+    slot.lend(&mut *checker, || {
         let opts = TransformOptions {
             context,
             compiler_options: options,

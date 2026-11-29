@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 use tsrs_ast::{self as ast, ModifierFlags, Node, SourceFile, Symbol};
-use tsrs_checker::{self as checker, Checker, Type};
+use tsrs_checker::{self as checker, CheckerView as Checker, Type};
 use tsrs_core::collections::Set;
 use tsrs_core::context::{Context, locale_from_context};
 use tsrs_core::{P, TextRange};
@@ -66,14 +66,14 @@ fn get_code_actions_to_fix_class_incorrectly_implements_interface(
             fix_context.ls.format_options(),
             Arc::clone(&fix_context.ls.converters),
         );
-        let mut import_adder = create_import_adder(context, fix_context, &mut type_checker)?;
+        let mut import_adder = create_import_adder(context, fix_context, &mut *type_checker)?;
 
         add_changes(
             context,
             fix_context,
             &mut change_tracker,
             import_adder.as_deref_mut(),
-            &mut type_checker,
+            &mut *type_checker,
             class_declaration,
             implemented_type_node,
         );
@@ -109,7 +109,7 @@ fn get_all_code_actions_to_fix_class_incorrectly_implements_interface(
         fix_context.ls.format_options(),
         Arc::clone(&fix_context.ls.converters),
     );
-    let mut import_adder = create_import_adder(context, fix_context, &mut type_checker)?;
+    let mut import_adder = create_import_adder(context, fix_context, &mut *type_checker)?;
 
     let mut seen_class_declarations: Set<P<Node>> = Set::new();
 
@@ -130,7 +130,7 @@ fn get_all_code_actions_to_fix_class_incorrectly_implements_interface(
                         fix_context,
                         &mut change_tracker,
                         import_adder.as_deref_mut(),
-                        &mut type_checker,
+                        &mut *type_checker,
                         class_declaration,
                         implemented_type_node,
                     );

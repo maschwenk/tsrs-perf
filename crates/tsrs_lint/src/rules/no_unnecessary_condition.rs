@@ -318,8 +318,7 @@ fn resolve_indexed_access_type(context: &mut RuleContext<'_>, t: P<Type>) -> P<T
         return index;
     }
     if index_parts.iter().any(|part| part.flags().intersects(TypeFlags::NumberLike))
-        && let Some(index) =
-            context.checker.get_index_type_of_type(object_type, context.checker.number_type)
+        && let Some(index) = context.checker.get_number_index_type(object_type)
     {
         return index;
     }
@@ -327,7 +326,7 @@ fn resolve_indexed_access_type(context: &mut RuleContext<'_>, t: P<Type>) -> P<T
 }
 
 fn string_index_type(context: &mut RuleContext<'_>, t: P<Type>) -> Option<P<Type>> {
-    context.checker.get_index_type_of_type(t, context.checker.string_type)
+    context.checker.get_string_index_type(t)
 }
 
 fn get_resolved_type(context: &mut RuleContext<'_>, node: P<Node>) -> Option<P<Type>> {
@@ -488,7 +487,7 @@ fn get_property_type_from_base(
         index = string_index_type(context, apparent);
     }
     if index.is_none() && base.object_flags().intersects(ObjectFlags::Mapped) {
-        for &property in context.checker.get_properties_of_type(base) {
+        for property in context.checker.get_properties_of_type(base) {
             if property.name() == name {
                 return (!property.flags().intersects(SymbolFlags::Optional))
                     .then(|| context.checker.get_type_of_symbol_exported(property));
@@ -593,7 +592,7 @@ fn is_member_expression_nullable_origin_from_object(
             }
             continue;
         }
-        for &info in context.checker.get_index_infos_of_type_exported(part) {
+        for info in context.checker.get_index_infos_of_type_exported(part) {
             if utils::get_type_name(context.checker, info.key_type()) != "string" {
                 continue;
             }
@@ -1246,7 +1245,7 @@ fn check_if_bool_expression_is_necessary_conditional(
 
 fn check_predicate_function(context: &mut RuleContext<'_>, node: P<Node>, check_guards: bool) {
     let function_type = context.checker.get_type_at_location(node);
-    for &signature in context.checker.get_signatures_of_type(function_type, SignatureKind::Call) {
+    for signature in context.checker.get_signatures_of_type(function_type, SignatureKind::Call) {
         if let Some(predicate) = context.checker.get_type_predicate_of_signature_exported(signature)
             && check_guards
             && let Some(index) = predicate.parameter_index()

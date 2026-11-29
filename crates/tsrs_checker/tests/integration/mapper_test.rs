@@ -24,7 +24,7 @@ fn compact_mapper_kinds_and_payloads_survive_arena_growth() {
     let array_to_single = new_array_to_single_type_mapper(alloc_slice(&[source]), target);
     let deferred = new_deferred_type_mapper(
         alloc_slice(&[source]),
-        vec![Box::new(move |_: &mut Checker| target)],
+        vec![Box::new(move |_: &mut CheckerView| target)],
     );
     let function = new_function_type_mapper(|_, t| t);
     let composite = new_composite_type_mapper(array, simple);

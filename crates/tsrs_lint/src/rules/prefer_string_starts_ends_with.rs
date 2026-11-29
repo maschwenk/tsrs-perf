@@ -1,5 +1,5 @@
 use tsrs_ast::{self as ast, Kind, Node, SourceFile};
-use tsrs_checker::Checker;
+use tsrs_checker::CheckerView as Checker;
 use tsrs_core::{P, json::Value};
 
 use crate::go_quote;

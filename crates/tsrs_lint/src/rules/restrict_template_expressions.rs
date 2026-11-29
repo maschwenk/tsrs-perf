@@ -75,7 +75,7 @@ impl RestrictTemplateExpressions {
         utils::union_type_parts(&inner_type).iter().all(|t| {
             utils::intersection_type_parts(t).iter().any(|&t| {
                 if t.flags().intersects(self.allowed_flags)
-                    || (self.allow_reg_exp && t == context.checker.global_reg_exp_type)
+                    || (self.allow_reg_exp && context.checker.is_global_reg_exp_type(t))
                     || (!self.allow.is_empty()
                         && utils::matches_type_or_base_type(context.checker, t, &mut |_, t| {
                             type_matches_some_specifier(t, &self.allow, context.program)

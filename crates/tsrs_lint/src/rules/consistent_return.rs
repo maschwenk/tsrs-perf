@@ -3,7 +3,7 @@
 use rustc_hash::FxHashSet;
 
 use tsrs_ast::{self as ast, FunctionFlags, Kind, Node, NodeFlags, SourceFile};
-use tsrs_checker::{Checker, SignatureKind, Type, TypeFlags};
+use tsrs_checker::{CheckerView as Checker, SignatureKind, Type, TypeFlags};
 use tsrs_core::P;
 use tsrs_core::json::Value;
 
