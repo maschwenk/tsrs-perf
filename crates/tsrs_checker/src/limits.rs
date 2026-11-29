@@ -102,7 +102,10 @@ impl LimitEvent {
     /// expanding type into millions of cuts (`recursiveMappedTypes`: 0.06 s to 6.6 s, notes/determinism-limit-events.md).
     pub fn marks(self) -> bool {
         self.history_dependent()
-            && !matches!(self, LimitEvent::InstantiationDepth | LimitEvent::PotentialBaseConstraintCut)
+            && !matches!(
+                self,
+                LimitEvent::InstantiationDepth | LimitEvent::PotentialBaseConstraintCut
+            )
     }
 }
 
