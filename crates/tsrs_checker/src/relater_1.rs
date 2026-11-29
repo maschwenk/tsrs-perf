@@ -2076,6 +2076,7 @@ impl Checker {
         source: P<Type>,
         target: P<Type>,
         require_optional_properties: bool,
+        reject_declared_optional: bool,
         found: &mut Vec<Option<Option<P<Symbol>>>>,
     ) -> Option<P<Symbol>> {
         self.get_unmatched_properties_worker_ex(
@@ -2085,6 +2086,7 @@ impl Checker {
             false,
             None,
             Some(found),
+            reject_declared_optional,
         )
     }
 
@@ -2123,6 +2125,7 @@ impl Checker {
             match_discriminant_properties,
             props_out,
             None,
+            false,
         )
     }
 
@@ -2138,6 +2141,7 @@ impl Checker {
         match_discriminant_properties: bool,
         props_out: Option<&mut Vec<P<Symbol>>>,
         found: Option<&mut Vec<Option<Option<P<Symbol>>>>>,
+        reject_declared_optional: bool,
     ) -> Option<P<Symbol>> {
         let mut props_out = props_out;
         let lazy_properties =
@@ -2150,6 +2154,24 @@ impl Checker {
         // Only full lookups are worth recording (has_property_of_type does not instantiate).
         let mut found = found.filter(|_| !lazy && !self.lazy_has_prop);
         let resolved_source = self.resolved_property_source(source);
+        // Looking up an interface member can instantiate its base types. Those type arguments
+        // may ask this very conditional-type question again. A declared optional member cannot
+        // satisfy a required member, regardless of any type arguments or inherited members.
+        let declared = if reject_declared_optional
+            && resolved_source.is_none()
+            && !self.instantiation_stack.is_empty()
+            && source.object_flags().intersects(ObjectFlags::Reference | ObjectFlags::Interface)
+            && tsrs_core::fast::enabled()
+            && !tsrs_core::compat::go_compatible_history()
+        {
+            let interface = source.object_target().unwrap_or(source);
+            interface
+                .symbol()
+                .filter(|_| interface.object_flags().intersects(ObjectFlags::Interface))
+                .and_then(|symbol| self.get_members_of_symbol(symbol))
+        } else {
+            None
+        };
         for (i, &target_prop) in properties.iter().enumerate() {
             // tsrs: the flag test first, the declaration-reading test only for a property that is looked up (both
             // only skip it).
@@ -2159,6 +2181,17 @@ impl Checker {
                     && !target_prop.check_flags().intersects(CheckFlags::Partial))
                 && !is_static_private_identifier_property(target_prop)
             {
+                if let Some(members) = declared
+                    && target_prop.flags().intersects(SymbolFlags::ClassMember)
+                    && !target_prop
+                        .flags()
+                        .intersects(SymbolFlags::Optional | SymbolFlags::Prototype)
+                    && members
+                        .lookup(target_prop.name())
+                        .is_some_and(|s| s.flags().intersects(SymbolFlags::Optional))
+                {
+                    return Some(target_prop);
+                }
                 let source_prop = if (lazy || self.lazy_has_prop) && !match_discriminant_properties
                 {
                     // notes/mem-lazy.md L9/L10: only whether the source has the property matters below.
