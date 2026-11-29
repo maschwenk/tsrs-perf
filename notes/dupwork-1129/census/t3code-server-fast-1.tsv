@@ -1,0 +1,39 @@
+# dupwork checkers=1 spans=1912385 check_file_ns_total=5589621887 other_self_ns_total=1842740621
+# per-checker check_file_ns: [5589621887]
+# checker	0	spanned_ns=5589664617	saved_keep_first_ns=0	file_ns=5589621887	lib_ns=100407949	node_modules_ns=561382260	project_ns=2483388817	none_ns=601744970
+kind	decl_origin	involved_origin	keys	keys_in_2plus	computations	self_ns	saved_ns_keep_max	saved_ns_keep_min	checker_key_pairs_with_repeats	saved_ns_keep_first
+typeOfSymbol (declared symbol)	none	none	166	0	166	57253	0	0	0	0
+typeOfSymbol (declared symbol)	lib	lib	3017	0	3017	890357	0	0	0	0
+typeOfSymbol (declared symbol)	node_modules	node_modules	19562	0	19563	35222815	0	0	1	0
+typeOfSymbol (declared symbol)	project	project	174624	0	175194	2082807493	0	0	83	0
+typeOfSymbol (instantiated symbol, keyed by target only: upper bound)	none	none	3889	0	18695	1810848	0	0	423	0
+typeOfSymbol (instantiated symbol, keyed by target only: upper bound)	lib	lib	2453	0	70682	48197603	0	0	1108	0
+typeOfSymbol (instantiated symbol, keyed by target only: upper bound)	node_modules	node_modules	4330	0	433807	361893026	0	0	3175	0
+typeOfSymbol (instantiated symbol, keyed by target only: upper bound)	project	project	873	0	3783	3151749	0	0	575	0
+declaredTypeOfSymbol	lib	lib	62	0	62	166147	0	0	0	0
+declaredTypeOfSymbol	node_modules	node_modules	1420	0	1420	12069145	0	0	0	0
+declaredTypeOfSymbol	project	project	6027	0	6027	6791137	0	0	0	0
+signatureFromDeclaration	lib	lib	1222	0	1222	258833	0	0	0	0
+signatureFromDeclaration	node_modules	node_modules	4415	0	4415	1686581	0	0	0	0
+signatureFromDeclaration	project	project	46712	0	46712	7349327	0	0	0	0
+resolveStructuredTypeMembers (declared type)	lib	lib	61	0	61	396868	0	0	0	0
+resolveStructuredTypeMembers (declared type)	node_modules	node_modules	1165	0	1165	7073329	0	0	0	0
+resolveStructuredTypeMembers (declared type)	project	project	2062	0	2062	11116027	0	0	0	0
+resolveStructuredTypeMembers (instantiation, fingerprinted)	none	none	130	0	144	414452	0	0	11	0
+resolveStructuredTypeMembers (instantiation, fingerprinted)	lib	lib	1838	0	1887	2982088	0	0	37	0
+resolveStructuredTypeMembers (instantiation, fingerprinted)	lib	node_modules	2226	0	2246	5129636	0	0	19	0
+resolveStructuredTypeMembers (instantiation, fingerprinted)	lib	project	18690	0	18846	36005145	0	0	115	0
+resolveStructuredTypeMembers (instantiation, fingerprinted)	node_modules	node_modules	12786	0	12815	17513287	0	0	27	0
+resolveStructuredTypeMembers (instantiation, fingerprinted)	node_modules	project	28026	0	28035	50273129	0	0	9	0
+resolveStructuredTypeMembers (instantiation, fingerprinted)	project	project	56477	0	56540	28098695	0	0	29	0
+resolveStructuredTypeMembers (no fingerprint)	none	none	0	0	199560	171350112	0	0	0	0
+baseTypes	lib	lib	109	0	109	63353	0	0	0	0
+baseTypes	node_modules	node_modules	1589	0	1589	4587009	0	0	0	0
+baseTypes	project	project	2062	0	2062	7500221	0	0	0	0
+structuredTypeRelatedTo (fingerprinted pair)	none	none	17669	0	18162	5504132	0	0	337	0
+structuredTypeRelatedTo (fingerprinted pair)	lib	lib	4707	0	5304	6317919	0	0	287	0
+structuredTypeRelatedTo (fingerprinted pair)	node_modules	node_modules	79705	0	83052	71063939	0	0	2505	0
+structuredTypeRelatedTo (fingerprinted pair)	project	project	410353	0	417541	336574168	0	0	5394	0
+structuredTypeRelatedTo (no fingerprint)	none	none	0	0	274922	422608173	0	0	0	0
+# holders (checkers computing a key): count of keys, self_ns
+# holders	1	908427	3152965711
