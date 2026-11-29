@@ -100,6 +100,7 @@ Every note is listed once below by subject. The links above are suggested starti
 - [checker-11](checker-11.md)
 - [determinism-base-constraint-depth](determinism-base-constraint-depth.md)
 - [determinism-instantiation-count](determinism-instantiation-count.md)
+- [determinism-keyed-state](determinism-keyed-state.md)
 - [determinism-type-reference-from-type-node](determinism-type-reference-from-type-node.md)
 - [determinism-undefined-property](determinism-undefined-property.md)
 - [fix-arena-recycle-uaf](fix-arena-recycle-uaf.md)
