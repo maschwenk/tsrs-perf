@@ -851,18 +851,18 @@ impl SymbolTable {
 
     /// Go `make(ast.SymbolTable, n)`.
     pub fn with_capacity(n: usize) -> P<SymbolTable> {
-        P::new(SymbolTable(FrozenCell::new(SymbolMap::with_capacity(n))))
+        P::new(SymbolTable(FrozenCell::new_in_arena(SymbolMap::with_capacity(n))))
     }
 
     /// A copy of the table as a value (shared graph: a checker's copy of a frozen table held inline).
     #[must_use]
     pub fn clone_value(&self) -> SymbolTable {
-        SymbolTable(FrozenCell::new(self.0.borrow().clone()))
+        SymbolTable(FrozenCell::new_in_arena(self.0.borrow().clone()))
     }
 
     /// Go `maps.Clone(table)` for a non-nil table.
     pub fn clone_table(&self) -> P<SymbolTable> {
-        P::new(SymbolTable(FrozenCell::new(self.0.borrow().clone())))
+        P::new(SymbolTable(FrozenCell::new_in_arena(self.0.borrow().clone())))
     }
 
     /// Empties the table and frees its heap buffers (an arena table no one reads again: arena objects are never
