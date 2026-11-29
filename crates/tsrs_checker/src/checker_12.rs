@@ -2634,6 +2634,11 @@ impl Checker {
             }
             return t;
         }
+        let object_flags = if self.nesting == crate::typeident::Nesting::Legacy {
+            object_flags
+        } else {
+            object_flags & !ObjectFlags::FromTypeNode
+        };
         let propagating_flags =
             Self::get_propagating_flags_of_types(type_arguments, TypeFlags::None);
         let t = self.new_object_type(

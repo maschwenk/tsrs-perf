@@ -1186,7 +1186,7 @@ impl TypeAliasOptExt for Option<P<TypeAlias>> {
 //
 // Go's `Type` points to its type-specific data (`data TypeData`, an interface). Here the data struct is allocated
 // together with the header, right after it (`TypeAlloc`), and `data_tag` says which struct it is: one allocation
-// per type and a 24-byte header. `t.data()` returns the `TypeData` view; the `as_*` casts read the data in place.
+// per type and a 32-byte header. `t.data()` returns the `TypeData` view; the `as_*` casts read the data in place.
 // Go's `alias` is set on few types (on the private monorepo 0.6M of 9.9M), so it shares a word with `symbol`
 // (`TypeSymbolWord`): the word holds the symbol until an alias is set, then a `TypeSymbolAlias` record holding both.
 
@@ -1195,6 +1195,7 @@ pub struct Type {
     pub(crate) object_flags: ObjectFlagsCell,
     pub id: TypeId,
     data_tag: TypeDataTag,
+    pub(crate) constructor_height: Cell<u8>,
     symbol_or_alias: Cell<TypeSymbolWord>,
     /// Structural identity (`typeident.rs`): the same in every checker for the same type, 0 for none. Set once, by
     /// the constructor that created the type, under `--fast` only.
@@ -1412,6 +1413,7 @@ impl Type {
             object_flags: ObjectFlagsCell::new(object_flags),
             id,
             data_tag: T::TAG,
+            constructor_height: Cell::new(0),
             symbol_or_alias: Cell::new(TypeSymbolWord(0)),
             ident: Cell::new(0),
         };

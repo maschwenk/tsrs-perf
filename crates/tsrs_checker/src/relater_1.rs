@@ -1582,18 +1582,18 @@ impl Checker {
             } else {
                 let identity = get_recursion_identity_from_target(target);
                 let mut count = 0;
-                let mut last_type_id = TypeId(0);
+                let mut previous = None;
                 for &t in stack {
                     if has_matching_recursion_identity(self, t, identity) {
-                        // We only count occurrences with a higher type id than the previous occurrence, since higher
-                        // type ids are an indicator of newer instantiations caused by recursion.
-                        if t.id >= last_type_id {
+                        // Go uses newer local type numbers as a proxy for expanding instantiations.
+                        // Fast mode can compare the constructor height and type name here.
+                        if self.nesting.counts(t, previous) {
                             count += 1;
                             if count >= max_depth {
                                 return true;
                             }
                         }
-                        last_type_id = t.id;
+                        previous = Some(t);
                     }
                 }
             }
@@ -1679,7 +1679,7 @@ impl Checker {
             top.identity_key.set(key);
         }
         let mut count = 0;
-        let mut last_type_id = TypeId(0);
+        let mut previous = None;
         for e in stack {
             let mut entry_key = e.identity_key.get();
             if entry_key == 0 {
@@ -1702,15 +1702,14 @@ impl Checker {
                 entry_key == key
             };
             if matches {
-                // We only count occurrences with a higher type id than the previous occurrence, since higher
-                // type ids are an indicator of newer instantiations caused by recursion.
-                if e.t.id >= last_type_id {
+                // Use the same expansion test as the uncached walk over a type stack.
+                if self.nesting.counts(e.t, previous) {
                     count += 1;
                     if count >= max_depth {
                         return true;
                     }
                 }
-                last_type_id = e.t.id;
+                previous = Some(e.t);
             }
         }
         false

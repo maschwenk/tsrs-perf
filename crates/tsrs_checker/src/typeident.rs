@@ -1,5 +1,5 @@
 //! Names for type constructors in the creation-time identity experiment. Zero propagates
-//! through a constructor if one of its semantic inputs is unknown. No compiler decision reads these names.
+//! through a constructor if one of its semantic inputs is unknown. Only fast-mode consumers read these names.
 
 use crate::types::{Type, TypeAlias};
 use tsrs_ast::{Node, NodeFlags, Symbol, SymbolFlags};
@@ -52,14 +52,14 @@ pub(crate) fn hash_of<T: std::hash::Hash>(v: &T) -> u64 {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Ident(u64);
+pub(crate) struct Ident(u64, u8);
 
 impl Ident {
-    pub(crate) const NONE: Self = Self(0);
+    pub(crate) const NONE: Self = Self(0, 0);
 
     #[inline]
     pub(crate) fn new(tag: Tag) -> Self {
-        Self(fold(tag as u64, 0x9e37_79b9_7f4a_7c15))
+        Self(fold(tag as u64, 0x9e37_79b9_7f4a_7c15), 1)
     }
 
     #[inline]
@@ -68,13 +68,18 @@ impl Ident {
             return self;
         }
         // A fold to zero also declines to name the type.
-        Self(fold(self.0, value))
+        Self(fold(self.0, value), self.1)
     }
 
     #[inline]
     pub(crate) fn ty(self, t: P<Type>) -> Self {
         let child = t.ident();
-        if child == 0 { Self(0) } else { self.u64(child) }
+        if self.0 == 0 || child == 0 {
+            return Self::NONE;
+        }
+        let mut result = self.u64(child);
+        result.1 = result.1.max(t.constructor_height.get().saturating_add(1));
+        result
     }
 
     #[inline]
@@ -92,13 +97,14 @@ impl Ident {
     // A union's local sort can break ties with a type number. Summing a mix of
     // each member makes the digest independent of that order. Arity is part of the key.
     #[inline]
-    fn members(self, ts: &[P<Type>]) -> Self {
+    fn members(mut self, ts: &[P<Type>]) -> Self {
         let mut sum = 0u64;
         for &t in ts {
             let h = t.ident();
             if h == 0 {
-                return Self(0);
+                return Self(0, 0);
             }
+            self.1 = self.1.max(t.constructor_height.get().saturating_add(1));
             sum = sum.wrapping_add(fold(0x517c_c1b7_2722_0a95, h));
         }
         self.u64(ts.len() as u64).u64(sum)
@@ -113,7 +119,7 @@ impl Ident {
         // An origin can be a partially resolved keyof or an uninterned expression recording
         // how the constituents were reduced. The reduced result alone is not its cache key.
         if origin.is_some() {
-            return Self(0);
+            return Self(0, 0);
         }
         self.members(types).alias(alias)
     }
@@ -125,32 +131,32 @@ impl Ident {
 
     pub(crate) fn symbol(self, s: P<Symbol>) -> Self {
         if self.0 == 0 || s.flags().intersects(SymbolFlags::Transient) {
-            return Self(0);
+            return Self(0, 0);
         }
         // Only the binder's symbol can use this declaration as its name. Synthesized
         // symbols can borrow a declaration while holding a different mapper or member set.
         let &[d] = s.declarations() else {
-            return Self(0);
+            return Self(0, 0);
         };
         let role = if d.symbol() == Some(s) {
             1
         } else if d.local_symbol() == Some(s) {
             2
         } else {
-            return Self(0);
+            return Self(0, 0);
         };
         self.u64(role).node(d)
     }
 
     pub(crate) fn node(self, n: P<Node>) -> Self {
         if self.0 == 0 || n.flags().intersects(NodeFlags::Synthesized) || n.end() <= n.pos() {
-            return Self(0);
+            return Self(0, 0);
         }
         let (Some(start), Some(end)) = (n.pos().source_offset(), n.end().source_offset()) else {
-            return Self(0);
+            return Self(0, 0);
         };
         let Some(file) = tsrs_ast::get_source_file_of_node(n) else {
-            return Self(0);
+            return Self(0, 0);
         };
         self.str(file.path().as_str())
             .u64(n.kind() as u64)
@@ -160,7 +166,7 @@ impl Ident {
 
     #[inline]
     pub(crate) fn opt_symbol(self, s: Option<P<Symbol>>) -> Self {
-        s.map_or(Self(0), |s| self.symbol(s))
+        s.map_or(Self(0, 0), |s| self.symbol(s))
     }
 
     #[inline]
@@ -180,7 +186,7 @@ impl Ident {
 impl crate::checker::Checker {
     #[inline]
     pub(crate) fn tid(&self, tag: Tag) -> Ident {
-        if self.type_ident { Ident::new(tag) } else { Ident(0) }
+        if self.type_ident { Ident::new(tag) } else { Ident::NONE }
     }
 
     #[inline]
@@ -189,6 +195,7 @@ impl crate::checker::Checker {
             #[cfg(feature = "identity-audit")]
             self.ident_audit.borrow_mut().assign(t, ident.0);
             t.set_ident(ident.0);
+            t.constructor_height.set(ident.1);
         }
     }
 
@@ -345,5 +352,44 @@ pub(crate) mod audit {
             SPLITS.load(Relaxed),
             CHECKED.load(Relaxed)
         );
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Nesting {
+    Legacy,
+    OriginOnly,
+    Levels,
+    Steps,
+}
+
+impl Nesting {
+    pub(crate) fn configured() -> Self {
+        if !tsrs_core::fast::enabled() {
+            return Self::Legacy;
+        }
+        match std::env::var("TSRS_NESTING").as_deref() {
+            Ok("legacy") => Self::Legacy,
+            Ok("origin") => Self::OriginOnly,
+            Ok("levels") => Self::Levels,
+            _ => Self::Steps,
+        }
+    }
+
+    // A growing instantiation adds constructors to its arguments. Compare this
+    // stable height at consecutive occurrences of the same recursion origin.
+    // Unnamed types have height zero. Equal heights use the stable type name to break the tie.
+    #[inline]
+    pub(crate) fn counts(self, t: P<Type>, previous: Option<P<Type>>) -> bool {
+        match self {
+            Self::Legacy | Self::OriginOnly => previous.is_none_or(|p| t.id >= p.id),
+            Self::Levels | Self::Steps => match previous {
+                Some(p) => {
+                    (t.constructor_height.get(), t.ident())
+                        >= (p.constructor_height.get(), p.ident())
+                }
+                None => self == Self::Levels,
+            },
+        }
     }
 }
