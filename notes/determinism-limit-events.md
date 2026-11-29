@@ -1,8 +1,31 @@
-# determinism-limit-events: one counter of limit events, what it keeps out of the caches, and what it costs
+# determinism-limit-events: counting the places where the checker gives up, and what that buys `--fast`
 
-> Hill-climb run 2026-11-29, lane det-marks (census steps 4 and 5 of the `--fast` variance census). Measured on one
-> m8g.4xlarge against the integration tip 6fdd5f14 (a43e95ed plus upstream #1131). "Canonical history" is `--fast`;
-> default mode keeps Go's history and stays byte-identical to tsgo.
+> Hill-climb run 2026-11-29. Measured on one AWS m8g.4xlarge against the run's integration branch (the 2026-11-29
+> baseline plus the upstream in-place union intersection). "Canonical history" means `--fast`. Default mode keeps
+> Go's history and stays byte-identical to tsgo.
+
+## Findings
+
+1. **`--fast` no longer depends on file order or checker count for the TanStack/router base-constraint case, at no
+   speed cost.** In the two-file reduction, the tip printed 1 or 0 errors across 2 file orders at 1, 2, 4 and 8
+   checkers. This branch prints 0 every time. The fix: under `--fast`, a type parameter is never cut by Go's
+   ten-level identity rule (details below). Default mode is unchanged and still matches tsgo, including tsgo's own
+   order dependence on this case.
+2. **A single counter now records every "limit event": a place where the checker cuts a computation short because of
+   how deep or how far it already got, not because of what it computes.** Under `--fast`, the shared caches refuse
+   to keep anything computed while such a limit fired. That generalizes what tsrs already did for too-complex unions
+   alone. Cost against the integration branch: `--fast` wall time 0.98 to 1.004 times the baseline and single-threaded
+   instructions 0.9993 to 1.0025 times, on 5 projects. Output is identical. Conformance and regression results are
+   unchanged.
+3. **The counter cannot certify that default mode could safely run on the fast scheduler.** Limits that actually
+   fire are present on 5 of 6 ordinary projects, mostly "variance cycles" (computing how a generic type varies runs
+   into itself), 8 to 249 per project. A "potential" mark catches the router case in every order: it fires wherever
+   some other order of work could have reached Go's ten-level cut. But it fires on the same 5 of 6 projects, from 48
+   times (vscode) to 1.55 million (mikro-orm). Only date-fns is clean under both.
+4. **Most of the census's proposed fixes failed when measured.** Refusing to cache cut base constraints doubles
+   mikro-orm's `--fast` time. Computing nested constraints from scratch ("inner-first") changes mikro-orm's output.
+   Refusing to keep a variable's type after a limit breaks 39 fast-history conformance baselines. Refusing to cache
+   instantiations after a depth cut made one conformance test 100 times slower. Each is measured below.
 
 ## What changed
 
@@ -22,6 +45,7 @@ recorded at its site with `Checker::record_limit` (cold, out of line; it runs on
 | `FlowDepth` | the flow walk reaches 2000 (TS2563) | yes | yes |
 | `InferenceCycle` | inference stops at duplicate identities on both sides | no | no |
 | `DeeplyNested` | the relater assumes deeply nested types related | no | no |
+| `PotentialBaseConstraintCut` | a cached constraint read where Go's identity rule would have cut it (see below) | yes | no |
 
 A **marking** kind moves `Checker::limit_events()`, the cache mark. `Checker::limit_since(mark)` is true when the mark
 moved since `mark` and the history is canonical; every cache that `too_complex_since` guarded now skips its store on
@@ -80,7 +104,7 @@ of class A1 is any cut type that is not a type parameter.
 
 ## Measured
 
-Commit 421fba13 paired on one box against 6fdd5f14: 10 alternating pairs, `--fast` at the default checker count
+The counter and the type-parameter fix, paired on one box against the integration branch: 10 alternating pairs, `--fast` at the default checker count
 (median wall ratio); instructions are `--singleThreaded` `instructions:u` in each mode:
 
 | project | `--fast` wall ratio | `--fast` instructions | default-mode instructions | output |
@@ -91,7 +115,11 @@ Commit 421fba13 paired on one box against 6fdd5f14: 10 alternating pairs, `--fas
 | webpack | 0.9827 | 0.9993 | 0.9992 | identical |
 | drizzle-orm | 1.0010 | 0.9993 | 0.9992 | identical |
 
-Limit events in default mode at 4 checkers (build 209d1f4c, every kind marking): t3code-server 0 cycles, 0 cuts, 8
+The final head adds the two potential marks. Its single-threaded instructions against the integration branch are
+0.9993 to 1.0025 in `--fast` (mikro-orm 1.0025, t3code-server 0.9993) and 0.9989 to 0.9997 in default mode, with
+identical output.
+
+Limit events in default mode at 4 checkers: t3code-server 0 cycles, 0 cuts, 8
 variance cycles, 5,387 inference cycles; vscode 12 / 0 / 96 / 8,691; mikro-orm 160 / 35,071 / 249 / 12,138; webpack
 0 / 130 / 65 / 232, 1 TS2590, 8 instantiation depth; date-fns 0 / 0 / 1 / 13; drizzle-orm 6 / 31 / 240 / 269. No
 project ran without a history-dependent event: variance cycles fire everywhere.
@@ -104,7 +132,41 @@ tsrs -p . --fast --pretty false --checkers 1   # tip: 1 error, this branch: 0 (2
 TSRS_LIMIT_EVENTS=1 tsrs -p <project> --fast --noEmit --incremental false --pretty false --checkers 8
 ```
 
-## Reproducers and the scorer's known-variance corpus
+## A "potential" mark, for running default mode on the fast scheduler
+
+A sibling lane wanted default mode to run on all cores and keep its output only when nothing history-dependent
+happened. A mark of limits that actually fired cannot catch every case. On the router reduction in the good file order
+on one checker, no cut happens at all, yet another order cuts and prints an error. Two potential marks were tried:
+
+- `PotentialBaseConstraintCut` (a limit kind; history dependent, does not mark): a cached constraint is read ten or
+  more levels down with its identity on the stack, exactly where Go would have cut had it not been cached. It misses
+  the router reduction in the good order. There the chain is resolved inner level first when the parameter's type is
+  checked, so no request ever arrives ten deep.
+- `TSRS_LIMIT_EVENTS=cold` (a measurement probe, off by default): each type keeps the depth an uncached computation of
+  its base constraint reaches. A request counts when that depth plus the current stack's reaches ten. It
+  over-approximates, because it does not check whether an identity repeats along the chain.
+
+Default mode, 4 checkers:
+
+| input | actual base-constraint cuts | potential (stack) | potential (cold depth) | all history-dependent events |
+| --- | --- | --- | --- | --- |
+| router reduction, a.ts first, 1/4/8 checkers | 1 each | 0 | 4, 4, 7 | 2 each |
+| router reduction, b.ts first, 1/4/8 checkers | 0, 1, 1 | 0 | 9, 7, 7 | 1, 2, 2 |
+| t3code-server | 0 | 0 | 2,250 | 8 |
+| vscode | 0 | 0 | 48 | 108 |
+| mikro-orm | 35,071 | 410 | 1,553,656 | 35,890 |
+| webpack | 130 | 3 | 1,854 | 207 |
+| date-fns | 0 | 0 | 0 | 1 |
+| drizzle-orm | 31 | 28 | 28,950 | 305 |
+| sequelize (root config) | 1,211 | 6 | 243,300 | 1,465 |
+| rxjs | 33,885 | 6,696 | 42,688 | 40,609 |
+
+The cold-depth mark catches the reduction in every cell, but it fires on every project except date-fns. A whole-run
+certificate built from limit events therefore passes on almost nothing. Adding the repeated-identity test to the
+cold-depth mark would lower its counts. It cannot reach zero on mikro-orm, drizzle-orm or rxjs, where Go's cut really
+does fire.
+
+## Reproducers and the known-variance corpus (four projects whose errors are known to change from run to run)
 
 The same box, the scorer's corpus checkouts (`determinism-stage-corpus.sh`), 28 `--fast` cells per project: 1 to 32
 checkers x 2 unseeded, `random:1..3` at 4 and 16, 6 runs at 8 checkers on cores 0-3 and 4 at 16 on cores 0-1. A cell
@@ -135,10 +197,14 @@ depends on which variances the checker has already computed (open-history-depend
 
 ## Not done
 
-- A2 (dify): the instantiation-depth cut is a marking event, so instantiations built from it are no longer cached, but
-  how deep a chain goes still depends on which uncut instantiations are cached, and the symbol type holding the error
-  type is still cached. The census's fix (a saturating height stored with each instantiation) is not implemented.
+- A2 (dify, an instantiation-depth limit reached only on a checker that has cached less): depth cuts are counted but
+  cached as Go caches them, and how deep a chain goes still depends on which instantiations are already cached. The census's fix (a saturating height stored with each instantiation) is not implemented.
 - A3 (sequelize): `ResolutionCycle` marks. Entering every cycle at its earliest declaration
   (`canonicalize_base_type_cycles` beyond base types) is not implemented: the case runs through variance windows
   (`resolution_start`) and would need diagnostics already reported inside the cycle to be withdrawn.
 - Base-constraint cuts of types other than type parameters stay cached as Go caches them (see the table above).
+
+References: lane branch hill-climb/det-marks-1129 (speed and gates measured on 421fba13, head adds the potential
+marks); integration tip 6fdd5f14; rejected variants on hill-climb/det-marks-innerfirst-1129 (5470f587) and
+hill-climb/det-marks-cutmemo-1129 (9100d117); symbol-type link skip b17125e7, reverted; variance census forum reply
+m_6vjsegq3f#m_8852tedh8; lane task m_1cegfbcpf; regression fixture testdata/regressions/base-constraint-type-parameter-chain.
