@@ -53,11 +53,11 @@ impl Checker {
         if ast::is_jsx_opening_fragment(node) {
             // This attributes Type does not include a children property yet, the same way a fragment created with <React.Fragment> does not at this stage
             let t = self.empty_fresh_jsx_object_type;
-            return vec![self.create_synthetic_expression(node, t, false, None)];
+            return vec![Self::create_synthetic_expression(node, t, false, None)];
         } else if ast::is_tagged_template_expression(node) {
             let template = node.as_tagged_template_expression().template;
             let t = self.get_global_template_strings_array_type();
-            let first_arg = self.create_synthetic_expression(template, t, false, None);
+            let first_arg = Self::create_synthetic_expression(template, t, false, None);
             if !ast::is_template_expression(template) {
                 return vec![first_arg];
             }
@@ -107,7 +107,7 @@ impl Checker {
                                     synthetic_type = self.create_array_type(t);
                                 }
 
-                                self.create_synthetic_expression(
+                                Self::create_synthetic_expression(
                                     arg,
                                     synthetic_type,
                                     flags.intersects(ElementFlags::Variable),
@@ -150,7 +150,6 @@ pub(crate) fn synthetic_expression_type(node: P<Node>) -> P<Type> {
 impl Checker {
     // checker.go:30605
     pub(crate) fn create_synthetic_expression(
-        &self,
         parent: P<Node>,
         t: P<Type>,
         is_spread: bool,
@@ -196,7 +195,7 @@ impl Checker {
             let mut args = Vec::with_capacity(params.len());
             args.extend(params.iter().map(|&param| {
                 let t = self.get_type_of_symbol(param);
-                self.create_synthetic_expression(expr, t, false, None)
+                Self::create_synthetic_expression(expr, t, false, None)
             }));
             return args;
         }

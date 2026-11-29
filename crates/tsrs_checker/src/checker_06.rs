@@ -3464,7 +3464,7 @@ impl Checker {
                             AccessFlags::empty()
                         };
                     let synthetic =
-                        self.create_synthetic_expression(element, index_type, false, None);
+                        Self::create_synthetic_expression(element, index_type, false, None);
                     let element_type = self
                         .get_indexed_access_type_or_undefined(
                             source_type,

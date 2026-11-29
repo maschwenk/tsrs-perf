@@ -2728,6 +2728,7 @@ impl Clone for LazyMappedTable {
             should_link_prop_declarations: self.should_link_prop_declarations,
             members: Mutex::new(self.members.lock().unwrap().clone()),
             index_infos: self.index_infos.clone(),
+            // Relaxed: the seed has finished resolving before the fork copies it.
             resolving: AtomicBool::new(self.resolving.load(Ordering::Relaxed)),
         }
     }
@@ -2858,6 +2859,7 @@ impl Checker {
         lazy: &Arc<LazyMappedTable>,
     ) -> &'static [P<IndexInfo>] {
         if lazy.index_infos.get().is_none() {
+            // Relaxed: this is a recursion guard for the one active checker, not publication.
             if lazy.resolving.load(Ordering::Relaxed) {
                 // Recursive requests see no index infos, as they would while resolveMappedTypeMembers runs.
                 return &[];
@@ -2886,6 +2888,7 @@ impl Checker {
                     index_infos
                 },
             );
+            // Relaxed: the checker that began this lookup is ending it.
             lazy.resolving.store(false, Ordering::Relaxed);
             if t.object_flags_lazy().intersects(ObjectFlags::MembersResolved) {
                 return t.as_structured_type().index_infos();
