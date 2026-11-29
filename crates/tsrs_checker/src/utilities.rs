@@ -558,7 +558,17 @@ impl Checker {
         let (s1, f1) = self.source_file_and_index_of_node(n1);
         let (s2, f2) = self.source_file_and_index_of_node(n2);
         if s1 != s2 {
-            // Order by index of file in the containing program
+            if self.sort_type_names
+                && let (Some(a), Some(b)) =
+                    (ast::get_source_file_of_node(n1), ast::get_source_file_of_node(n2))
+            {
+                return a
+                    .path()
+                    .as_str()
+                    .cmp(b.path().as_str())
+                    .then_with(|| n1.pos().cmp(&n2.pos()));
+            }
+            // Go orders declarations by their file's index in the program.
             return f1.cmp(&f2);
         }
         // In the same file, order by source position

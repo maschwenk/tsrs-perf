@@ -910,8 +910,12 @@ impl CheckerPoolImpl {
                     std::iter::repeat_with(|| Mutex::new(None)).take(self.checker_count).collect();
                 // With the shared graph (sharedgraph.rs) the pool's checkers are plain until the type-check pass makes
                 // them forks of the seed.
+                let written = tsrs_checker::Checker::collect_written_references(program);
                 run_work_group(self.single_threaded, self.checker_count, |i| {
-                    let c = SlotChecker::new(program, recycle || program.checker_regions);
+                    let mut c = SlotChecker::new(program, recycle || program.checker_regions);
+                    if let Some(names) = &written {
+                        c.checker.set_written_references(names.clone());
+                    }
                     if shared && i == 0 {
                         crate::sharedgraph::note_fresh_checker(&c.checker);
                     }

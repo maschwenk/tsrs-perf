@@ -57,6 +57,10 @@ pub(crate) struct Ident(u64, u8);
 impl Ident {
     pub(crate) const NONE: Self = Self(0, 0);
 
+    pub(crate) fn known(self) -> bool {
+        self.0 != 0
+    }
+
     #[inline]
     pub(crate) fn new(tag: Tag) -> Self {
         Self(fold(tag as u64, 0x9e37_79b9_7f4a_7c15), 1)
@@ -361,6 +365,11 @@ pub(crate) enum Nesting {
     OriginOnly,
     Levels,
     Steps,
+    WrittenSteps,
+    WrittenLevels,
+    WrittenLocal,
+    KnownSteps,
+    NamedOrder,
 }
 
 impl Nesting {
@@ -372,6 +381,11 @@ impl Nesting {
             Ok("legacy") => Self::Legacy,
             Ok("origin") => Self::OriginOnly,
             Ok("levels") => Self::Levels,
+            Ok("written-steps") => Self::WrittenSteps,
+            Ok("written-levels") => Self::WrittenLevels,
+            Ok("written-local") => Self::WrittenLocal,
+            Ok("known-steps") => Self::KnownSteps,
+            Ok("named-order") => Self::NamedOrder,
             _ => Self::Steps,
         }
     }
@@ -381,15 +395,151 @@ impl Nesting {
     // Unnamed types have height zero. Equal heights use the stable type name to break the tie.
     #[inline]
     pub(crate) fn counts(self, t: P<Type>, previous: Option<P<Type>>) -> bool {
+        if matches!(self, Self::KnownSteps | Self::NamedOrder)
+            && (t.ident() == 0 || previous.is_some_and(|p| p.ident() == 0))
+        {
+            return previous.is_none_or(|p| t.id >= p.id);
+        }
         match self {
-            Self::Legacy | Self::OriginOnly => previous.is_none_or(|p| t.id >= p.id),
-            Self::Levels | Self::Steps => match previous {
+            Self::Legacy | Self::OriginOnly | Self::WrittenLocal => {
+                previous.is_none_or(|p| t.id >= p.id)
+            }
+            Self::Levels
+            | Self::Steps
+            | Self::WrittenSteps
+            | Self::WrittenLevels
+            | Self::KnownSteps
+            | Self::NamedOrder => match previous {
                 Some(p) => {
                     (t.constructor_height.get(), t.ident())
                         >= (p.constructor_height.get(), p.ident())
                 }
-                None => self == Self::Levels,
+                None => matches!(self, Self::Levels | Self::WrittenLevels | Self::NamedOrder),
             },
         }
+    }
+}
+
+#[derive(Default)]
+pub struct WrittenReferences(rustc_hash::FxHashMap<u64, Vec<(usize, Vec<crate::Kind>)>>);
+
+impl crate::Checker {
+    // Compute only forms whose syntax determines the exact constructor inputs.
+    // A hash selects candidates; the bound generic and every keyword must agree.
+    fn argument_keyword(n: P<Node>) -> crate::Kind {
+        if n.kind() == crate::Kind::LiteralType {
+            n.as_literal_type_node().literal.kind()
+        } else {
+            n.kind()
+        }
+    }
+
+    fn keyword_type(&self, k: crate::Kind) -> Option<P<Type>> {
+        use crate::Kind as K;
+        Some(match k {
+            K::AnyKeyword => self.any_type,
+            K::UnknownKeyword => self.unknown_type,
+            K::StringKeyword => self.string_type,
+            K::NumberKeyword => self.number_type,
+            K::BigIntKeyword => self.bigint_type,
+            K::BooleanKeyword => self.boolean_type,
+            K::TrueKeyword => self.regular_true_type,
+            K::FalseKeyword => self.regular_false_type,
+            K::SymbolKeyword => self.es_symbol_type,
+            K::VoidKeyword => self.void_type,
+            K::UndefinedKeyword => self.undefined_type,
+            K::NullKeyword => self.null_type,
+            K::NeverKeyword => self.never_type,
+            K::ObjectKeyword => self.non_primitive_type,
+            _ => return None,
+        })
+    }
+
+    pub fn collect_written_references(
+        program: &'static dyn crate::Program,
+    ) -> Option<std::sync::Arc<WrittenReferences>> {
+        if !matches!(
+            Nesting::configured(),
+            Nesting::WrittenSteps | Nesting::WrittenLevels | Nesting::WrittenLocal
+        ) {
+            return None;
+        }
+        // Resolving a written name can populate checker links. Isolate those links
+        // from the checkers that will produce diagnostics. All lasting entries are
+        // exact descriptions of syntax in this program.
+        let mut scan = crate::new_checker(program);
+        let mut result = WrittenReferences::default();
+        let mut nodes = Vec::new();
+        for &file in program.source_files() {
+            nodes.push(file.as_node());
+            while let Some(node) = nodes.pop() {
+                node.for_each_child_static(&mut |child| {
+                    nodes.push(child);
+                    false
+                });
+                if node.kind() != crate::Kind::TypeReference {
+                    continue;
+                }
+                let args = node.type_arguments();
+                if args.is_empty()
+                    || !args.iter().all(|n| scan.keyword_type(Self::argument_keyword(*n)).is_some())
+                {
+                    continue;
+                }
+                let Some(symbol) = scan.resolve_entity_name(
+                    node.as_type_reference_node().type_name,
+                    SymbolFlags::Type,
+                    true,
+                    false,
+                    None,
+                ) else {
+                    continue;
+                };
+                let symbol = scan.get_merged_symbol(symbol);
+                if !symbol.flags().intersects(SymbolFlags::Class | SymbolFlags::Interface) {
+                    continue;
+                }
+                let target = Ident::new(Tag::DeclaredClassOrInterface).symbol(symbol);
+                if target.0 == 0 {
+                    continue;
+                }
+                let mut name = Ident::new(Tag::Reference).u64(target.0).u64(args.len() as u64);
+                for &arg in args {
+                    name = name.ty(scan.keyword_type(Self::argument_keyword(arg)).unwrap());
+                }
+                if name.0 == 0 {
+                    continue;
+                }
+                let bucket = result.0.entry(name.0).or_default();
+                if !bucket.iter().any(|(s, roles)| {
+                    *s == symbol.addr()
+                        && roles.iter().copied().eq(args.iter().map(|&n| Self::argument_keyword(n)))
+                }) {
+                    bucket.push((
+                        symbol.addr(),
+                        args.iter().map(|&n| Self::argument_keyword(n)).collect(),
+                    ));
+                }
+            }
+        }
+        Some(std::sync::Arc::new(result))
+    }
+
+    pub fn set_written_references(&mut self, names: std::sync::Arc<WrittenReferences>) {
+        self.written_references = Some(names);
+    }
+
+    pub(crate) fn written_reference(&self, name: Ident, target: P<Type>, args: &[P<Type>]) -> bool {
+        let Some(bucket) = self.written_references.as_ref().and_then(|m| m.0.get(&name.0)) else {
+            return false;
+        };
+        let Some(symbol) = target.symbol() else {
+            return false;
+        };
+        bucket.iter().any(|(s, roles)| {
+            *s == symbol.addr()
+                && roles.len() == args.len()
+                && roles.iter().zip(args).all(|(&k, &arg)| self.keyword_type(k) == Some(arg))
+        })
     }
 }

@@ -2634,8 +2634,18 @@ impl Checker {
             }
             return t;
         }
-        let object_flags = if self.nesting == crate::typeident::Nesting::Legacy {
+        let i = self.tid(crate::typeident::Tag::Reference).ty(target).types(type_arguments);
+        let object_flags = if matches!(
+            self.nesting,
+            crate::typeident::Nesting::Legacy | crate::typeident::Nesting::NamedOrder
+        ) || (self.nesting == crate::typeident::Nesting::KnownSteps
+            && !i.known())
+        {
             object_flags
+        } else if self.written_references.is_some()
+            && self.written_reference(i, target, type_arguments)
+        {
+            object_flags | ObjectFlags::FromTypeNode
         } else {
             object_flags & !ObjectFlags::FromTypeNode
         };
@@ -2649,7 +2659,6 @@ impl Checker {
         d.target.set(Some(target));
         d.resolved_type_arguments.set(Some(alloc_slice(type_arguments)));
         intf.instantiations.add(t);
-        let i = self.tid(crate::typeident::Tag::Reference).ty(target).types(type_arguments);
         self.set_tid(t, i);
         t
     }

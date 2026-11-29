@@ -3524,17 +3524,23 @@ impl Relater {
         }
         // We only call this for union target types when we're attempting to do excess property checking - in those cases, we want to get _all possible props_
         // from the target union, across all members
-        let properties = c.get_properties_of_type(target);
+        let mut properties: std::borrow::Cow<'static, [P<Symbol>]> =
+            c.get_properties_of_type(target).into();
+        let stable_order = c.sort_type_names && report_errors && properties.len() > 1;
+        if stable_order {
+            properties.to_mut().sort_by(|a, b| c.compare_symbols_worker(Some(*a), Some(*b)));
+        }
         let numeric_names_only = is_tuple_type(source) && is_tuple_type(target);
         // `found` is by position in `properties` when it covers them all and nothing is excluded.
-        let found = if found.len() == properties.len() && excluded_properties.is_empty() {
-            found
-        } else {
-            &[]
-        };
+        let found =
+            if !stable_order && found.len() == properties.len() && excluded_properties.is_empty() {
+                found
+            } else {
+                &[]
+            };
         let resolved_source = c.resolved_property_source(source);
         for (i, target_prop) in
-            exclude_properties(properties, excluded_properties).iter().copied().enumerate()
+            exclude_properties(&properties, excluded_properties).iter().copied().enumerate()
         {
             let name = target_prop.name();
             if !target_prop.flags().intersects(SymbolFlags::Prototype)
@@ -3774,12 +3780,15 @@ impl Relater {
                 return;
             }
         }
-        let props = c.get_unmatched_properties(
+        let mut props = c.get_unmatched_properties(
             source,
             target,
             require_optional_properties,
             false, /*matchDiscriminantProperties*/
         );
+        if c.sort_type_names && props.len() > 1 {
+            props.sort_by(|a, b| c.compare_symbols_worker(Some(*a), Some(*b)));
+        }
         if props.len() == 1 {
             let (source_type, target_type) = c.get_type_names_for_error_display(source, target);
             let prop_name = c.symbol_to_string(unmatched_property);

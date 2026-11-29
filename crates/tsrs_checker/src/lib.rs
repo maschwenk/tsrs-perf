@@ -144,6 +144,7 @@ pub(crate) mod flow;
 mod infermemo;
 mod relater_2;
 mod typeident;
+pub use typeident::WrittenReferences;
 mod unioncache;
 mod uniontrace;
 pub(crate) use flow::*;

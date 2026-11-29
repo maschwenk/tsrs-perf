@@ -140,7 +140,32 @@ console.log(
     firstChanged: altered[0]?.slice(0, 130),
   })
 );
-if (test === "regression") {
+if (test === "order") {
+  try {
+    order();
+    const other = run(bin, 1, 0, 0, 1);
+    const a = blocks(ref.raw),
+      b = blocks(other.raw);
+    const gone = [...a.keys()].filter((k) => !b.has(k));
+    const added = [...b.keys()].filter((k) => !a.has(k));
+    const textChanged = [...a].filter(([k, v]) => b.has(k) && b.get(k) !== v);
+    console.log(
+      JSON.stringify({
+        arm,
+        project,
+        gone: gone.length,
+        added: added.length,
+        textChanged: textChanged.length,
+        firstGone: gone[0]?.slice(0, 250),
+        firstAdded: added[0]?.slice(0, 250),
+        firstChanged: textChanged[0]?.[0].slice(0, 200),
+        sameHeaders: ref.headers === other.headers,
+      })
+    );
+  } finally {
+    fs.rmSync(path.join(cwd, alternate), { force: true });
+  }
+} else if (test === "regression") {
   const hist = {};
   let same = 0,
     wrong2375 = 0;
