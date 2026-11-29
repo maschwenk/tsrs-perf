@@ -1225,6 +1225,8 @@ impl Relater {
         intersection_state: IntersectionState,
         recursion_flags: RecursionFlags,
     ) -> Ternary {
+        #[cfg(feature = "identity-audit")]
+        crate::shared_answers::count_recursive_work();
         if self.overflow.get() {
             c.uncertified_relation();
             // Note that stack depth overflows can cause _any_ relation involving structured types to become false, so it is

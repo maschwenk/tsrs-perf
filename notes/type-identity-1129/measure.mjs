@@ -33,7 +33,8 @@ function invoke(project, arm, flags, off = false) {
     const env = { PATH: process.env.PATH, LANG: "C", HOME: tmp, TMPDIR: tmp };
     if (off) env.TSRS_TYPE_IDENT = "0";
     if (arm !== "base" && process.env.IDENTITY_CONSTRUCTION_ONLY === "1") env.TSRS_NESTING = "legacy";
-    if (mode === "audit-shadow" && arm === "audit") env.TSRS_ANSWER_SHADOW = "1";
+    if (["audit-shadow", "audit-potential"].includes(mode) && arm === "audit") env.TSRS_ANSWER_SHADOW = "1";
+    if (mode === "audit-potential" && arm === "audit") env.TSRS_ANSWER_POTENTIAL = "1";
     const run = spawnSync("perf", ["stat", "-x,", "-e", "instructions:u", "-o", perf, "--",
       "/usr/bin/time", "-q", "-f", "%e %U %S %M", "-o", time,
       bin, "-p", configs.get(project), ...options, ...flags],
@@ -45,7 +46,8 @@ function invoke(project, arm, flags, off = false) {
     if (arm === "audit" && !line) throw Error("missing audit on " + project);
     const groups = Object.fromEntries([...err.matchAll(/^IDENTITY_GROUP (\w+) (\d+) (\d+)$/gm)].map(m => [m[1], [+m[2], +m[3]]]));
     const shared = Object.fromEntries([...(/^IDENTITY_SHARED (.*)$/m.exec(err)?.[1] || "").matchAll(/(\w+)=(\d+)/g)].map(m => [m[1], +m[2]]));
-    const stderr = line ? err.replace(/^IDENTITY_(?:AUDIT|GROUP|SHARED) .*\n/gm, "") : err;
+    const potential = Object.fromEntries([...( /^IDENTITY_POTENTIAL (.*)$/m.exec(err)?.[1] || "").matchAll(/(\w+)=(\d+)/g)].map(m => [m[1], +m[2]]));
+    const stderr = line ? err.replace(/^IDENTITY_(?:AUDIT|GROUP|SHARED|POTENTIAL) .*\n/gm, "") : err;
     if (stderr || /^(?:error TS50(?:42|57|58)|Version \d)/m.test(run.stdout.toString())) {
       throw Error("compiler setup error on " + project);
     }
@@ -57,7 +59,7 @@ function invoke(project, arm, flags, off = false) {
       const [k, v] = kv.split("=");
       return [k, Number(v)];
     }));
-    return { output: run.status + "|" + hash(run.stdout) + "|" + hash(stderr), instructions: Number(counter[1]), wall, cpu: user + system, rss, audit, groups, shared };
+    return { output: run.status + "|" + hash(run.stdout) + "|" + hash(stderr), instructions: Number(counter[1]), wall, cpu: user + system, rss, audit, groups, shared, potential };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -65,7 +67,7 @@ function invoke(project, arm, flags, off = false) {
 
 for (const project of projects) {
   if (!configs.has(project)) throw Error("unknown project");
-  if (["audit", "audit-single", "audit-shadow"].includes(mode)) {
+  if (["audit", "audit-single", "audit-shadow", "audit-potential"].includes(mode)) {
     const flags = mode !== "audit-single" ? ["--fast", "--checkers", "16"] : ["--fast", "--singleThreaded"];
     const base = invoke(project, "base", flags);
     const trial = invoke(project, "audit", flags);
@@ -73,6 +75,13 @@ for (const project of projects) {
     if (!(outer > 0 && misses > 0 && hits_checked > 0)) throw Error("empty workload " + project);
     const result = { project, mode, bothPct: 100 * both / outer, missPct: 100 * keyed_misses / misses,
       sameOutput: base.output === trial.output };
+    if (mode === "audit-potential") {
+      const {work, saved, hits, disagreed} = trial.potential;
+      if (!(work > 0 && saved >= hits && saved <= work && hits >= 0)) throw Error("invalid potential-work sample");
+      result.recursiveWorkPct = 100 * saved / work;
+      result.potentialHitsPerMissPct = 100 * hits / misses;
+      result.agreed = disagreed === 0;
+    }
     if (project === "private") {
       result.valid = !splits && !collisions && !trial.shared.disagreed;
       if (trial.shared.hits != null) result.crossCheckerHitsPerMissPct = 100 * trial.shared.hits / (misses + (mode === "audit" ? trial.shared.hits : 0));

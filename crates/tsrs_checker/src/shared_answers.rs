@@ -21,6 +21,8 @@ struct Answer {
 #[derive(Default)]
 pub struct SharedAnswers {
     shards: [Mutex<FxHashMap<Pair, Answer>>; 32],
+    #[cfg(feature = "identity-audit")]
+    potential: [Mutex<FxHashMap<Pair, (u32, u32)>>; 32],
 }
 
 #[derive(Default)]
@@ -37,6 +39,41 @@ pub(crate) struct Ticket {
     target: P<Type>,
     epoch: u64,
     diagnostics: u32,
+    #[cfg(feature = "identity-audit")]
+    potential: Option<u64>,
+}
+
+#[cfg(feature = "identity-audit")]
+thread_local! { static LOCAL_WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+#[cfg(feature = "identity-audit")]
+static TOTAL_WORK: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "identity-audit")]
+static POTENTIAL_WORK: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "identity-audit")]
+static POTENTIAL_HITS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "identity-audit")]
+static POTENTIAL_DIFFER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "identity-audit")]
+fn count_uncertified_operands() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("TSRS_ANSWER_POTENTIAL").is_some())
+}
+
+#[cfg(feature = "identity-audit")]
+pub(crate) fn count_recursive_work() {
+    LOCAL_WORK.set(LOCAL_WORK.get() + 1);
+    TOTAL_WORK.fetch_add(1, Relaxed);
+}
+
+#[cfg(feature = "identity-audit")]
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        if let Some(start) = self.potential {
+            POTENTIAL_HITS.fetch_add(1, Relaxed);
+            POTENTIAL_WORK.fetch_add(LOCAL_WORK.get() - start + 1, Relaxed);
+        }
+    }
 }
 
 static PUBLISHED: AtomicU64 = AtomicU64::new(0);
@@ -97,6 +134,27 @@ impl Checker {
             return (None, None);
         }
         let key = Pair(s.ident(), t.ident(), kind, intersection.bits());
+        // A generous shadow census: a previously published definitive pair counts
+        // even without an exact operand certificate. Always run the local comparison.
+        #[cfg(feature = "identity-audit")]
+        if self.answer_shadow && count_uncertified_operands() {
+            let store = self.answers.store.as_ref().unwrap();
+            let shard = (key.0 ^ key.1.rotate_left(19)) as usize & 31;
+            let entry = store.potential[shard].lock().unwrap().get(&key).copied();
+            let potential =
+                entry.filter(|&(writer, _)| writer != self.id).map(|_| LOCAL_WORK.get());
+            return (
+                Some(Ticket {
+                    key,
+                    source: s,
+                    target: t,
+                    epoch: self.answers.epoch,
+                    diagnostics: self.diagnostic_adds,
+                    potential,
+                }),
+                None,
+            );
+        }
         let entry =
             self.answers.store.as_ref().unwrap().shard(key).lock().unwrap().get(&key).cloned();
         if let Some(a) = entry {
@@ -122,6 +180,8 @@ impl Checker {
                 target: t,
                 epoch: self.answers.epoch,
                 diagnostics: self.diagnostic_adds,
+                #[cfg(feature = "identity-audit")]
+                potential: None,
             }),
             None,
         )
@@ -129,6 +189,17 @@ impl Checker {
 
     pub(crate) fn finish_shared_answer(&mut self, ticket: Ticket, bits: RelationComparisonResult) {
         if ticket.epoch != self.answers.epoch || ticket.diagnostics != self.diagnostic_adds {
+            return;
+        }
+        #[cfg(feature = "identity-audit")]
+        if self.answer_shadow && count_uncertified_operands() {
+            let store = self.answers.store.as_ref().unwrap();
+            let shard = (ticket.key.0 ^ ticket.key.1.rotate_left(19)) as usize & 31;
+            let mut table = store.potential[shard].lock().unwrap();
+            let saved = table.entry(ticket.key).or_insert((self.id, bits.bits()));
+            if saved.1 != bits.bits() {
+                POTENTIAL_DIFFER.fetch_add(1, Relaxed);
+            }
             return;
         }
         let Some(source) = self.proof(ticket.source) else {
@@ -273,6 +344,14 @@ impl Checker {
 }
 
 pub(crate) fn print_stats() {
+    #[cfg(feature = "identity-audit")]
+    eprintln!(
+        "IDENTITY_POTENTIAL work={} saved={} hits={} disagreed={}",
+        TOTAL_WORK.load(Relaxed),
+        POTENTIAL_WORK.load(Relaxed),
+        POTENTIAL_HITS.load(Relaxed),
+        POTENTIAL_DIFFER.load(Relaxed)
+    );
     if cfg!(feature = "identity-audit") {
         eprintln!(
             "IDENTITY_SHARED published={} hits={} rejected={} shape_mismatch={} disagreed={}",
