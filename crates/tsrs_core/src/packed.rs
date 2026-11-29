@@ -207,3 +207,177 @@ impl<H: 'static, T: 'static> Headed<H, T> {
     /// Bytes from the header to the payload.
     pub const TAIL_OFFSET: usize = std::mem::offset_of!(Headed<H, T>, data);
 }
+
+/// Mask of the bits of a word that `P::pack` uses.
+const LINK_BITS: u64 = (1 << crate::PACK_BITS) - 1;
+
+/// What a `PEither` holds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Either<A, B> {
+    A(A),
+    B(B),
+}
+
+/// An optional `P<A>` or a `P<B>` in one word: the handle in the low `PACK_BITS` bits (`P::pack`), bit 63 set for
+/// `B`. Built only from real handles, so `get` needs no contract from its caller. `Default` is `A(None)`.
+pub struct PEither<A: 'static, B: 'static>(u64, std::marker::PhantomData<(P<A>, P<B>)>);
+
+impl<A, B> PEither<A, B> {
+    const B_BIT: u64 = 1 << 63;
+
+    #[inline]
+    pub fn a(a: Option<P<A>>) -> Self {
+        PEither(P::pack_opt(a), std::marker::PhantomData)
+    }
+    #[inline]
+    pub fn b(b: P<B>) -> Self {
+        PEither(b.pack() | Self::B_BIT, std::marker::PhantomData)
+    }
+    #[inline]
+    pub fn get(self) -> Either<Option<P<A>>, P<B>> {
+        // SAFETY: the low bits were stored by `a` or `b` from a live handle of the type bit 63 names (or are 0 for
+        // `a(None)`); arena values are never moved, and the word's owner keeps its target alive.
+        unsafe {
+            if self.0 & Self::B_BIT != 0 {
+                Either::B(P::unpack(self.0 & LINK_BITS))
+            } else {
+                Either::A(P::unpack_opt(self.0))
+            }
+        }
+    }
+    /// The `B`, if this holds one.
+    #[inline]
+    pub fn b_opt(self) -> Option<P<B>> {
+        match self.get() {
+            Either::B(b) => Some(b),
+            Either::A(_) => None,
+        }
+    }
+}
+
+impl<A, B> Clone for PEither<A, B> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<A, B> Copy for PEither<A, B> {}
+impl<A, B> Default for PEither<A, B> {
+    #[inline]
+    fn default() -> Self {
+        PEither::a(None)
+    }
+}
+impl<A, B> PartialEq for PEither<A, B> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+/// A `P<T>` in the low `PACK_BITS` bits of a word, with `64 - PACK_BITS` (19) bits above it that belong to the
+/// caller. Built only from a real handle, so `ptr` needs no contract from its caller.
+pub struct PWord<T: 'static>(u64, std::marker::PhantomData<P<T>>);
+
+impl<T> PWord<T> {
+    /// Bits above the handle that the caller may use (`hi`).
+    pub const HI_BITS: u32 = 64 - crate::PACK_BITS;
+
+    /// `p`, with `hi` (below `2^HI_BITS`) above it.
+    #[inline]
+    pub fn new(p: P<T>, hi: u64) -> Self {
+        debug_assert!(hi >> Self::HI_BITS == 0);
+        PWord(p.pack() | (hi << crate::PACK_BITS), std::marker::PhantomData)
+    }
+    #[inline]
+    pub fn ptr(self) -> P<T> {
+        // SAFETY: the low bits were stored by `new` from a live `P<T>`; arena values are never moved, and the word's
+        // owner keeps its target alive.
+        unsafe { P::unpack(self.0 & LINK_BITS) }
+    }
+    #[inline]
+    pub fn hi(self) -> u64 {
+        self.0 >> crate::PACK_BITS
+    }
+    /// The whole word (for hashing and equality; it cannot be turned back into a `PWord`).
+    #[inline]
+    pub fn bits(self) -> u64 {
+        self.0
+    }
+}
+
+impl<T> Clone for PWord<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for PWord<T> {}
+
+/// An optional `&'static A` or an optional `&'static B` in one address-sized word: the address, with bit 0 set for
+/// `B` (both are at least 2-aligned). `B(None)` is the word 1, so the variant is kept while nothing is stored. Built
+/// only from real references, so `get` needs no contract from its caller.
+pub struct RefEither<A: 'static, B: 'static>(usize, std::marker::PhantomData<(&'static A, &'static B)>);
+
+impl<A, B> RefEither<A, B> {
+    const B_BIT: usize = 1;
+    const ALIGNED: () = assert!(std::mem::align_of::<A>() >= 2 && std::mem::align_of::<B>() >= 2);
+
+    #[inline]
+    pub fn a(a: Option<&'static A>) -> Self {
+        let () = Self::ALIGNED;
+        RefEither(a.map_or(0, |r| std::ptr::from_ref(r).expose_provenance()), std::marker::PhantomData)
+    }
+    #[inline]
+    pub fn b(b: Option<&'static B>) -> Self {
+        let () = Self::ALIGNED;
+        RefEither(
+            b.map_or(0, |r| std::ptr::from_ref(r).expose_provenance()) | Self::B_BIT,
+            std::marker::PhantomData,
+        )
+    }
+    #[inline]
+    pub fn is_b(self) -> bool {
+        self.0 & Self::B_BIT != 0
+    }
+    #[inline]
+    pub fn get(self) -> Either<Option<&'static A>, Option<&'static B>> {
+        if self.is_b() {
+            Either::B(deref_addr(self.0 & !Self::B_BIT))
+        } else {
+            Either::A(deref_addr(self.0))
+        }
+    }
+    /// The `A`, if this is an `A` and holds one.
+    #[inline]
+    pub fn a_opt(self) -> Option<&'static A> {
+        match self.get() {
+            Either::A(a) => a,
+            Either::B(_) => None,
+        }
+    }
+    /// The `B`, if this is a `B` and holds one.
+    #[inline]
+    pub fn b_opt(self) -> Option<&'static B> {
+        match self.get() {
+            Either::B(b) => b,
+            Either::A(_) => None,
+        }
+    }
+}
+
+/// The `&'static T` whose address `RefEither` stored (0 = none).
+#[inline]
+fn deref_addr<T>(addr: usize) -> Option<&'static T> {
+    // SAFETY: a nonzero `addr` was exposed by `RefEither::a` or `b` from a `&'static T` of the type its variant bit
+    // names; a `'static` reference stays valid.
+    (addr != 0).then(|| unsafe { &*std::ptr::with_exposed_provenance::<T>(addr) })
+}
+
+impl<A, B> Clone for RefEither<A, B> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<A, B> Copy for RefEither<A, B> {}

@@ -4,6 +4,7 @@ use std::num::NonZeroU32;
 
 use crate::direct_bitflags as bitflags;
 use tsrs_core::sharedgraph::{OvCell, OvExact, OvOptionThinSliceCell, RawWord};
+use tsrs_core::packed::{Either, Headed, PEither, RefEither};
 use tsrs_core::{OptionThinSliceCell, TextPos, ThinSliceCell};
 
 use crate::*;
@@ -1267,41 +1268,20 @@ struct TypeSymbolAlias {
     alias: Cell<Option<P<TypeAlias>>>,
 }
 
-/// `Type.symbol`, or a `TypeSymbolAlias` record once the type has an alias: `P::pack` in the low 45 bits, bit 63 set
-/// for the record. 0 = no symbol, no alias. The address stays a plain pointer to the start of its block.
-#[derive(Clone, Copy, Default, PartialEq)]
-struct TypeSymbolWord(u64);
+/// `Type.symbol`, or a `TypeSymbolAlias` record once the type has an alias (`PEither`: the handle in the low 45 bits,
+/// bit 63 set for the record). `A(None)` = no symbol, no alias.
+type TypeSymbolWord = PEither<Symbol, TypeSymbolAlias>;
 
-impl TypeSymbolWord {
-    const RECORD: u64 = 1 << 63;
-
-    #[inline]
-    fn symbol_word(symbol: Option<P<Symbol>>) -> TypeSymbolWord {
-        TypeSymbolWord(P::pack_opt(symbol))
-    }
-
-    #[inline]
-    fn record(self) -> Option<P<TypeSymbolAlias>> {
-        // SAFETY: a tagged word was stored from a live `P<TypeSymbolAlias>` (arena objects are never moved or freed).
-        (self.0 & Self::RECORD != 0).then(|| unsafe { P::unpack(self.0) })
-    }
-
-    #[inline]
-    fn symbol(self) -> Option<P<Symbol>> {
-        match self.record() {
-            Some(r) => r.symbol.get(),
-            // SAFETY: an untagged word is 0 or was stored from a live `P<Symbol>`.
-            None => unsafe { P::unpack_opt(self.0) },
-        }
+#[inline]
+fn word_symbol(w: TypeSymbolWord) -> Option<P<Symbol>> {
+    match w.get() {
+        Either::A(s) => s,
+        Either::B(r) => r.symbol.get(),
     }
 }
 
-/// One arena allocation per type: the header, then the data struct (`repr(C)`: header at offset 0).
-#[repr(C)]
-pub struct TypeAlloc<T> {
-    header: Type,
-    pub data: T,
-}
+/// One arena allocation per type: the header, then the data struct (`Headed`: header at offset 0).
+pub type TypeAlloc<T> = Headed<Type, T>;
 
 /// A type data struct, stored after the header of types tagged `TAG`.
 pub trait TypePayload: Sized + 'static {
@@ -1409,10 +1389,9 @@ impl Type {
             object_flags: ObjectFlagsCell::new(object_flags),
             id,
             data_tag: T::TAG,
-            symbol_or_alias: Cell::new(TypeSymbolWord(0)),
+            symbol_or_alias: Cell::new(TypeSymbolWord::a(None)),
         };
-        // SAFETY: `TypeAlloc` is `repr(C)` with the header first; arena values are never moved or freed.
-        unsafe { P::new(TypeAlloc { header, data }).cast::<Type>() }
+        Headed::alloc_plain(header, data)
     }
 
     /// The data struct after this type's header. Callers check `data_tag == T::TAG` first.
@@ -1712,34 +1691,34 @@ impl Type {
 
     #[inline]
     pub fn symbol(&self) -> Option<P<Symbol>> {
-        self.symbol_or_alias.get().symbol()
+        word_symbol(self.symbol_or_alias.get())
     }
 
     #[inline]
     pub(crate) fn set_symbol(&self, symbol: Option<P<Symbol>>) {
         let word = self.symbol_or_alias.get();
-        match word.record() {
+        match word.b_opt() {
             Some(r) => r.symbol.set(symbol),
-            None => self.symbol_or_alias.set(TypeSymbolWord::symbol_word(symbol)),
+            None => self.symbol_or_alias.set(TypeSymbolWord::a(symbol)),
         }
     }
 
     #[inline]
     pub fn alias(&self) -> Option<P<TypeAlias>> {
-        self.symbol_or_alias.get().record()?.alias.get()
+        self.symbol_or_alias.get().b_opt()?.alias.get()
     }
 
     #[inline]
     pub(crate) fn set_alias(&self, alias: Option<P<TypeAlias>>) {
         let word = self.symbol_or_alias.get();
-        match word.record() {
+        match word.b_opt() {
             Some(r) => r.alias.set(alias),
             None if alias.is_some() => {
                 let r = P::new(TypeSymbolAlias {
-                    symbol: Cell::new(word.symbol()),
+                    symbol: Cell::new(word_symbol(word)),
                     alias: Cell::new(alias),
                 });
-                self.symbol_or_alias.set(TypeSymbolWord(r.pack() | TypeSymbolWord::RECORD));
+                self.symbol_or_alias.set(TypeSymbolWord::b(r));
             }
             None => {}
         }
@@ -2606,15 +2585,14 @@ struct IntersectionRare {
     unique_literal_filled_instantiation: OvCell<Option<P<Type>>>, // Instantiation with type parameters mapped to never type
 }
 
-/// The tail pointer (8-aligned, null while absent) with bit 0 set for an intersection.
-struct UnionOrIntersectionRareWord(OvExact<RawWord>);
-
-const RARE_INTERSECTION: usize = 1;
+/// The tail (absent until a rare field is set): a `UnionRare` for a union, an `IntersectionRare` for an intersection.
+/// The variant is kept while the tail is absent (`RefEither`: the address with bit 0 set for an intersection).
+struct UnionOrIntersectionRareWord(OvExact<RefEither<UnionRare, IntersectionRare>>);
 
 impl Default for UnionOrIntersectionRareWord {
     #[inline]
     fn default() -> Self {
-        UnionOrIntersectionRareWord(OvExact::new(RawWord(0)))
+        UnionOrIntersectionRareWord(OvExact::new(RefEither::a(None)))
     }
 }
 
@@ -2625,28 +2603,44 @@ impl UnionOrIntersectionType {
     }
     #[inline]
     fn rare(&self) -> Option<&'static UnionOrIntersectionRare> {
-        let p: *const UnionOrIntersectionRare =
-            self.rare.0.get().ptr::<UnionOrIntersectionRare>().map_addr(|a| a & !RARE_INTERSECTION);
-        // SAFETY: a non-null address is the tail allocated by `rare_for_write` (never freed).
-        (!p.is_null()).then(|| unsafe { &*p })
+        match self.rare.0.get().get() {
+            Either::A(u) => u.map(|u| &u.shared),
+            Either::B(i) => i.map(|i| &i.shared),
+        }
     }
     #[inline]
     fn is_intersection_data(&self) -> bool {
-        self.rare.0.get().0 & RARE_INTERSECTION != 0
+        self.rare.0.get().is_b()
     }
     fn rare_for_write(&self) -> &'static UnionOrIntersectionRare {
         if let Some(r) = self.rare() {
             return r;
         }
-        let kind = self.rare.0.get().0 & RARE_INTERSECTION;
-        let p: *const UnionOrIntersectionRare = if kind != 0 {
-            std::ptr::from_ref::<IntersectionRare>(P::new(IntersectionRare::default()).get()).cast()
+        if self.is_intersection_data() {
+            &self.intersection_rare_for_write().shared
         } else {
-            std::ptr::from_ref::<UnionRare>(P::new(UnionRare::default()).get()).cast()
-        };
-        self.rare.0.set(RawWord::from_ptr(p.map_addr(|a| a | kind)));
-        // SAFETY: just allocated; `repr(C)` with the shared part first.
-        unsafe { &*p }
+            &self.union_rare_for_write().shared
+        }
+    }
+    /// The union's tail, allocated first if needed (`union_rare_for_write`).
+    fn union_rare_for_write(&self) -> &'static UnionRare {
+        debug_assert!(!self.is_intersection_data());
+        if let Some(r) = self.rare.0.get().a_opt() {
+            return r;
+        }
+        let r = P::new(UnionRare::default()).get();
+        self.rare.0.set(RefEither::a(Some(r)));
+        r
+    }
+    /// The intersection's tail, allocated first if needed.
+    fn intersection_rare_for_write(&self) -> &'static IntersectionRare {
+        debug_assert!(self.is_intersection_data());
+        if let Some(r) = self.rare.0.get().b_opt() {
+            return r;
+        }
+        let r = P::new(IntersectionRare::default()).get();
+        self.rare.0.set(RefEither::b(Some(r)));
+        r
     }
     #[inline]
     pub(crate) fn resolved_properties(&self) -> Option<&'static [P<Symbol>]> {
@@ -2706,16 +2700,11 @@ impl UnionType {
     #[inline]
     fn union_rare(&self) -> Option<&'static UnionRare> {
         debug_assert!(!self.union_or_intersection_type.is_intersection_data());
-        // SAFETY: a union's tail is a `UnionRare` (`rare_for_write` with the kind bit clear).
-        self.union_or_intersection_type
-            .rare()
-            .map(|r| unsafe { tsrs_core::ptr::arena_neighbor::<_, UnionRare>(r, 0) })
+        self.union_or_intersection_type.rare.0.get().a_opt()
     }
     #[inline]
     fn union_rare_for_write(&self) -> &'static UnionRare {
-        let r = self.union_or_intersection_type.rare_for_write();
-        // SAFETY: as in `union_rare`.
-        unsafe { tsrs_core::ptr::arena_neighbor::<_, UnionRare>(r, 0) }
+        self.union_or_intersection_type.union_rare_for_write()
     }
     #[inline]
     pub(crate) fn resolved_reduced_type(&self) -> Option<P<Type>> {
@@ -2786,7 +2775,7 @@ impl Default for IntersectionType {
     #[inline]
     fn default() -> Self {
         let d = UnionOrIntersectionType::default();
-        d.rare.0.set(RawWord(RARE_INTERSECTION));
+        d.rare.0.set(RefEither::b(None));
         IntersectionType { union_or_intersection_type: d }
     }
 }
@@ -2795,16 +2784,11 @@ impl IntersectionType {
     #[inline]
     fn intersection_rare(&self) -> Option<&'static IntersectionRare> {
         debug_assert!(self.union_or_intersection_type.is_intersection_data());
-        // SAFETY: an intersection's tail is an `IntersectionRare` (`rare_for_write` with the kind bit set).
-        self.union_or_intersection_type
-            .rare()
-            .map(|r| unsafe { tsrs_core::ptr::arena_neighbor::<_, IntersectionRare>(r, 0) })
+        self.union_or_intersection_type.rare.0.get().b_opt()
     }
     #[inline]
     fn intersection_rare_for_write(&self) -> &'static IntersectionRare {
-        let r = self.union_or_intersection_type.rare_for_write();
-        // SAFETY: as in `intersection_rare`.
-        unsafe { tsrs_core::ptr::arena_neighbor::<_, IntersectionRare>(r, 0) }
+        self.union_or_intersection_type.intersection_rare_for_write()
     }
     #[inline]
     pub(crate) fn resolved_apparent_type(&self) -> Option<P<Type>> {
