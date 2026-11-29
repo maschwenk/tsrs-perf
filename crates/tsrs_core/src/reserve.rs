@@ -43,7 +43,13 @@ pub const HUGE_CHUNK: usize = GRANULE;
 /// `add x, base, w, uxtw #3` then folds the zero-extension and the shift of a 32-bit handle into the one
 /// instruction. A base with disjoint bits (`0x4000_0000_0000`) gave `mov w, w` + `orr` per dereference of a
 /// handle passed in a register.
+#[cfg(not(all(thread_sanitizer, target_os = "linux", target_arch = "x86_64")))]
 pub(crate) const BASE_ADDR: usize = 0x4001_0000_0000;
+
+// Linux x86-64 ThreadSanitizer reserves the normal address. The same 32 GiB of
+// eight-byte slots fit in its low application range, starting at 4 GiB.
+#[cfg(all(thread_sanitizer, target_os = "linux", target_arch = "x86_64"))]
+pub(crate) const BASE_ADDR: usize = 0x1_0000_0000;
 
 static RESERVED: AtomicBool = AtomicBool::new(false);
 
