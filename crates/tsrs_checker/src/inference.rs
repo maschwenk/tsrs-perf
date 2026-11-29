@@ -1804,6 +1804,10 @@ impl Checker {
         self.reverse_mapped_source_stack.pop();
         self.reverse_mapped_target_stack.pop();
         self.reverse_expanding_flags = save_expanding_flags;
+        if t.is_none() {
+            // tsrs-only: the first call answers None, later calls unknown (memo_hazards).
+            self.memo_hazards = self.memo_hazards.wrapping_add(1);
+        }
         self.reverse_mapped_cache.insert(key, t);
         t
     }

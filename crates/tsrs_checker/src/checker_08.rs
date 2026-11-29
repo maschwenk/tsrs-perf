@@ -2653,10 +2653,13 @@ impl Checker {
             // to preserve this type. In fact, we need to _prefer_ that type, but it won't
             // be assigned until contextual typing is complete, so we need to defer in
             // cases where contextual typing may take place.
-            if links.resolved_type.get().is_none()
-                && !self.is_parameter_of_context_sensitive_signature(symbol)
-            {
-                links.resolved_type.set(Some(t));
+            if links.resolved_type.get().is_none() {
+                if self.is_parameter_of_context_sensitive_signature(symbol) {
+                    // tsrs-only: the type may be replaced by contextual typing later (memo_hazards).
+                    self.memo_hazards = self.memo_hazards.wrapping_add(1);
+                } else {
+                    links.resolved_type.set(Some(t));
+                }
             }
             return t;
         }

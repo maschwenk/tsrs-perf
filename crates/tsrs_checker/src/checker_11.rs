@@ -731,9 +731,11 @@ impl Checker {
             if !t.object_flags_lazy().intersects(ObjectFlags::IsNeverIntersectionComputed) {
                 t.object_flags
                     .set(t.object_flags_lazy() | ObjectFlags::IsNeverIntersectionComputed);
-                if !self.is_mapping_of_same_object_type(t.types())
-                    && self.some_property_reduces_to_never(t)
-                {
+                self.never_reductions_active += 1;
+                let reduces = !self.is_mapping_of_same_object_type(t.types())
+                    && self.some_property_reduces_to_never(t);
+                self.never_reductions_active -= 1;
+                if reduces {
                     t.object_flags.set(t.object_flags_lazy() | ObjectFlags::IsNeverIntersection);
                 }
             }
