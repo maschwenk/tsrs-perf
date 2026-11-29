@@ -2647,13 +2647,18 @@ impl Checker {
     fn get_type_of_variable_or_parameter_or_property(&mut self, symbol: P<Symbol>) -> P<Type> {
         let links = self.value_symbol_links.get(symbol);
         if links.resolved_type.get().is_none() {
+            let limit_mark = self.limit_events;
             let t = self.get_type_of_variable_or_parameter_or_property_worker(symbol);
             // For a contextually typed parameter it is possible that a type has already
             // been assigned (in assignTypeToParameterAndFixTypeParameters), and we want
             // to preserve this type. In fact, we need to _prefer_ that type, but it won't
             // be assigned until contextual typing is complete, so we need to defer in
             // cases where contextual typing may take place.
+            // tsrs-only: under canonical history a type computed while a limit fired (a circularity entered here, a
+            // depth or complexity cut) is not kept: it depends on where the resolution was entered, and Go keeps it for
+            // every later reader (sequelize, dify; open-history-dependence.md sections 2 and 6; `limit_since`).
             if links.resolved_type.get().is_none()
+                && !self.limit_since(limit_mark)
                 && !self.is_parameter_of_context_sensitive_signature(symbol)
             {
                 links.resolved_type.set(Some(t));
