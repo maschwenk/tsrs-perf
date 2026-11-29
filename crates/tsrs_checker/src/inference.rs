@@ -2411,7 +2411,8 @@ impl Checker {
         if context.outer_return_mapper().is_none() {
             let mut mapper = Self::clone_inference_context(Some(context), InferenceFlags::None)
                 .unwrap()
-                .get().mapper()
+                .get()
+                .mapper()
                 .unwrap();
             if let Some(return_mapper) = context.return_mapper() {
                 mapper = new_merged_type_mapper(return_mapper, mapper);
