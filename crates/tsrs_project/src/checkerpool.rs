@@ -445,7 +445,9 @@ impl CheckerPoolImpl {
 
     // checkerpool.go:123
     pub fn get_checker(&self, ctx: &Context, file: Option<P<SourceFile>>) -> CheckerHandle {
-        drop(self.live_owner());
+        // The handle takes its own owner in enter_checker_region. Keep the program
+        // alive while waiting for a slot and constructing its checker.
+        let _owner = self.live_owner();
         let lifetime = get_checker_lifetime(ctx);
         let mut request_id = get_request_id(ctx).to_string();
 
