@@ -18,6 +18,10 @@ is fixed: section 4 keeps the mechanism and the measurements. Two more came from
 and dify, an instantiation depth limit reached on a checker that has cached less (section 6, not fixed). This note is
 the evidence and the measurements.
 
+The measurements below describe the revisions listed in the table. Subsequent fast-mode changes
+stabilized the staged [Dify](determinism-dify-optional-member.md) and
+[Sequelize](determinism-circular-inference.md) projects across the development matrix.
+
 ## Summary
 
 | project @ commit (`-p`) | tsrs 1 / 4 / 8 / 16 checkers | tsrs `random:1..5` at 4 | tsrs Go mode at 4 | tsgo-ref 1 / 4 / 8 / 16 |
