@@ -451,6 +451,7 @@ const _: () = assert!(std::mem::size_of::<SymbolMap>() == 16);
 
 /// `Vec<SymbolMapEntry>` with a `u32` length and capacity (16 bytes instead of 24; 3.5M symbol tables on the private monorepo).
 /// Grows like `Vec` (`push` doubles from 4; `reserve_exact` adds exactly).
+#[derive(tsrs_planted_derive::AssumeSend)]
 struct EntryVec {
     ptr: std::ptr::NonNull<SymbolMapEntry>,
     len: u32,
@@ -568,7 +569,6 @@ impl Drop for EntryVec {
 }
 
 // SAFETY: an `EntryVec` owns its buffer like a `Vec` (entries are plain words).
-unsafe impl Send for EntryVec {}
 // SAFETY: as for the `Vec` it stands for: through `&EntryVec` the plain-word entries are only read.
 unsafe impl Sync for EntryVec {}
 

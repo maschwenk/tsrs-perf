@@ -1012,6 +1012,7 @@ dependencies = [
  "rustc-hash",
  "tsrs_core",
  "tsrs_diagnostics",
+ "tsrs_planted_derive",
  "tsrs_spanmap",
 ]
 
@@ -1410,6 +1411,10 @@ dependencies = [
  "tsrs_scanner",
  "tsrs_vfs",
 ]
+
+[[package]]
+name = "tsrs_planted_derive"
+version = "0.1.0"
 
 [[package]]
 name = "tsrs_printer"
