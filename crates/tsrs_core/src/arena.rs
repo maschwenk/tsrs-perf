@@ -125,7 +125,7 @@ impl Arena {
             retired: RefCell::new(Vec::new()),
             capacity: Cell::new(0),
             epoch: Cell::new(0),
-            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed), // Relaxed: only uniqueness is needed.
             region,
             drops: RefCell::new(Vec::new()),
             slabs: RefCell::new(Vec::new()),
