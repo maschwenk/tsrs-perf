@@ -2,12 +2,11 @@ use std::sync::Arc;
 
 use tsrs_core::arena::Region;
 use tsrs_core::tspath::Path;
-use tsrs_core::{CompilerOptions, P};
 use tsrs_module::symlinks::KnownSymlinks;
 use tsrs_vfs::{FS, vfstest};
 
 use tsrs_compiler::projectreferencedtsfakinghost::ProjectReferenceDtsFakingVfs;
-use tsrs_compiler::projectreferencefilemapper::{ProjectReferenceFileMapper, resolution_host_for};
+use tsrs_compiler::projectreferencefilemapper::resolution_host_for;
 
 // A symlinked node_modules directory the build never probed, first seen while a region is the allocation target
 // (a checker's, looking up a package.json for a module specifier): the host shared by later program versions must
@@ -22,17 +21,10 @@ fn symlinked_directory_first_seen_in_a_region_is_not_kept_there() {
         true,
     ));
     let host = resolution_host_for(tsrs_compiler::new_compiler_host("/", fs, "", None, None, None));
-    let config = P::new(tsrs_tsoptions::new_parsed_command_line(
-        P::new(CompilerOptions::default()),
-        Vec::new(),
-        Vec::new(),
-        tsrs_core::tspath::ComparePathsOptions::default(),
-    ));
-    let mapper: &'static ProjectReferenceFileMapper =
-        Box::leak(Box::new(ProjectReferenceFileMapper::new(config, true)));
     let vfs = ProjectReferenceDtsFakingVfs {
         host,
-        project_reference_file_mapper: mapper,
+        sources: Default::default(),
+        dts_directories: Default::default(),
         known_symlinks: KnownSymlinks::default(),
     };
     let region = Region::new(1 << 20);

@@ -376,7 +376,7 @@ pub fn get_compiler_options_with_redirect(
 // host; config parsing builds short-lived resolvers on a host that lives on the caller's stack (issue #646).
 pub struct DefaultResolver<'h> {
     pub(crate) resolution_data: P<ResolutionData>,
-    host: &'h dyn ResolutionHost,
+    host: ResolverHost<'h>,
     // reportDiagnostic: DiagnosticReporter
     pub module_resolution_cache: ModuleResolutionCache,
     pub type_ref_directive_resolution_cache: TypeRefDirectiveResolutionCache,
@@ -390,8 +390,26 @@ pub struct DefaultResolver<'h> {
     conditions_cache: SyncMap<(usize, ResolutionMode), std::sync::Arc<[String]>>,
 }
 
+/// Config parsing lends a stack host. Program factories may retain a host for an in-flight API request.
+#[derive(Clone)]
+pub enum ResolverHost<'h> {
+    Borrowed(&'h dyn ResolutionHost),
+    Shared(std::sync::Arc<dyn ResolutionHost>),
+}
+
+impl<'h> std::ops::Deref for ResolverHost<'h> {
+    type Target = dyn ResolutionHost + 'h;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(host) => *host,
+            Self::Shared(host) => host.as_ref(),
+        }
+    }
+}
+
 pub struct ResolverOptions<'h> {
-    pub host: &'h dyn ResolutionHost,
+    pub host: ResolverHost<'h>,
     pub compiler_options: P<CompilerOptions>,
     pub typings_location: String,
     pub project_name: String,
@@ -405,7 +423,7 @@ impl<'h> ResolverOptions<'h> {
         compiler_options: P<CompilerOptions>,
     ) -> ResolverOptions<'h> {
         ResolverOptions {
-            host,
+            host: ResolverHost::Borrowed(host),
             compiler_options,
             typings_location: String::new(),
             project_name: String::new(),
@@ -416,7 +434,7 @@ impl<'h> ResolverOptions<'h> {
 }
 
 pub fn new_resolver(opts: ResolverOptions<'_>) -> DefaultResolver<'_> {
-    let host = opts.host;
+    let host = opts.host.clone();
     DefaultResolver::new_from_resolution_data(new_resolution_data(opts), host)
 }
 
@@ -424,7 +442,7 @@ impl<'h> DefaultResolver<'h> {
     // Go's `(*ResolutionData).NewResolver`.
     pub(crate) fn new_from_resolution_data(
         d: P<ResolutionData>,
-        host: &'h dyn ResolutionHost,
+        host: ResolverHost<'h>,
     ) -> DefaultResolver<'h> {
         DefaultResolver {
             resolution_data: d,

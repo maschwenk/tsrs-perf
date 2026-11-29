@@ -145,7 +145,7 @@ pub(crate) struct ProgramResolutionContext {
 /// The parts of `module.ResolverOptions` needed to build another resolver for the same program.
 #[derive(Clone)]
 struct ResolverOptionsTemplate {
-    host: &'static dyn ResolutionHost,
+    host: tsrs_module::ResolverHost<'static>,
     typings_location: String,
     project_name: String,
     extra_extensions: Vec<String>,
@@ -154,18 +154,21 @@ struct ResolverOptionsTemplate {
 impl ResolverOptionsTemplate {
     fn from(o: &ResolverOptions<'static>) -> Self {
         ResolverOptionsTemplate {
-            host: o.host,
+            host: o.host.clone(),
             typings_location: o.typings_location.clone(),
             project_name: o.project_name.clone(),
             extra_extensions: o.extra_extensions.clone(),
         }
     }
     fn with_options(&self, compiler_options: P<CompilerOptions>) -> ResolverOptions<'static> {
-        let mut o = ResolverOptions::new(self.host, compiler_options);
-        o.typings_location.clone_from(&self.typings_location);
-        o.project_name.clone_from(&self.project_name);
-        o.extra_extensions.clone_from(&self.extra_extensions);
-        o
+        ResolverOptions {
+            host: self.host.clone(),
+            compiler_options,
+            typings_location: self.typings_location.clone(),
+            project_name: self.project_name.clone(),
+            extra_extensions: self.extra_extensions.clone(),
+            package_json_cache: None,
+        }
     }
 }
 

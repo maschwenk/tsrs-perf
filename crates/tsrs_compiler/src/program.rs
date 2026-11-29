@@ -200,8 +200,8 @@ enum ProgramCheckerPool {
 pub struct Program {
     pub(crate) opts: ProgramConfig,
     host: Arc<dyn CompilerHost>,
-    resolution_host: &'static dyn ResolutionHost,
-    pub resolution_data: P<module::ResolutionData>,
+    resolution_host: Arc<dyn ResolutionHost>,
+    resolution_data: P<module::ResolutionData>,
     // Always set once the program is constructed (see `init_checker_pool`).
     checker_pool: OnceLock<ProgramCheckerPool>,
     pub(crate) include_processor: IncludeProcessor,
@@ -216,7 +216,7 @@ pub struct Program {
     // Shared with the programs `reuse_program` derives from this one, and with a `SharedProgramData` that keeps it
     // for a region's lifetime (the language server's base region, watch mode's full build).
     processed: Arc<ProcessedFiles>,
-    project_reference_file_mapper: &'static ProjectReferenceFileMapper,
+    project_reference_file_mapper: Arc<ProjectReferenceFileMapper>,
     processing_diagnostics: Mutex<Vec<ProcessingDiagnostic>>,
 
     uses_uri_style_node_core_modules: Tristate,
@@ -400,10 +400,13 @@ impl Program {
         }
     }
 
-    fn new_resolver(&self) -> module::DefaultResolver<'static> {
-        self.resolution_data
-            .get()
-            .new_resolver(self.project_reference_file_mapper.resolution_host(self.resolution_host))
+    fn new_resolver(&self) -> module::DefaultResolver<'_> {
+        self.resolution_data.get().new_resolver(
+            self.project_reference_file_mapper
+                .dts_faking_host
+                .as_deref()
+                .unwrap_or(&*self.resolution_host),
+        )
     }
 
     // GetRedirectTargets returns the list of file paths that redirect to the given path.
@@ -609,7 +612,7 @@ pub fn new_owned_program(opts: ProgramOptions) -> OwnedProgram {
             .is_true();
     let (mut processed, resolution_data, module_resolution_error) =
         process_all_program_files(&opts, single_threaded);
-    let project_reference_file_mapper: &'static ProjectReferenceFileMapper =
+    let project_reference_file_mapper: Arc<ProjectReferenceFileMapper> =
         processed.project_reference_file_mapper.take().unwrap();
     let processing_diagnostics =
         std::mem::take(&mut processed.file_include_data.processing_diagnostics);
@@ -683,12 +686,8 @@ pub fn new_owned_program(opts: ProgramOptions) -> OwnedProgram {
 /// # Safety
 /// `program` came from `new_program` / `update_program` and is not used afterwards.
 pub unsafe fn free_program(program: &'static Program) {
-    let resolution_host: *const dyn ResolutionHost = program.resolution_host;
     // SAFETY: both functions leak the program from a `Box`, and nothing uses it afterwards (this function's contract).
     drop(unsafe { Box::from_raw(std::ptr::from_ref::<Program>(program).cast_mut()) });
-    // Per program (`resolution_host_for`); it keeps the compiler host alive.
-    // SAFETY: `resolution_host_for` leaked it from a `Box` for this program alone, which is gone.
-    drop(unsafe { Box::from_raw(resolution_host as *mut dyn ResolutionHost) });
 }
 
 /// Keeps data shared between program versions alive.
@@ -704,30 +703,6 @@ pub struct SharedProgramData {
 /// See `SharedProgramData`.
 pub fn shared_program_data(program: &Program) -> SharedProgramData {
     SharedProgramData { _processed: Arc::clone(&program.processed) }
-}
-
-/// Frees a leaked project reference file mapper with its loader and dts-faking resolution hosts.
-///
-/// # Safety
-/// `mapper` came from `Box::leak` in the file loader, and nothing refers to it or its hosts any more.
-pub unsafe fn free_project_reference_file_mapper(mapper: *mut ProjectReferenceFileMapper) {
-    // SAFETY: `mapper` is a live leaked `Box` (this function's contract).
-    let (dts_faking_host, loader_host) =
-        unsafe { ((*mapper).dts_faking_host.get().copied(), (*mapper).loader_host) };
-    // SAFETY: it came from `Box::leak`, and nothing refers to it any more (this function's contract).
-    drop(unsafe { Box::from_raw(mapper) });
-    if let Some(h) = dts_faking_host {
-        // SAFETY: `new_project_reference_dts_faking_host` leaked it from a `Box` for this mapper, which is gone.
-        drop(unsafe {
-            Box::from_raw(std::ptr::from_ref::<dyn ResolutionHost>(h) as *mut dyn ResolutionHost)
-        });
-    }
-    if let Some(h) = loader_host {
-        // SAFETY: `resolution_host_for` leaked it from a `Box` for this mapper's loader, which is gone.
-        drop(unsafe {
-            Box::from_raw(std::ptr::from_ref::<dyn ResolutionHost>(h) as *mut dyn ResolutionHost)
-        });
-    }
 }
 
 impl Program {
@@ -911,7 +886,7 @@ impl Program {
             files: self.files,
             files_by_path: FxHashMap::default(),
             processed: Arc::clone(&self.processed),
-            project_reference_file_mapper: self.project_reference_file_mapper,
+            project_reference_file_mapper: Arc::clone(&self.project_reference_file_mapper),
             processing_diagnostics: Mutex::new(self.processing_diagnostics().clone()),
             uses_uri_style_node_core_modules: self.uses_uri_style_node_core_modules,
             common_source_directory: OnceLock::new(),
@@ -1130,7 +1105,7 @@ impl Program {
     }
 
     // program.go:519
-    pub fn source_files(&self) -> &'static [P<SourceFile>] {
+    pub fn source_files(&self) -> &[P<SourceFile>] {
         self.files
     }
 
@@ -1287,7 +1262,11 @@ impl Program {
     // method returns the checker that was tasked with checking the file. Note that it isn't possible to mix
     // types obtained from different checkers, so only non-type data (such as diagnostics or string
     // representations of types) should be obtained from checkers returned by this method.
-    pub fn get_type_checker_for_file(&self, ctx: &Context, file: P<SourceFile>) -> CheckerHandle<'_> {
+    pub fn get_type_checker_for_file(
+        &self,
+        ctx: &Context,
+        file: P<SourceFile>,
+    ) -> CheckerHandle<'_> {
         if let Some(pool) = self.compiler_checker_pool() {
             return pool.get_checker_for_file_non_exclusive(file);
         }
@@ -3223,7 +3202,7 @@ impl Program {
     }
 
     // program.go:2112
-    pub fn get_source_files(&self) -> &'static [P<SourceFile>] {
+    pub fn get_source_files(&self) -> &[P<SourceFile>] {
         self.files
     }
 

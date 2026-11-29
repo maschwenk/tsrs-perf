@@ -225,7 +225,10 @@ impl ResolutionData {
     }
 
     pub fn new_resolver<'h>(&'static self, host: &'h dyn ResolutionHost) -> DefaultResolver<'h> {
-        DefaultResolver::new_from_resolution_data(P::from_static(self), host)
+        DefaultResolver::new_from_resolution_data(
+            P::from_static(self),
+            crate::ResolverHost::Borrowed(host),
+        )
     }
 }
 

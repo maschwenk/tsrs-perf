@@ -1424,8 +1424,9 @@ impl FilesParser {
             files: tsrs_core::alloc_vec(all_files),
             duplicate_source_files,
             files_by_path,
-            project_reference_file_mapper: Some(loader.project_references.take_mapper()),
-            mapper_owner: None,
+            project_reference_file_mapper: Some(std::sync::Arc::clone(
+                &loader.project_references.mapper,
+            )),
             resolved_modules,
             type_resolutions_in_file,
             source_file_meta_datas,

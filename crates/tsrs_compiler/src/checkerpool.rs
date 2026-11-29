@@ -36,21 +36,20 @@ pub trait CheckerPool: Send + Sync {
 // A lease: it borrows the pool it came from, and so the program that owns the pool (`OwnedProgram`), for `'a`. The
 // checker it lends keeps the program, so a handle may not outlive the program.
 pub struct CheckerHandle<'a> {
-    kind: CheckerHandleKind,
-    _pool: std::marker::PhantomData<&'a ()>,
+    kind: CheckerHandleKind<'a>,
 }
 
-enum CheckerHandleKind {
+enum CheckerHandleKind<'a> {
     // The built-in pool's checkers live behind a mutex per checker (Go `locks[i]`).
     // The scope makes the checker's region (`SlotChecker::region`) the allocation target while the handle is held.
-    Locked { guard: MutexGuard<'static, SlotChecker>, _scope: Option<CheckerScope> },
+    Locked { guard: MutexGuard<'a, SlotChecker>, _scope: Option<CheckerScope> },
     // A checker owned by an external pool, which tracks exclusivity itself (Go project pool's `heldBy`).
     External { checker: NonNull<Checker>, release: Option<Box<dyn FnOnce()>> },
 }
 
 impl<'a> CheckerHandle<'a> {
     // `'a`: the borrow of the pool that holds `guard`'s checker.
-    fn locked(guard: MutexGuard<'static, SlotChecker>) -> CheckerHandle<'a> {
+    fn locked(guard: MutexGuard<'a, SlotChecker>) -> CheckerHandle<'a> {
         let scope = guard.enter();
         crate::sharedgraph::enter_checker(&guard);
         CheckerHandle::of(CheckerHandleKind::Locked { guard, _scope: scope })
@@ -68,8 +67,8 @@ impl<'a> CheckerHandle<'a> {
         CheckerHandle::of(CheckerHandleKind::External { checker, release: Some(Box::new(release)) })
     }
 
-    fn of(kind: CheckerHandleKind) -> CheckerHandle<'a> {
-        CheckerHandle { kind, _pool: std::marker::PhantomData }
+    fn of(kind: CheckerHandleKind<'a>) -> CheckerHandle<'a> {
+        CheckerHandle { kind }
     }
 
     // Go `done()`.
@@ -472,23 +471,10 @@ unsafe impl Send for CheckerSlot {}
 // SAFETY: every access to the checker holds its mutex, and no reference outlives the guard (see above).
 unsafe impl Sync for CheckerSlot {}
 
-// A pool is dropped only with its program (`free_program` / `free_unshared_program`: no checker handle is held
-// any more), so the leaked checkers can be freed with it. Programs that are never freed (the CLI) never get here.
-impl Drop for PoolState {
-    fn drop(&mut self) {
-        // SAFETY: `checkers` came from `Box::leak` of a boxed slice in `create_checkers`, and no handle borrowing a
-        // checker outlives the pool's program.
-        unsafe {
-            drop(Box::from_raw(std::ptr::from_ref::<[CheckerSlot]>(self.checkers).cast_mut()));
-        };
-    }
-}
-
 pub struct PoolState {
     /// The shared graph is on (sharedgraph.rs): the type-check pass starts the seed and turns its checkers into forks.
     shared_graph: bool,
-    // Leaked like the program that owns the pool, so a handle can hold a checker's lock without borrowing the pool.
-    checkers: &'static [CheckerSlot],
+    checkers: Box<[CheckerSlot]>,
     // Program file index of each file.
     file_indices: FxHashMap<P<SourceFile>, usize>,
     // The checker that runs each program file: the static assignment until stealing moves a file to the checker that
@@ -869,7 +855,10 @@ impl CheckerPoolImpl {
     // This is only safe when the caller guarantees no concurrent access to the same checker,
     // e.g. for read-only operations like obtaining an emit resolver.
     // Rust hands out `&mut Checker` only under the checker's lock, so this locks like the exclusive variant.
-    pub(crate) fn get_checker_for_file_non_exclusive(&self, file: P<SourceFile>) -> CheckerHandle<'_> {
+    pub(crate) fn get_checker_for_file_non_exclusive(
+        &self,
+        file: P<SourceFile>,
+    ) -> CheckerHandle<'_> {
         self.get_checker_for_file_exclusive(file)
     }
 
@@ -924,13 +913,11 @@ impl CheckerPoolImpl {
                     }
                     *slots[i].lock().unwrap() = Some(CheckerSlot(Mutex::new(c)));
                 });
-                let checkers: &'static [CheckerSlot] = Box::leak(
-                    slots
-                        .into_iter()
-                        .map(|s| s.into_inner().unwrap().unwrap())
-                        .collect::<Vec<_>>()
-                        .into_boxed_slice(),
-                );
+                let checkers = slots
+                    .into_iter()
+                    .map(|s| s.into_inner().unwrap().unwrap())
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice();
                 create_start.record("Checkers: create");
                 let (associations, deep) = match &self.inherited_associations {
                     Some(associations) => (associations.clone(), self.inherited_deep.clone()),

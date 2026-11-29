@@ -15,7 +15,7 @@ impl tsrs_checker::Program for Program {
         Program::options(self)
     }
 
-    fn source_files(&self) -> &'static [P<SourceFile>] {
+    fn source_files(&self) -> &[P<SourceFile>] {
         self.files
     }
 

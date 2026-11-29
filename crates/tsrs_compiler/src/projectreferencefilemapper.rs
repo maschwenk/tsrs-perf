@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_core::collections::SyncMap;
@@ -26,43 +26,12 @@ pub struct ProjectReferenceFileMapper {
 
     // Go builds a new dts-faking host on every `resolutionHost` call; the mapper is immutable once built, so the
     // host is built once (its caches only memoize file system queries).
-    pub(crate) dts_faking_host: OnceLock<&'static dyn ResolutionHost>,
-    // The leaked `resolution_host_for` host the file loader created for this mapper's program build
-    // (it keeps the compiler host, and with it the build's file system, alive). Freed with the mapper
-    // (`MapperOwner`).
-    pub(crate) loader_host: Option<&'static dyn ResolutionHost>,
-}
-
-/// Owns the mapper the file loader leaked, with its loader and dts-faking resolution hosts; dropping it frees them.
-///
-/// Made by the file loader as soon as the mapper is leaked, and kept in the program's processed files
-/// (`ProcessedFiles::mapper_owner`), which every program built from them holds by reference count
-/// (`SharedProgramData`). Everything else that refers to the mapper is owned by those programs (their copies of the
-/// reference, resolvers made from its hosts) or by the loader (its builder and resolver, dropped before this owner
-/// when loading unwinds: `process_all_program_files` declares it first).
-pub(crate) struct MapperOwner(&'static ProjectReferenceFileMapper);
-
-impl MapperOwner {
-    pub(crate) fn new(mapper: &'static ProjectReferenceFileMapper) -> MapperOwner {
-        MapperOwner(mapper)
-    }
-}
-
-impl Drop for MapperOwner {
-    fn drop(&mut self) {
-        // SAFETY: the mapper came from `Box::leak` in the file loader, this is its only owner, and nothing that
-        // refers to it outlives this owner (see above).
-        unsafe {
-            crate::program::free_project_reference_file_mapper(
-                std::ptr::from_ref::<ProjectReferenceFileMapper>(self.0).cast_mut(),
-            );
-        };
-    }
+    pub(crate) dts_faking_host: Option<Arc<dyn ResolutionHost>>,
 }
 
 pub(crate) struct ProjectReferenceFileMapperBuilder {
-    pub(crate) mapper: &'static ProjectReferenceFileMapper,
-    pub(crate) host: &'static dyn ResolutionHost,
+    pub(crate) mapper: Arc<ProjectReferenceFileMapper>,
+    pub(crate) host: Arc<dyn ResolutionHost>,
 }
 
 struct CompilerResolutionHost(Arc<dyn CompilerHost>);
@@ -77,8 +46,8 @@ impl ResolutionHost for CompilerResolutionHost {
     }
 }
 
-pub fn resolution_host_for(host: Arc<dyn CompilerHost>) -> &'static dyn ResolutionHost {
-    Box::leak(Box::new(CompilerResolutionHost(host)))
+pub fn resolution_host_for(host: Arc<dyn CompilerHost>) -> Arc<dyn ResolutionHost> {
+    Arc::new(CompilerResolutionHost(host))
 }
 
 pub(crate) fn as_resolved_project_reference(
@@ -101,23 +70,23 @@ impl ProjectReferenceFileMapper {
             source_to_project_reference: FxHashMap::default(),
             output_dts_to_project_reference: FxHashMap::default(),
             realpath_dts_to_source: SyncMap::default(),
-            dts_faking_host: OnceLock::new(),
-            loader_host: None,
+            dts_faking_host: None,
         }
     }
 
     // projectreferencefilemapper.go:30
-    pub(crate) fn resolution_host(
-        &'static self,
-        host: &'static dyn ResolutionHost,
-    ) -> &'static dyn ResolutionHost {
+    pub(crate) fn prepare_resolution_host(
+        &mut self,
+        host: Arc<dyn ResolutionHost>,
+    ) -> Arc<dyn ResolutionHost> {
         if self.use_source_of_project_reference && !self.output_dts_to_project_reference.is_empty()
         {
-            return *self
-                .dts_faking_host
-                .get_or_init(|| new_project_reference_dts_faking_host(host, self));
+            let adapted = new_project_reference_dts_faking_host(host, self);
+            self.dts_faking_host = Some(Arc::clone(&adapted));
+            adapted
+        } else {
+            host
         }
-        host
     }
 
     // projectreferencefilemapper.go:37
@@ -323,10 +292,6 @@ impl ProjectReferenceFileMapper {
 }
 
 impl ProjectReferenceFileMapperBuilder {
-    pub(crate) fn take_mapper(&self) -> &'static ProjectReferenceFileMapper {
-        self.mapper
-    }
-
     // projectreferencefilemapper.go:174
     pub(crate) fn get_parse_file_redirect(&self, file_name: &str, path: &Path) -> String {
         if self.has_no_references() {

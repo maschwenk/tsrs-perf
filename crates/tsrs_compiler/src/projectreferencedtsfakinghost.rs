@@ -1,3 +1,5 @@
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use tsrs_core::tspath::{self, Path};
@@ -15,18 +17,23 @@ struct ProjectReferenceDtsFakingHost {
 
 // projectreferencedtsfakinghost.go:22
 pub(crate) fn new_project_reference_dts_faking_host(
-    host: &'static dyn ResolutionHost,
-    references: &'static ProjectReferenceFileMapper,
-) -> &'static dyn ResolutionHost {
+    host: Arc<dyn ResolutionHost>,
+    references: &ProjectReferenceFileMapper,
+) -> Arc<dyn ResolutionHost> {
     // Create a new host that will fake the dts files
-    Box::leak(Box::new(ProjectReferenceDtsFakingHost {
+    Arc::new(ProjectReferenceDtsFakingHost {
         current_directory: host.get_current_directory().to_string(),
         fs: cachedvfs::from(ProjectReferenceDtsFakingVfs {
             host,
-            project_reference_file_mapper: references,
+            sources: references
+                .output_dts_to_project_reference
+                .iter()
+                .map(|(path, reference)| (path.clone(), reference.source.clone()))
+                .collect(),
+            dts_directories: references.dts_directories.clone(),
             known_symlinks: KnownSymlinks::default(),
         }),
-    }))
+    })
 }
 
 impl ResolutionHost for ProjectReferenceDtsFakingHost {
@@ -42,8 +49,9 @@ impl ResolutionHost for ProjectReferenceDtsFakingHost {
 }
 
 pub struct ProjectReferenceDtsFakingVfs {
-    pub host: &'static dyn ResolutionHost,
-    pub project_reference_file_mapper: &'static ProjectReferenceFileMapper,
+    pub host: Arc<dyn ResolutionHost>,
+    pub sources: FxHashMap<Path, String>,
+    pub dts_directories: FxHashSet<Path>,
     pub known_symlinks: KnownSymlinks,
 }
 
@@ -255,11 +263,8 @@ impl ProjectReferenceDtsFakingVfs {
 
     // projectreferencedtsfakinghost.go:209
     fn file_exists_if_project_reference_dts(&self, file: &str) -> Tristate {
-        if let Some(source) = self
-            .project_reference_file_mapper
-            .get_project_reference_from_output_dts(&self.to_path(file))
-        {
-            return if self.host.fs().file_exists(&source.source) {
+        if let Some(source) = self.sources.get(&self.to_path(file)) {
+            return if self.host.fs().file_exists(source) {
                 Tristate::True
             } else {
                 Tristate::False
@@ -272,15 +277,13 @@ impl ProjectReferenceDtsFakingVfs {
     fn directory_exists_if_project_reference_decl_dir(&self, dir: &str) -> Tristate {
         let dir_path = self.to_path(dir);
         // returns True if any entry matches; the order does not matter
-        if let Some(result) =
-            self.project_reference_file_mapper.dts_directories.iter().find_map(|decl_dir_path| {
-                if dir_path.contains_path(decl_dir_path) || decl_dir_path.contains_path(&dir_path) {
-                    Some(Tristate::True)
-                } else {
-                    None
-                }
-            })
-        {
+        if let Some(result) = self.dts_directories.iter().find_map(|decl_dir_path| {
+            if dir_path.contains_path(decl_dir_path) || decl_dir_path.contains_path(&dir_path) {
+                Some(Tristate::True)
+            } else {
+                None
+            }
+        }) {
             return result;
         }
         Tristate::Unknown

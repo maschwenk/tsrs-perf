@@ -133,9 +133,7 @@ pub struct ProcessedFiles {
     // the program is disposed.
     pub(crate) duplicate_source_files: Vec<DuplicateSourceFile>,
     pub(crate) files_by_path: FxHashMap<Path, P<SourceFile>>,
-    pub(crate) project_reference_file_mapper: Option<&'static ProjectReferenceFileMapper>,
-    // Frees the mapper when the last program sharing these files is gone.
-    pub(crate) mapper_owner: Option<crate::projectreferencefilemapper::MapperOwner>,
+    pub(crate) project_reference_file_mapper: Option<Arc<ProjectReferenceFileMapper>>,
     pub(crate) missing_files: Vec<String>,
     pub(crate) resolved_modules: FxHashMap<Path, ModeAwareCache<P<ResolvedModule>>>,
     pub(crate) type_resolutions_in_file:
@@ -174,20 +172,14 @@ fn add_project_reference_tasks(
     let mut mapper =
         ProjectReferenceFileMapper::new(opts.config, opts.can_use_project_reference_source());
     let resolution_host = resolution_host_for(Arc::clone(host));
-    mapper.loader_host = Some(resolution_host);
     let project_references = opts.config.resolved_project_reference_paths();
-    if project_references.is_empty() {
-        return ProjectReferenceFileMapperBuilder {
-            mapper: Box::leak(Box::new(mapper)),
-            host: resolution_host,
-        };
+    if !project_references.is_empty() {
+        let mut parser = ProjectReferenceParser::new(&**host);
+        let mut root_tasks = parser.create_project_reference_parse_tasks(project_references);
+        parser.parse(&mut root_tasks, &mut mapper);
     }
-
-    let mut parser = ProjectReferenceParser::new(&**host);
-    let mut root_tasks = parser.create_project_reference_parse_tasks(project_references);
-    parser.parse(&mut root_tasks, &mut mapper);
-    let mapper: &'static ProjectReferenceFileMapper = Box::leak(Box::new(mapper));
-    ProjectReferenceFileMapperBuilder { mapper, host: mapper.resolution_host(resolution_host) }
+    let host = mapper.prepare_resolution_host(resolution_host);
+    ProjectReferenceFileMapperBuilder { mapper: Arc::new(mapper), host }
 }
 
 pub(crate) fn process_all_program_files(
@@ -209,14 +201,8 @@ pub(crate) fn process_all_program_files(
     let host = Arc::clone(&opts.host);
     let project_references =
         add_project_reference_tasks(&opts.program_config(), &host, single_threaded);
-    // The mapper (with its resolution hosts) is leaked for the program to own: its owner goes into the processed
-    // files. If loading unwinds (a panic while loading, e.g. the module resolver's `Unexpected moduleResolution`,
-    // which the API turns into an error), no program will own it and this local frees it. Declared before the
-    // resolver and loader, so it is dropped after them.
-    let mut mapper_owner =
-        Some(crate::projectreferencefilemapper::MapperOwner::new(project_references.mapper));
     let resolver_options = module::ResolverOptions {
-        host: project_references.host,
+        host: module::ResolverHost::Shared(Arc::clone(&project_references.host)),
         compiler_options,
         typings_location: opts.typings_location.clone(),
         project_name: opts.project_name.clone(),
@@ -338,12 +324,11 @@ pub(crate) fn process_all_program_files(
         },
     );
 
-    let mut processed = tsrs_core::phases::time(
+    let processed = tsrs_core::phases::time(
         compiler_options.diagnostics_enabled(),
         "Program: collect files",
         || FilesParser::get_processed_files(&mut loader),
     );
-    processed.mapper_owner = mapper_owner.take();
     let resolution_data = loader.resolver.get_resolution_data();
     let module_resolution_error = loader.module_resolution_error.take();
     // tsrs-only: the loader's tasks and maps and the resolver's caches (heap only; nothing the program refers to) are
@@ -1041,7 +1026,7 @@ pub(crate) fn source_file_meta_data(
     let package_json_scope = resolver
         .get_resolution_data()
         .get()
-        .new_resolver(project_references.host)
+        .new_resolver(&*project_references.host)
         .get_package_scope_for_path(&tspath::get_directory_path_cow(file_name));
     let module_resolution_kind =
         opts.config.compiler_options().unwrap().get_module_resolution_kind();

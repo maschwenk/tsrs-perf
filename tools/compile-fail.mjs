@@ -15,7 +15,7 @@ let failed = 0;
 for (const name of fs.readdirSync(dir).filter((f) => f.endsWith('.rs')).sort()) {
   const src = fs.readFileSync(path.join(dir, name), 'utf8');
   const first = src.split('\n', 1)[0];
-  const expect = first.match(/^\/\/ compile-fail: (E\d{4})$/)?.[1] ?? (first === '// compiles' ? null : undefined);
+  const expect = first.match(/^\/\/ compile-fail: (E\d{4}|lifetime may not live long enough)$/)?.[1] ?? (first === '// compiles' ? null : undefined);
   if (expect === undefined) {
     console.log(`BAD ${name}: first line must be "// compile-fail: E0nnn" or "// compiles"`);
     failed++;
@@ -43,7 +43,7 @@ for (const name of fs.readdirSync(dir).filter((f) => f.endsWith('.rs')).sort()) 
     ok = false;
     out = `${e.stdout ?? ''}${e.stderr ?? ''}`;
   }
-  const pass = expect === null ? ok : !ok && out.includes(`error[${expect}]`);
+  const pass = expect === null ? ok : !ok && out.split('\n').some((line) => line.startsWith('src/lib.rs:') && line.includes(expect.startsWith('E') ? `error[${expect}]` : `error: ${expect}`));
   console.log(`${pass ? 'pass' : 'FAIL'} ${name}${expect ? ` (${expect})` : ' (compiles)'}`);
   if (!pass) {
     console.log(out.split('\n').filter((l) => l.includes('error')).slice(0, 5).join('\n'));

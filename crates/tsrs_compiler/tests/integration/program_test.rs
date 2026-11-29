@@ -187,7 +187,11 @@ struct TestPool {
 }
 
 impl CheckerPool for TestPool {
-    fn get_checker(&self, _ctx: &Context, _file: Option<P<tsrs_ast::SourceFile>>) -> CheckerHandle<'_> {
+    fn get_checker(
+        &self,
+        _ctx: &Context,
+        _file: Option<P<tsrs_ast::SourceFile>>,
+    ) -> CheckerHandle<'_> {
         self.acquired.fetch_add(1, Ordering::Relaxed);
         let mut checker = self
             .idle
@@ -287,7 +291,7 @@ fn program_hosts_and_factories() {
         ),
         Some(resolved_type_ref)
     );
-    assert_ne!(cloned.resolution_data, p.resolution_data);
+    // The lazy lookup below also checks the two generations have independent resolution data.
     assert!(cloned.get_package_json_info("/probe/package.json").is_some());
     assert!(
         p.get_package_json_info("/probe/package.json").is_none(),
@@ -645,4 +649,37 @@ fn a_declaration_piece_returns_its_cached_diagnostics() {
         reports,
         [(Some(types), name_pos("Service"), 2430), (Some(types), name_pos("Options"), 2428),]
     );
+}
+
+#[test]
+fn resolver_host_lives_until_the_callback_releases_it() {
+    let files =
+        [("/src/tsconfig.json", r#"{"files":["index.ts"]}"#), ("/src/index.ts", "export {};")];
+    for unwind in [false, true] {
+        let mut options = ProgramOptions::new(config_for(&files), host_for(&files));
+        let saved = Arc::new(Mutex::new(None));
+        let output = Arc::clone(&saved);
+        options.create_module_resolver = Some(Arc::new(move |options| {
+            let tsrs_module::ResolverHost::Shared(host) = &options.host else {
+                panic!("a program resolver must own its host");
+            };
+            *output.lock().unwrap() = Some(Arc::clone(host));
+            assert!(!unwind, "simulate a factory that unwinds");
+            Box::new(tsrs_module::new_resolver(options))
+        }));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drop(tsrs_compiler::new_owned_program(options));
+        }));
+        assert_eq!(result.is_err(), unwind);
+        let retained = saved.lock().unwrap().take().unwrap();
+        assert!(retained.fs().file_exists("/src/index.ts"));
+        let weak = Arc::downgrade(&retained);
+        drop(retained);
+        // A successful parallel load can still be finishing its detached resolver cleanup.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while weak.strong_count() != 0 && std::time::Instant::now() < until {
+            std::thread::yield_now();
+        }
+        assert!(weak.upgrade().is_none());
+    }
 }
