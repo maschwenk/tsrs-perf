@@ -393,7 +393,8 @@ impl Checker {
         } else {
             match fingerprint(self, t, 0) {
                 Some((f, o)) => {
-                    let dor = if let Some(s) = t.object_target().filter(|_| t.flags().intersects(TypeFlags::Object)).and_then(|x| x.symbol()) {
+                    let ref_target = if t.flags().intersects(TypeFlags::Object) && of.intersects(ObjectFlags::Reference) { t.object_target() } else { None };
+                    let dor = if let Some(s) = ref_target.and_then(|x| x.symbol()) {
                         symbol_key(self, s).1
                     } else if let Some(s) = t.alias().and_then(|a| a.symbol()) {
                         symbol_key(self, s).1
