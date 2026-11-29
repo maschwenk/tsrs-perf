@@ -670,14 +670,14 @@ impl LazyVec<P<Type>> {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.get().is_none_or(|v| v.borrow().is_empty())
     }
-    pub(crate) fn contains(&self, item: &P<Type>) -> bool {
-        self.0.get().is_some_and(|v| v.borrow().contains(item))
+    pub(crate) fn contains(&self, item: P<Type>) -> bool {
+        self.0.get().is_some_and(|v| v.borrow().contains(&item))
     }
     pub(crate) fn push(&self, item: P<Type>) {
         match self.0.get() {
             Some(v) => v.borrow_mut().push(item),
             None => {
-                self.0.set(Some(CANDIDATE_LISTS.with(|pool| pool.take(RefCell::new(vec![item])))))
+                self.0.set(Some(CANDIDATE_LISTS.with(|pool| pool.take(RefCell::new(vec![item])))));
             }
         }
     }

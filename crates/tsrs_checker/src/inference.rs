@@ -226,12 +226,12 @@ impl Checker {
                         // We make contravariant inferences only if we are in a pure contravariant position,
                         // i.e. only if we have not descended into a bivariant position.
                         if n.contravariant.get() && !n.bivariant.get() {
-                            if !inference.contra_candidates.contains(&candidate) {
+                            if !inference.contra_candidates.contains(candidate) {
                                 inference.contra_candidates.push(candidate);
                                 clear_cached_inferences(&n.inferences.borrow());
                                 n.cleared_inferences.set(true);
                             }
-                        } else if !inference.candidates.contains(&candidate) {
+                        } else if !inference.candidates.contains(candidate) {
                             inference.candidates.push(candidate);
                             clear_cached_inferences(&n.inferences.borrow());
                             n.cleared_inferences.set(true);
