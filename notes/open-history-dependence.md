@@ -18,6 +18,9 @@ is fixed: section 4 keeps the mechanism and the measurements. Two more came from
 and dify, an instantiation depth limit reached on a checker that has cached less (section 6, not fixed). This note is
 the evidence and the measurements.
 
+Under `--fast`, the hill-climb run of 2026-11-29 makes the router reduction stable and narrows sequelize's root
+config from five outputs to two ([determinism-limit-events](determinism-limit-events.md)).
+
 ## Summary
 
 | project @ commit (`-p`) | tsrs 1 / 4 / 8 / 16 checkers | tsrs `random:1..5` at 4 | tsrs Go mode at 4 | tsgo-ref 1 / 4 / 8 / 16 |
