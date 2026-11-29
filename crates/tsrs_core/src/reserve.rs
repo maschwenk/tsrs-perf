@@ -123,6 +123,20 @@ fn commit(p: *mut u8, len: usize, huge: bool) {
     if unsafe { libc::mprotect(p.cast(), len, libc::PROT_READ | libc::PROT_WRITE) } != 0 {
         fail("could not commit arena memory");
     }
+    // PROBE (not for landing): pre-fault the chunk in one call instead of one fault per page.
+    #[cfg(target_os = "linux")]
+    {
+        static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+        let mode = *MODE.get_or_init(|| match std::env::var("TSRS_PROBE_POPULATE").as_deref() {
+            Ok("huge") => 1,
+            Ok("all") => 2,
+            _ => 0,
+        });
+        if mode == 2 || (mode == 1 && huge) {
+            // SAFETY: committed read-write range inside the reservation; advice only.
+            unsafe { libc::madvise(p.cast(), len, 23) }; // MADV_POPULATE_WRITE
+        }
+    }
 }
 
 #[cfg(unix)]
