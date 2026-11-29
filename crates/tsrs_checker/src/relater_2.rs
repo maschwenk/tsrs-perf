@@ -3428,6 +3428,36 @@ impl Relater {
                 return Ternary::FALSE;
             }
         }
+        // A declared optional member cannot satisfy a required member. While instantiating a
+        // recursive interface, looking up that member can expand a base and repeat this very
+        // comparison. The target's resolved fields and the source's declaration suffice.
+        if !c.instantiation_stack.is_empty()
+            && !source.object_flags_lazy().intersects(ObjectFlags::MembersResolved)
+            && source.object_flags().intersects(ObjectFlags::Interface | ObjectFlags::Reference)
+            && c.resolved_property_source(target).is_some()
+            && !report_errors
+            && !optionals_only
+            && excluded_properties.is_empty()
+            && self.rel() != c.comparable_relation
+            && tsrs_core::fast::enabled()
+            && !tsrs_core::compat::go_compatible_history()
+        {
+            let interface = source.object_target().unwrap_or(source);
+            if interface.object_flags().intersects(ObjectFlags::Interface)
+                && let Some(members) = interface.symbol().and_then(|s| c.get_members_of_symbol(s))
+                && target.as_structured_type().properties().iter().any(|&p| {
+                    p.flags().intersects(SymbolFlags::ClassMember)
+                        && !p.flags().intersects(SymbolFlags::Optional | SymbolFlags::Prototype)
+                        && !p.check_flags().intersects(CheckFlags::Partial)
+                        && !is_static_private_identifier_property(p)
+                        && members
+                            .lookup(p.name())
+                            .is_some_and(|s| s.flags().intersects(SymbolFlags::Optional))
+                })
+            {
+                return Ternary::FALSE;
+            }
+        }
         let require_optional_properties = (self.rel() == c.subtype_relation
             || self.rel() == c.strict_subtype_relation)
             && !is_object_literal_type(source)
@@ -3440,10 +3470,6 @@ impl Relater {
             source,
             target,
             require_optional_properties,
-            !report_errors
-                && !optionals_only
-                && excluded_properties.is_empty()
-                && self.rel() != c.comparable_relation,
             &mut found,
         );
         let result = self.properties_related_to_rest(
