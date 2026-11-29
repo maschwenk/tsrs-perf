@@ -1,13 +1,14 @@
-//! The per-thread leak arena behind `P<T>` (see `ptr`): a bump allocator (downward, chunks doubling in size like
-//! bumpalo's). Objects are never freed one by one; the recycling sites reuse objects of the same type in place
+//! The per-thread leak arena behind `P<T>` (see `ptr`): a bump allocator (downward, chunks doubling like bumpalo's).
+//!
+//! Objects are never freed one by one; the recycling sites reuse objects of the same type in place
 //! (`crate::pool`). One way to give memory back that is provably dead:
 //!
 //! - **Checkpoints** (`checkpoint`, `rewind`): a speculative parse records the bump position and, when it is rolled
 //!   back, moves it back, discarding everything allocated since. This only happens when nothing could have kept a
-//!   pointer to that memory: same chunk, and no free or `pin` on this thread in between (`pin` is called by code
-//!   that stores freshly allocated data in a structure that outlives the speculation, e.g. a scanner cache).
+//!   pointer to that memory: same chunk, and no pooled block or `pin` on this thread in between (`pin` is called by
+//!   code that stores freshly allocated data in a structure that outlives the speculation, e.g. a scanner cache).
 //!
-//! `TSRS_ARENA_POISON=1` never reuses memory: freed blocks and rewound ranges are filled with `POISON`
+//! `TSRS_ARENA_POISON=1` never reuses memory: rewound ranges are filled with `POISON` and pools keep nothing,
 //! so later uses of stale pointers can be detected.
 //!
 //! **Regions** (docs/LSP.md "Memory plan for a long-lived server"): a `Region` is an arena of its own that can be
