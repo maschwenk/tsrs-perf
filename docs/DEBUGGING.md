@@ -335,17 +335,17 @@ them with the memo on, off and in shadow mode.
 in input order, the reduction mode and the alias (symbol and type arguments), at most 8 words. A call is stored only if
 it created no type other than the union it returns, instantiated nothing, took neither the template-literal nor the
 constrained-type-variable reduction, and did not return `errorType` (the TS2590 path); the module comment has the
-argument for why a hit then returns exactly what the uncached call would. On with `--fast`, off under
-`--checkerAssignment go`. Diagnostics, `.types`/`.symbols` output and the `Types`/`Instantiations` counters are the
+argument for why a hit then returns exactly what the uncached call would. On in both modes, including Go-compatible
+history. Diagnostics, `.types`/`.symbols` output and the `Types`/`Instantiations` counters are the
 same either way.
 
 | variable | values | effect |
 | --- | --- | --- |
-| `TSRS_UNION_CACHE` | unset (off in Go history, on in fast mode), `0`/`off`, `1`/`on` (on in every mode), `shadow` | `shadow` also computes the uncached answer at every hit and panics if it is a different type (the panic names the input type ids, the reduction and both answers) |
+| `TSRS_UNION_CACHE` | unset (on in every mode), `0`/`off`, `1`/`on`, `shadow` | `shadow` also computes the uncached answer at every hit and panics if it is a different type (the panic names the input type ids, the reduction and both answers) |
 | `TSRS_UNION_CACHE_STATS` | `1` | at exit, one line on stderr: lookups, hits, stores, why misses were not stored, calls that bypass the cache (shadow mode prints it too) |
 | `TSRS_UNION_CACHE_BITS` | default `10` | log2 of the table size. Larger tables hit slightly more often (2^12: 0.03% fewer instructions) but cost up to 2 MiB of RSS per checker (an allocation above mimalloc's medium size) |
 
-The indexed-access memo has the same history-dependent default: off in Go history, on in canonical history.
+The indexed-access memo has the same default: on in both histories.
 `TSRS_IA_MEMO=0` / `off` disables it, `1` / `on` enables it in either mode, and `shadow` checks cached answers
 against an uncached evaluation ([implementation](../crates/tsrs_checker/src/unioncache.rs)).
 
@@ -363,13 +363,13 @@ candidate lists, priority and `topLevel`, and whether it cleared the cached infe
 took at least 16 `inferFromTypes` steps (and an earlier walk to the same target did too), created no type, symbol or signature, instantiated nothing, added no
 diagnostic, took no impure union reduction, read no transient state (the flow memo's taint frame around it), did not
 start inside an instantiation and, if it started with the instantiation count at 0, checked no expression; the
-module comment has the argument. On with `--fast`, off under `--checkerAssignment go`. It pays where one generic call is
+module comment has the argument. On in both modes, including Go-compatible history. It pays where one generic call is
 inferred many times from the same contextual type (vscode's `mapSessionEvents.test.ts`:
 notes/perf-heavy-files-infer-memo.md).
 
 | variable | values | effect |
 | --- | --- | --- |
-| `TSRS_INFER_MEMO` | unset (off in Go history, on in fast mode), `0`/`off`, `1`/`on` (on in every mode), `shadow` | `shadow` also walks every hit from the same starting state and panics unless the walk again creates nothing but lazy member symbols, has no other effects and ends in the stored outcome (the panic names the type ids and both outcomes) |
+| `TSRS_INFER_MEMO` | unset (on in every mode), `0`/`off`, `1`/`on`, `shadow` | `shadow` also walks every hit from the same starting state and panics unless the walk again creates nothing but lazy member symbols, has no other effects and ends in the stored outcome (the panic names the type ids and both outcomes) |
 | `TSRS_INFER_MEMO_STATS` | `1` | at exit, one line on stderr: lookups, hits, the `inferFromTypes` steps the hits skipped, stores, and why long walks were not stored (shadow mode prints it too) |
 | `TSRS_INFER_MEMO_MIN_STEPS` | default `16` | the shortest walk (in `inferFromTypes` steps) that is stored; lower stores more walks (more memory, more lookups that pay) |
 
