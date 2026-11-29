@@ -11,8 +11,8 @@
 //! - `PWord<T>`: a `P<T>` with 19 bits of the caller's above it.
 //! - `RefEither<A, B>`: an optional `&'static A` or `&'static B` in one address word, the variant kept while empty.
 //!
-//! Sites here (each with its invariant at the site): `WordHeader::link` and `decode` (plain-pointer headers only),
-//! `Headed::head_of`, `PEither::get`, `PWord::ptr`, `deref_addr` (`RefEither`), and the `PackEnum` contract.
+//! Sites here (each with its invariant at the site): `WordHeader::link`, `k` and `d` (plain-pointer headers only),
+//! `Headed::head_of`, `PEither::get`, `PWord::ptr`, `RefEither::get`, and the `PackEnum` contract.
 
 use crate::OwnedCell;
 use crate::ptr::P;
@@ -142,11 +142,30 @@ impl<T: 'static, K: PackEnum, D: PackEnum> WordHeader<T, K, D> {
     }
     #[inline]
     pub fn k(&self) -> K {
-        decode::<K>(self.0.get() >> Self::K_SHIFT)
+        let v = field_bits(self.0.get(), Self::K_SHIFT, K::BITS);
+        const { assert!(matches!(std::mem::size_of::<K>(), 1 | 2)) };
+        // SAFETY: `new` stored `to_bits` of a `K` in these bits and nothing else writes them; by `PackEnum`'s contract
+        // that is a discriminant of `K`, read at `K`'s size (1 or 2 bytes).
+        unsafe {
+            if std::mem::size_of::<K>() == 1 {
+                std::mem::transmute_copy::<u8, K>(&(v as u8))
+            } else {
+                std::mem::transmute_copy::<u16, K>(&v)
+            }
+        }
     }
     #[inline]
     pub fn d(&self) -> D {
-        decode::<D>(self.0.get() >> Self::D_SHIFT)
+        let v = field_bits(self.0.get(), Self::D_SHIFT, D::BITS);
+        const { assert!(matches!(std::mem::size_of::<D>(), 1 | 2)) };
+        // SAFETY: as in `k`, for the `D` that `new` stored.
+        unsafe {
+            if std::mem::size_of::<D>() == 1 {
+                std::mem::transmute_copy::<u8, D>(&(v as u8))
+            } else {
+                std::mem::transmute_copy::<u16, D>(&v)
+            }
+        }
     }
     #[inline]
     pub fn link(&self) -> Option<P<T>> {
@@ -176,20 +195,10 @@ impl<T: 'static, K: PackEnum, D: PackEnum> WordHeader<T, K, D> {
     }
 }
 
-/// The `E` whose discriminant is in the low `E::BITS` bits of `w` (stored there by `WordHeader::new`).
+/// The `bits` bits of `w` from `shift` up.
 #[inline]
-fn decode<E: PackEnum>(w: u64) -> E {
-    let v = (w & ((1 << E::BITS) - 1)) as u16;
-    const { assert!(matches!(std::mem::size_of::<E>(), 1 | 2)) };
-    // SAFETY: `WordHeader::new` stored `to_bits` of an `E` here and nothing else writes these bits; by `PackEnum`'s
-    // contract that is a discriminant of `E`, of `E`'s size (1 or 2 bytes, read from the low byte or the whole u16).
-    unsafe {
-        if std::mem::size_of::<E>() == 1 {
-            std::mem::transmute_copy::<u8, E>(&(v as u8))
-        } else {
-            std::mem::transmute_copy::<u16, E>(&v)
-        }
-    }
+const fn field_bits(w: u64, shift: u32, bits: u32) -> u16 {
+    ((w >> shift) & ((1 << bits) - 1)) as u16
 }
 
 /// One arena allocation: a header, then its payload.
@@ -381,10 +390,16 @@ impl<A, B> RefEither<A, B> {
     }
     #[inline]
     pub fn get(self) -> Either<Option<&'static A>, Option<&'static B>> {
-        if self.is_b() {
-            Either::B(deref_addr(self.0 & !Self::B_BIT))
-        } else {
-            Either::A(deref_addr(self.0))
+        let addr = self.0 & !Self::B_BIT;
+        let p = std::ptr::with_exposed_provenance::<u8>(addr);
+        // SAFETY: a nonzero address was exposed by `a` or `b` from a `&'static` reference of the type bit 0 names
+        // (only they write the private word); a `'static` reference stays valid.
+        unsafe {
+            if self.is_b() {
+                Either::B(if addr == 0 { None } else { Some(&*p.cast::<B>()) })
+            } else {
+                Either::A(if addr == 0 { None } else { Some(&*p.cast::<A>()) })
+            }
         }
     }
     /// The `A`, if this is an `A` and holds one.
@@ -403,14 +418,6 @@ impl<A, B> RefEither<A, B> {
             Either::A(_) => None,
         }
     }
-}
-
-/// The `&'static T` whose address `RefEither` stored (0 = none).
-#[inline]
-fn deref_addr<T>(addr: usize) -> Option<&'static T> {
-    // SAFETY: a nonzero `addr` was exposed by `RefEither::a` or `b` from a `&'static T` of the type its variant bit
-    // names; a `'static` reference stays valid.
-    (addr != 0).then(|| unsafe { &*std::ptr::with_exposed_provenance::<T>(addr) })
 }
 
 impl<A, B> Clone for RefEither<A, B> {

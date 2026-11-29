@@ -23,16 +23,17 @@ Revision: branch `hill-climb/safety-packed-1129` on the fork, from the integrati
 
 ## The core sites and their invariants
 
-Every site states its invariant at the site. All are in `crates/tsrs_core/src/packed.rs`.
+Every site states its invariant at the site. All are in `crates/tsrs_core/src/packed.rs`. No private helper carries a
+precondition: each `unsafe` sits in the method that owns the private field it reads.
 
 | site | invariant | how the constructors establish it |
 | --- | --- | --- |
 | `Headed::head_of` (`P<Headed<H, T>>` to `P<H>`) | `Headed` is `repr(C)` with `head` first | layout; holds for every `H`, `T` |
 | `PEither::get` | the low `PACK_BITS` bits are 0 or `P::pack` of a live handle of the type bit 63 names | only `a(Option<P<A>>)` and `b(P<B>)` write the word; fields private |
 | `PWord::ptr` | the low bits are `P::pack` of a live `P<T>` | only `new(P<T>, hi)` writes the word |
-| `deref_addr` (`RefEither`) | a nonzero address was exposed from a `&'static T` of the variant's type | only `a(Option<&'static A>)` and `b(Option<&'static B>)`; both types at least 2-aligned (compile-time check) |
+| `RefEither::get` | a nonzero address was exposed from a `&'static T` of the variant's type | only `a(Option<&'static A>)` and `b(Option<&'static B>)`; both types at least 2-aligned (compile-time check) |
 | `WordHeader::link` (plain pointers) | as `PWord`, for an optional link | only `set_link(Option<P<T>>)` writes those bits |
-| `decode` (plain pointers) | the bits hold `PackEnum::to_bits` of an `E` | only `WordHeader::new(k, d, _)` writes them; `PackEnum`'s contract makes it a discriminant |
+| `WordHeader::k`, `WordHeader::d` (plain pointers) | the bits hold `PackEnum::to_bits` of a `K` (a `D`) | only `WordHeader::new(k, d, _)` writes them; `PackEnum`'s contract makes it a discriminant |
 | `unsafe trait PackEnum` (two impls in `ast.rs`: `Kind`, `NodeDataTag`) | fieldless enum of 1 or 2 bytes, `to_bits` is the discriminant, below `2^BITS` | `repr(i16)` / `repr(u8)`, asserted ranges |
 
 "Live" is the arena's global contract (design C): arena values are never moved, and a freed region's handles are not
