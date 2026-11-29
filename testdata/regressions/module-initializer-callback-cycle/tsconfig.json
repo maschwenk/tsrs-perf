@@ -1,0 +1,14 @@
+{
+    "compilerOptions": {
+        "strict": true,
+        "noEmit": true,
+        "types": [],
+        "module": "esnext",
+        "moduleResolution": "bundler"
+    },
+    "files": [
+        "first.ts",
+        "second.ts",
+        "consumer.ts"
+    ]
+}
