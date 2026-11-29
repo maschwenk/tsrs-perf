@@ -2108,19 +2108,46 @@ fn default_checker_count(program: &Program) -> i64 {
                 && program.skip_type_checking(f, false))
         })
         .count();
-    by_machine.min(checked as i64 / MIN_CHECKED_FILES_PER_DEFAULT_CHECKER).max(GO_DEFAULT_CHECKERS)
+    let count = by_machine
+        .min(checked as i64 / MIN_CHECKED_FILES_PER_DEFAULT_CHECKER)
+        .max(GO_DEFAULT_CHECKERS);
+    if std::env::var_os("TSRS_PRINT_DEFAULT_CHECKERS").is_some() {
+        eprintln!("tsrs: default checkers {count} ({checked} checked files)");
+    }
+    count
 }
 
 // `default_checker_count` before the program's files are known: what the machine allows (the file count only lowers it).
 fn default_checker_count_by_machine() -> i64 {
-    if !tsrs_core::fast::enabled()
-        || GO_DEFAULT_CHECKER_COUNT.load(std::sync::atomic::Ordering::Relaxed)
-    {
+    if GO_DEFAULT_CHECKER_COUNT.load(std::sync::atomic::Ordering::Relaxed) {
         return GO_DEFAULT_CHECKERS;
     }
-    default_checkers_for_parallelism(
-        std::thread::available_parallelism().map_or(1, std::num::NonZero::get) as i64,
-    )
+    // `available_parallelism` honours the affinity mask (taskset) and a cgroup CPU quota on Linux.
+    let parallelism = std::thread::available_parallelism().map_or(1, std::num::NonZero::get) as i64;
+    let count = if tsrs_core::fast::enabled() {
+        default_checkers_for_parallelism(parallelism)
+    } else {
+        default_mode_checkers_for_parallelism(parallelism)
+    };
+    if std::env::var_os("TSRS_PRINT_DEFAULT_CHECKERS").is_some() {
+        eprintln!("tsrs: default checkers by machine {count} (parallelism {parallelism})");
+    }
+    count
+}
+
+// DECISION PROTOTYPE (notes/decision-default-mode-checkers-by-cores.md), not for the integration branch: default
+// mode picks its checker count from the machine instead of Go's constant 4, and keeps Go's assignment and history for
+// that count, so it prints what `tsgo --checkers N` prints for the N it picked (not what `tsgo` with no flag prints on
+// programs whose diagnostics depend on the count). `cores` (the default here): every core, 4 to 32. `half`: the older
+// default `clamp(cores / 2, 4, 32)`. `go`: Go's 4 (the integration tip). `TSRS_DEFAULT_MODE_CHECKERS` picks the rule
+// for the lane's own measurements only. Either rule keeps Go's 4 on 4 cores or fewer, and default_checker_count's
+// small-program floor (one checker per 32 type-checked files beyond 4) applies to both.
+fn default_mode_checkers_for_parallelism(parallelism: i64) -> i64 {
+    match std::env::var("TSRS_DEFAULT_MODE_CHECKERS").as_deref() {
+        Ok("go") => GO_DEFAULT_CHECKERS,
+        Ok("half") => (parallelism / 2).clamp(GO_DEFAULT_CHECKERS, MAX_DEFAULT_CHECKERS),
+        _ => parallelism.clamp(GO_DEFAULT_CHECKERS, MAX_DEFAULT_CHECKERS),
+    }
 }
 
 // The machine rule of `default_checker_count_by_machine` for a core count. Benchmark comparisons at default settings
