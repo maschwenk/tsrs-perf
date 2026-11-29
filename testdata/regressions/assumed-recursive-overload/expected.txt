@@ -1,0 +1,2 @@
+cold.ts(5,11): error TS2322: Type 'false' is not assignable to type 'true'.
+types.ts(4,38): error TS2322: Type 'Branch' is not assignable to type 'string | number | symbol'.

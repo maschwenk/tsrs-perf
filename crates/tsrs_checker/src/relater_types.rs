@@ -63,6 +63,8 @@ bitflags! {
         const None = 0;
         const Succeeded = 1 << 0;
         const Failed = 1 << 1;
+        // A successful subcomparison used the assumption that its active outer pair relates.
+        const CycleAssumption = 1 << 2;
         const ReportsUnmeasurable = 1 << 3;
         const ReportsUnreliable = 1 << 4;
         const ComplexityOverflow = 1 << 5;

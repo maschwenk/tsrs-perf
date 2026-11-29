@@ -1276,6 +1276,10 @@ impl Relater {
                     );
                 }
                 if entry.intersects(RelationComparisonResult::Succeeded) {
+                    if entry.intersects(RelationComparisonResult::CycleAssumption) {
+                        c.reliability_flags |= RelationComparisonResult::CycleAssumption;
+                        return Ternary::MAYBE;
+                    }
                     return Ternary::TRUE;
                 }
                 return Ternary::FALSE;
@@ -1287,6 +1291,9 @@ impl Relater {
         }
         // If source and target are already being compared, consider them related with assumptions
         if self.maybe_stack_has(&id) {
+            if tsrs_core::fast::enabled() && !tsrs_core::compat::go_compatible_history() {
+                c.reliability_flags |= RelationComparisonResult::CycleAssumption;
+            }
             crate::sitecount::hit("relation cache (recursiveTypeRelatedTo)", "maybe stack hit");
             return Ternary::MAYBE;
         }
@@ -1303,6 +1310,9 @@ impl Relater {
                 true, /*ignoreConstraints*/
             );
             if self.maybe_stack_has(&broadest_equivalent_id) {
+                if tsrs_core::fast::enabled() && !tsrs_core::compat::go_compatible_history() {
+                    c.reliability_flags |= RelationComparisonResult::CycleAssumption;
+                }
                 crate::sitecount::hit(
                     "relation cache (recursiveTypeRelatedTo)",
                     "maybe stack hit (broadest)",
