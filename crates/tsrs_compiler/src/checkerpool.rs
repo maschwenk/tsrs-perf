@@ -910,11 +910,16 @@ impl CheckerPoolImpl {
                     std::iter::repeat_with(|| Mutex::new(None)).take(self.checker_count).collect();
                 // With the shared graph (sharedgraph.rs) the pool's checkers are plain until the type-check pass makes
                 // them forks of the seed.
-                let written = tsrs_checker::Checker::collect_written_references(program);
+                let answers = (tsrs_core::fast::enabled()
+                    && self.checker_count > 1
+                    && !shared
+                    && !recycle
+                    && std::env::var_os("TSRS_ANSWERS_OFF").is_none())
+                .then(|| std::sync::Arc::new(tsrs_checker::SharedAnswers::default()));
                 run_work_group(self.single_threaded, self.checker_count, |i| {
                     let mut c = SlotChecker::new(program, recycle || program.checker_regions);
-                    if let Some(names) = &written {
-                        c.checker.set_written_references(names.clone());
+                    if let Some(answers) = &answers {
+                        c.checker.use_shared_answers(answers.clone());
                     }
                     if shared && i == 0 {
                         crate::sharedgraph::note_fresh_checker(&c.checker);

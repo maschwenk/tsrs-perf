@@ -1582,18 +1582,19 @@ impl Checker {
             } else {
                 let identity = get_recursion_identity_from_target(target);
                 let mut count = 0;
-                let mut previous = None;
+                let mut last_type_id = TypeId(0);
                 for &t in stack {
                     if has_matching_recursion_identity(self, t, identity) {
-                        // Go uses newer local type numbers as a proxy for expanding instantiations.
-                        // Fast mode can compare the constructor height and type name here.
-                        if self.nesting.counts(t, previous) {
+                        // We only count occurrences with a higher type id than the previous occurrence, since higher
+                        // type ids are an indicator of newer instantiations caused by recursion.
+                        if t.id >= last_type_id {
                             count += 1;
                             if count >= max_depth {
+                                self.uncertified_relation();
                                 return true;
                             }
                         }
-                        previous = Some(t);
+                        last_type_id = t.id;
                     }
                 }
             }
@@ -1679,7 +1680,7 @@ impl Checker {
             top.identity_key.set(key);
         }
         let mut count = 0;
-        let mut previous = None;
+        let mut last_type_id = TypeId(0);
         for e in stack {
             let mut entry_key = e.identity_key.get();
             if entry_key == 0 {
@@ -1702,14 +1703,16 @@ impl Checker {
                 entry_key == key
             };
             if matches {
-                // Use the same expansion test as the uncached walk over a type stack.
-                if self.nesting.counts(e.t, previous) {
+                // We only count occurrences with a higher type id than the previous occurrence, since higher
+                // type ids are an indicator of newer instantiations caused by recursion.
+                if e.t.id >= last_type_id {
                     count += 1;
                     if count >= max_depth {
+                        self.uncertified_relation();
                         return true;
                     }
                 }
-                previous = Some(e.t);
+                last_type_id = e.t.id;
             }
         }
         false
@@ -2867,6 +2870,7 @@ impl Checker {
                 if self.variance_stack.is_empty() {
                     self.resolution_start = self.type_resolutions.len();
                 }
+                self.uncertified_relation();
                 self.variance_stack.push(VarianceStackEntry { symbol, type_parameters });
                 let mut variances = vec![VarianceFlags::Invariant; type_parameters.len()];
                 for (i, &tp) in type_parameters.iter().enumerate() {

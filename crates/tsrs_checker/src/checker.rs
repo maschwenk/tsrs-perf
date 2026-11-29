@@ -1270,9 +1270,9 @@ pub struct Checker {
     pub(crate) lazy_members: bool,
     /// Structural type identities are computed (`typeident.rs`): under `--fast`, unless `TSRS_TYPE_IDENT=0`.
     pub(crate) type_ident: bool,
-    pub(crate) nesting: crate::typeident::Nesting,
-    pub(crate) sort_type_names: bool,
-    pub(crate) written_references: Option<std::sync::Arc<crate::WrittenReferences>>,
+    pub(crate) answers: crate::shared_answers::Local,
+    pub(crate) builtin_proofs: FxHashMap<u32, &'static str>,
+    pub(crate) answer_shadow: bool,
     #[cfg(feature = "identity-audit")]
     pub(crate) ident_audit: std::cell::RefCell<crate::typeident::audit::Audit>,
     /// Counter for mapped types whose members are being resolved (see `resolve_mapped_type_members`).
@@ -1780,9 +1780,9 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         object_type_instantiations: crate::basedmap::Based::default(),
         lazy_mapped_tables: crate::basedmap::Based::default(),
         lazy_members: tsrs_core::lazymembers::enabled(),
-        nesting: crate::typeident::Nesting::configured(),
-        written_references: None,
-        sort_type_names: tsrs_core::fast::enabled() && std::env::var_os("TSRS_TYPE_SORT").is_some(),
+        answers: Default::default(),
+        builtin_proofs: Default::default(),
+        answer_shadow: std::env::var_os("TSRS_ANSWER_SHADOW").is_some(),
         type_ident: tsrs_core::fast::enabled()
             && !std::env::var("TSRS_TYPE_IDENT").is_ok_and(|v| v == "0"),
         #[cfg(feature = "identity-audit")]
@@ -2379,9 +2379,9 @@ impl Checker {
             lazy_mapped_tables: crate::basedmap::Based::over(&base.lazy_mapped_tables),
             lazy_members: base.lazy_members,
             type_ident: base.type_ident,
-            nesting: base.nesting,
-            written_references: base.written_references.clone(),
-            sort_type_names: base.sort_type_names,
+            answers: Default::default(),
+            builtin_proofs: Default::default(),
+            answer_shadow: false,
             #[cfg(feature = "identity-audit")]
             ident_audit: Default::default(),
             mapped_types_resolving: base.mapped_types_resolving,

@@ -558,17 +558,7 @@ impl Checker {
         let (s1, f1) = self.source_file_and_index_of_node(n1);
         let (s2, f2) = self.source_file_and_index_of_node(n2);
         if s1 != s2 {
-            if self.sort_type_names
-                && let (Some(a), Some(b)) =
-                    (ast::get_source_file_of_node(n1), ast::get_source_file_of_node(n2))
-            {
-                return a
-                    .path()
-                    .as_str()
-                    .cmp(b.path().as_str())
-                    .then_with(|| n1.pos().cmp(&n2.pos()));
-            }
-            // Go orders declarations by their file's index in the program.
+            // Order by index of file in the containing program
             return f1.cmp(&f2);
         }
         // In the same file, order by source position
@@ -647,16 +637,14 @@ pub(crate) fn compare_types(c: &mut Checker, t1: Option<P<Type>>, t2: Option<P<T
     // Two string literals without aliases (no name symbol): by value, then id, as compare_types_same_flags orders
     // them. Large unions of string literals are built by binary insertion with this.
     if t1.flags() == TypeFlags::StringLiteral && t1.alias().is_none() && t2.alias().is_none() {
-        return compare_string_literal_types(c, t1, t2);
+        return compare_string_literal_types(t1, t2);
     }
     compare_types_same_flags(c, t1, t2)
 }
 
 #[inline(never)]
-fn compare_string_literal_types(c: &Checker, t1: P<Type>, t2: P<Type>) -> Ordering {
-    literal_string_value(t1)
-        .cmp(literal_string_value(t2))
-        .then_with(|| compare_type_numbers(c, t1, t2))
+fn compare_string_literal_types(t1: P<Type>, t2: P<Type>) -> Ordering {
+    literal_string_value(t1).cmp(literal_string_value(t2)).then_with(|| t1.id().0.cmp(&t2.id().0))
 }
 
 #[inline(never)]
@@ -955,18 +943,7 @@ fn compare_types_same_flags(c: &mut Checker, t1: P<Type>, t2: P<Type>) -> Orderi
         }
     }
     // Fall back to type IDs. This results in type creation order for built-in types.
-    compare_type_numbers(c, t1, t2)
-}
-
-#[inline]
-fn compare_type_numbers(c: &Checker, a: P<Type>, b: P<Type>) -> Ordering {
-    if c.sort_type_names {
-        let by_name = a.ident().cmp(&b.ident());
-        if !by_name.is_eq() {
-            return by_name;
-        }
-    }
-    a.id().cmp(&b.id())
+    t1.id().cmp(&t2.id())
 }
 
 // Go `m.data.(*CompositeTypeMapper).m2` (panics like the Go type assertion on any other mapper kind).

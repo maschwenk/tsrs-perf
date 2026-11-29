@@ -351,12 +351,6 @@ impl Checker {
     // checker.go:17643
     pub(crate) fn get_declared_type_of_class_or_interface(&mut self, symbol: P<Symbol>) -> P<Type> {
         let links = self.declared_type_links.get(symbol);
-        #[cfg(feature = "identity-audit")]
-        if self.type_ident
-            && let Some(t) = links.declared_type.get()
-        {
-            crate::typeident::audit::hit(t, self.class_ident(symbol));
-        }
         if links.declared_type.get().is_none() {
             let kind = if symbol.flags().intersects(SymbolFlags::Class) {
                 ObjectFlags::Class
@@ -364,7 +358,7 @@ impl Checker {
                 ObjectFlags::Interface
             };
             let t = self.new_object_type(kind, Some(symbol));
-            let i = self.class_ident(symbol);
+            let i = self.tid(crate::typeident::Tag::DeclaredClassOrInterface).symbol(symbol);
             self.set_tid(t, i);
             links.declared_type.set(Some(t));
             let outer_type_parameters =
@@ -2581,6 +2575,7 @@ impl Checker {
         if let Some(resolution_cycle_start_index) =
             self.find_resolution_cycle_start_index(target, property_name)
         {
+            self.uncertified_relation();
             // A cycle was found
             for element in self.type_resolutions.iter_mut().skip(resolution_cycle_start_index) {
                 element.result = false;
