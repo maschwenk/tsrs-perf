@@ -224,13 +224,21 @@ pub struct PEither<A: 'static, B: 'static>(u64, std::marker::PhantomData<(P<A>, 
 
 impl<A, B> PEither<A, B> {
     const B_BIT: u64 = 1 << 63;
+    /// `P::pack` keeps only 8-aligned plain pointers on 64-bit targets (compressed handles are 8-aligned by
+    /// construction, and 32-bit addresses fit unshifted).
+    const PACKABLE: () = assert!(
+        cfg!(any(compressed_ptrs, target_pointer_width = "32"))
+            || (std::mem::align_of::<A>() >= 8 && std::mem::align_of::<B>() >= 8)
+    );
 
     #[inline]
     pub fn a(a: Option<P<A>>) -> Self {
+        let () = Self::PACKABLE;
         PEither(P::pack_opt(a), std::marker::PhantomData)
     }
     #[inline]
     pub fn b(b: P<B>) -> Self {
+        let () = Self::PACKABLE;
         PEither(b.pack() | Self::B_BIT, std::marker::PhantomData)
     }
     #[inline]
@@ -282,10 +290,14 @@ pub struct PWord<T: 'static>(u64, std::marker::PhantomData<P<T>>);
 impl<T> PWord<T> {
     /// Bits above the handle that the caller may use (`hi`).
     pub const HI_BITS: u32 = 64 - crate::PACK_BITS;
+    /// As for `PEither`.
+    const PACKABLE: () =
+        assert!(cfg!(any(compressed_ptrs, target_pointer_width = "32")) || std::mem::align_of::<T>() >= 8);
 
     /// `p`, with `hi` (below `2^HI_BITS`) above it.
     #[inline]
     pub fn new(p: P<T>, hi: u64) -> Self {
+        let () = Self::PACKABLE;
         debug_assert!(hi >> Self::HI_BITS == 0);
         PWord(p.pack() | (hi << crate::PACK_BITS), std::marker::PhantomData)
     }

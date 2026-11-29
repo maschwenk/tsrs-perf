@@ -273,9 +273,9 @@ pub struct SignatureId(pub u32);
 // Links for value symbols
 //
 // Go's `ValueSymbolLinks` holds four pointers inline (32 bytes on 64-bit): `resolvedType`, `target`, `mapper`,
-// and lazy `valueSymbolExtra` for `writeType`, `nameType`, `containingType`. Rust stores (`resolved_type`, `first`,
-// `second`) in 16 bytes with compressed pointers (two 4-byte handles and a usize), 24 with plain pointers on
-// 64-bit targets, 12 on 32-bit. The mode is in low two bits of `second` (every stored pointer is 8-aligned):
+// and lazy `valueSymbolExtra` for `writeType`, `nameType`, `containingType`. Rust stores `resolved_type` and an
+// enum of the other fields by mode (`LinksWords`) in 16 bytes with compressed pointers, 32 with plain pointers on
+// 64-bit targets, 16 on 32-bit. The modes:
 //
 // - plain (the common case: instantiated symbols and most others): `target`, `mapper`;
 // - synthetic: `containing_type`, `name_type`, for records that set those but never `target` / `mapper` (union and
@@ -288,8 +288,23 @@ pub struct SignatureId(pub u32);
 #[derive(Default)]
 pub struct ValueSymbolLinks {
     pub(crate) resolved_type: Cell<Option<P<Type>>>, // Type of value symbol
-    first: Cell<Option<P<()>>>, // plain: target (P<Symbol>); synthetic: containing_type (P<Type>); tail: P<ValueSymbolLinksTail>
-    second: Cell<usize>, // `P::to_bits` of: plain: mapper (P<TypeMapper>); synthetic: name_type (P<Type>) | SYNTHETIC; tail: TAIL
+    words: Cell<LinksWords>,
+}
+
+/// The record's fields other than `resolved_type`, by mode (see above). An enum of two handles or one: 12 bytes with
+/// compressed pointers, so the record stays 16.
+#[derive(Clone, Copy)]
+enum LinksWords {
+    Plain { target: Option<P<Symbol>>, mapper: Option<P<TypeMapper>> },
+    Synthetic { containing_type: Option<P<Type>>, name_type: Option<P<Type>> },
+    Tail(P<ValueSymbolLinksTail>),
+}
+
+impl Default for LinksWords {
+    #[inline]
+    fn default() -> Self {
+        LinksWords::Plain { target: None, mapper: None }
+    }
 }
 
 #[derive(Default)]
@@ -303,124 +318,66 @@ struct ValueSymbolLinksTail {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(
-    std::mem::size_of::<ValueSymbolLinks>() == if tsrs_core::COMPRESSED_PTRS { 16 } else { 24 }
+    std::mem::size_of::<ValueSymbolLinks>() == if tsrs_core::COMPRESSED_PTRS { 16 } else { 32 }
 );
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(
     std::mem::size_of::<ValueSymbolLinksTail>() == if tsrs_core::COMPRESSED_PTRS { 20 } else { 40 }
 );
 #[cfg(target_pointer_width = "32")]
-const _: () = assert!(std::mem::size_of::<ValueSymbolLinks>() == 12);
+const _: () = assert!(std::mem::size_of::<ValueSymbolLinks>() == 16);
 #[cfg(target_pointer_width = "32")]
 const _: () = assert!(std::mem::size_of::<ValueSymbolLinksTail>() == 20);
 
-const MODE_MASK: usize = 3;
-const SYNTHETIC: usize = 1;
-const TAIL: usize = 2;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LinksMode {
-    Plain,
-    Synthetic,
-    Tail,
-}
-
-/// A pointer stored in a link word whose type depends on the mode.
-#[inline]
-#[expect(
-    clippy::single_option_map,
-    reason = "this helper erases the pointee type while preserving absence"
-)]
-fn erase<T>(p: Option<P<T>>) -> Option<P<()>> {
-    // SAFETY: a `()` is zero-sized; the word only keeps the object's position.
-    p.map(|p| unsafe { p.cast::<()>() })
-}
-
-/// # Safety `w` was stored by `erase` from a `P<T>` (arena values are never freed or moved).
-#[inline]
-#[expect(
-    clippy::single_option_map,
-    reason = "this helper restores the pointee type while preserving absence"
-)]
-unsafe fn restore<T: 'static>(w: Option<P<()>>) -> Option<P<T>> {
-    // SAFETY: this function's contract: `w` was a `P<T>`.
-    w.map(|w| unsafe { w.cast::<T>() })
-}
-
-/// # Safety `bits` is 0 or `P::to_bits` of a `P<T>` (mode bits cleared).
-#[inline]
-unsafe fn restore_bits<T: 'static>(bits: usize) -> Option<P<T>> {
-    // SAFETY: this function's contract: `bits` is 0 or the bits of a `P<T>`.
-    unsafe { P::from_bits_opt(bits) }
-}
-
 impl ValueSymbolLinks {
-    #[inline]
-    fn mode(&self) -> LinksMode {
-        match self.second.get() & MODE_MASK {
-            0 => LinksMode::Plain,
-            SYNTHETIC => LinksMode::Synthetic,
-            _ => LinksMode::Tail,
-        }
-    }
-
-    #[inline]
-    fn tail(&self) -> P<ValueSymbolLinksTail> {
-        debug_assert!(self.mode() == LinksMode::Tail);
-        // SAFETY: in tail mode `first` is an erased `P<ValueSymbolLinksTail>`.
-        unsafe { restore(self.first.get()) }.unwrap()
-    }
-
     /// The tail, moving the record to tail mode first if needed.
     #[inline]
     fn tail_for_write(&self) -> P<ValueSymbolLinksTail> {
-        if self.mode() == LinksMode::Tail {
-            return self.tail();
+        if let LinksWords::Tail(tail) = self.words.get() {
+            return tail;
         }
         let tail = P::new(ValueSymbolLinksTail::default());
         tail.target.set(self.target());
         tail.mapper.set(self.mapper());
         tail.containing_type.set(self.containing_type());
         tail.name_type.set(self.name_type());
-        self.first.set(erase(Some(tail)));
-        self.second.set(TAIL);
+        self.words.set(LinksWords::Tail(tail));
         tail
     }
 
-    /// Moves a plain record without target and mapper to synthetic mode, if it is one.
+    /// The synthetic fields, moving a plain record without target and mapper to synthetic mode first; `None` for a
+    /// record that needs its tail.
     #[inline]
-    fn enter_synthetic_mode(&self) -> bool {
-        if self.mode() == LinksMode::Plain && self.first.get().is_none() && self.second.get() == 0 {
-            self.second.set(SYNTHETIC);
-            return true;
+    fn synthetic_for_write(&self) -> Option<(Option<P<Type>>, Option<P<Type>>)> {
+        match self.words.get() {
+            LinksWords::Plain { target: None, mapper: None } => Some((None, None)),
+            LinksWords::Synthetic { containing_type, name_type } => Some((containing_type, name_type)),
+            _ => None,
         }
-        self.mode() == LinksMode::Synthetic
     }
 
     #[inline]
     pub fn target(&self) -> Option<P<Symbol>> {
-        match self.mode() {
-            // SAFETY: in plain mode `first` is an erased `P<Symbol>` or nil.
-            LinksMode::Plain => unsafe { restore(self.first.get()) },
-            LinksMode::Synthetic => None,
-            LinksMode::Tail => self.tail().target.get(),
+        match self.words.get() {
+            LinksWords::Plain { target, .. } => target,
+            LinksWords::Synthetic { .. } => None,
+            LinksWords::Tail(tail) => tail.target.get(),
         }
     }
     #[inline]
     pub fn set_target(&self, target: Option<P<Symbol>>) {
-        match self.mode() {
-            LinksMode::Plain => self.first.set(erase(target)),
-            LinksMode::Synthetic if target.is_none() => {}
+        match self.words.get() {
+            LinksWords::Plain { mapper, .. } => self.words.set(LinksWords::Plain { target, mapper }),
+            LinksWords::Synthetic { .. } if target.is_none() => {}
             _ => self.tail_for_write().target.set(target),
         }
     }
     #[inline]
     pub fn mapper(&self) -> Option<P<TypeMapper>> {
-        match self.mode() {
-            // SAFETY: in plain mode `second` is an erased `P<TypeMapper>` or nil (no mode bits).
-            LinksMode::Plain => unsafe { restore_bits(self.second.get()) },
-            LinksMode::Synthetic => None,
-            LinksMode::Tail => self.tail().mapper.get(),
+        match self.words.get() {
+            LinksWords::Plain { mapper, .. } => mapper,
+            LinksWords::Synthetic { .. } => None,
+            LinksWords::Tail(tail) => tail.mapper.get(),
         }
     }
     #[inline]
@@ -428,62 +385,62 @@ impl ValueSymbolLinks {
         if let Some(m) = mapper {
             escape_mapper(m); // a symbol link outlives the call that made the mapper
         }
-        match self.mode() {
-            LinksMode::Plain => self.second.set(P::to_bits_opt(mapper)),
-            LinksMode::Synthetic if mapper.is_none() => {}
+        match self.words.get() {
+            LinksWords::Plain { target, .. } => self.words.set(LinksWords::Plain { target, mapper }),
+            LinksWords::Synthetic { .. } if mapper.is_none() => {}
             _ => self.tail_for_write().mapper.set(mapper),
         }
     }
     #[inline]
     pub fn containing_type(&self) -> Option<P<Type>> {
-        match self.mode() {
-            LinksMode::Plain => None,
-            // SAFETY: in synthetic mode `first` is an erased `P<Type>` or nil.
-            LinksMode::Synthetic => unsafe { restore(self.first.get()) },
-            LinksMode::Tail => self.tail().containing_type.get(),
+        match self.words.get() {
+            LinksWords::Plain { .. } => None,
+            LinksWords::Synthetic { containing_type, .. } => containing_type,
+            LinksWords::Tail(tail) => tail.containing_type.get(),
         }
     }
     #[inline]
     pub fn set_containing_type(&self, t: Option<P<Type>>) {
-        if t.is_none() && self.mode() == LinksMode::Plain {
+        if t.is_none() && matches!(self.words.get(), LinksWords::Plain { .. }) {
             return;
         }
-        if self.enter_synthetic_mode() {
-            self.first.set(erase(t));
-        } else {
-            self.tail_for_write().containing_type.set(t);
+        match self.synthetic_for_write() {
+            Some((_, name_type)) => {
+                self.words.set(LinksWords::Synthetic { containing_type: t, name_type });
+            }
+            None => self.tail_for_write().containing_type.set(t),
         }
     }
     #[inline]
     pub fn name_type(&self) -> Option<P<Type>> {
-        match self.mode() {
-            LinksMode::Plain => None,
-            // SAFETY: in synthetic mode `second` is an erased `P<Type>` or nil plus the mode bits.
-            LinksMode::Synthetic => unsafe { restore_bits(self.second.get() & !MODE_MASK) },
-            LinksMode::Tail => self.tail().name_type.get(),
+        match self.words.get() {
+            LinksWords::Plain { .. } => None,
+            LinksWords::Synthetic { name_type, .. } => name_type,
+            LinksWords::Tail(tail) => tail.name_type.get(),
         }
     }
     #[inline]
     pub fn set_name_type(&self, t: Option<P<Type>>) {
-        if t.is_none() && self.mode() == LinksMode::Plain {
+        if t.is_none() && matches!(self.words.get(), LinksWords::Plain { .. }) {
             return;
         }
-        if self.enter_synthetic_mode() {
-            self.second.set(P::to_bits_opt(t) | SYNTHETIC);
-        } else {
-            self.tail_for_write().name_type.set(t);
+        match self.synthetic_for_write() {
+            Some((containing_type, _)) => {
+                self.words.set(LinksWords::Synthetic { containing_type, name_type: t });
+            }
+            None => self.tail_for_write().name_type.set(t),
         }
     }
     #[inline]
     pub fn write_type(&self) -> Option<P<Type>> {
-        match self.mode() {
-            LinksMode::Tail => self.tail().write_type.get(),
+        match self.words.get() {
+            LinksWords::Tail(tail) => tail.write_type.get(),
             _ => None,
         }
     }
     #[inline]
     pub fn set_write_type(&self, t: Option<P<Type>>) {
-        if t.is_some() || self.mode() == LinksMode::Tail {
+        if t.is_some() || matches!(self.words.get(), LinksWords::Tail(_)) {
             self.tail_for_write().write_type.set(t);
         }
     }
@@ -3377,18 +3334,17 @@ crate::bitwise_link_copy!(
 impl crate::links::LinkCopy for ValueSymbolLinks {
     fn copy_link_from(&self, frozen: &Self) {
         self.resolved_type.set(frozen.resolved_type.get());
-        self.first.set(frozen.first.get());
-        self.second.set(frozen.second.get());
-        if frozen.mode() == LinksMode::Tail {
+        let words = frozen.words.get();
+        self.words.set(words);
+        if let LinksWords::Tail(src) = words {
             // The tail is a side object of the frozen record: this record gets its own.
-            let src = frozen.tail();
             let tail = P::new(ValueSymbolLinksTail::default());
             tail.target.set(src.target.get());
             tail.mapper.set(src.mapper.get());
             tail.write_type.set(src.write_type.get());
             tail.name_type.set(src.name_type.get());
             tail.containing_type.set(src.containing_type.get());
-            self.first.set(erase(Some(tail)));
+            self.words.set(LinksWords::Tail(tail));
         }
     }
 }

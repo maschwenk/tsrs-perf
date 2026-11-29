@@ -5,7 +5,9 @@ use std::cell::Cell;
 use tsrs_core::P;
 use tsrs_core::packed::{Either, Headed, PEither, PWord, RefEither};
 
+/// 8-aligned, as `P::pack` needs of plain pointers on 64-bit targets.
 #[derive(Default)]
+#[repr(align(8))]
 struct Head {
     n: Cell<u32>,
 }
