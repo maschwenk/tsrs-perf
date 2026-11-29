@@ -61,6 +61,9 @@ pub fn emit_and_report_statistics(input: &EmitInput) -> (CompileAndEmitResult, O
         // compile exited early
         return (result, None);
     }
+    if tsrs_compiler::limits::report_enabled() {
+        report_limit_events_by_file(input);
+    }
     let options = input.config.compiler_options().unwrap();
     if options.diagnostics_enabled() {
         result.times.total_time = input.sys.since_start();
@@ -83,6 +86,27 @@ pub fn emit_and_report_statistics(input: &EmitInput) -> (CompileAndEmitResult, O
         result.status = ExitStatus::DiagnosticsPresentOutputsGenerated;
     }
     (result, statistics)
+}
+
+/// `TSRS_LIMIT_EVENTS`: how many of the program's files had a marking limit event while they were checked
+/// (`Checker::limit_events_by_file`, tsrs_checker/src/limits.rs), on stderr, with the five files that had the most.
+fn report_limit_events_by_file(input: &EmitInput) {
+    let by_file = std::sync::Mutex::new(rustc_hash::FxHashMap::<String, u32>::default());
+    input.program.for_each_checker_parallel(|_, c| {
+        let mut by_file = by_file.lock().unwrap();
+        for (file, n) in c.limit_events_by_file() {
+            *by_file.entry(file.file_name().to_string()).or_insert(0) += n;
+        }
+    });
+    let mut by_file: Vec<(String, u32)> = by_file.into_inner().unwrap().into_iter().collect();
+    by_file.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let top: Vec<String> = by_file.iter().take(5).map(|(f, n)| format!("{f}={n}")).collect();
+    eprintln!(
+        "limit events by file: files_with_events={} of {} top: {}",
+        by_file.len(),
+        input.program.get_source_files().len(),
+        top.join(" ")
+    );
 }
 
 pub fn emit_files_and_report_errors(input: &EmitInput) -> CompileAndEmitResult {
