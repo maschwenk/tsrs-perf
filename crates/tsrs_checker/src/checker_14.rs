@@ -2262,13 +2262,11 @@ impl Checker {
         );
         let instantiated_template_type =
             self.instantiate_type(template_type, Some(template_mapper));
-        // SAFETY: both made here for this one instantiation (the composite's children escape with it).
-        unsafe {
-            if template_mapper != mapper {
-                recycle_mapper(template_mapper);
-            }
-            recycle_mapper(mapper);
+        // Both made here for this one instantiation (the composite's children escape with it).
+        if template_mapper != mapper {
+            recycle_mapper(template_mapper);
         }
+        recycle_mapper(mapper);
         let mut is_optional = get_mapped_type_optionality(object_type).is_gt();
         if !is_optional {
             if self.is_generic_type(object_type) {

@@ -111,6 +111,18 @@ fn with_arena<R>(f: impl FnOnce(&'static Arena) -> R) -> R {
     f(a)
 }
 
+/// `Arena::serial` of the current allocation target (`crate::pool`).
+#[inline]
+pub(crate) fn arena_serial() -> u64 {
+    with_arena(arena::Arena::serial)
+}
+
+/// `Arena::serial` of the current allocation target if `addr` lies in it (`crate::pool`).
+#[inline]
+pub(crate) fn arena_serial_if_owned(addr: usize) -> Option<u64> {
+    with_arena(|a| a.pool_serial(addr))
+}
+
 /// The thread's scratch region (`arena::Region::enter_scratch`) if one is entered, else the current target
 /// (`with_arena`).
 #[inline]
@@ -203,23 +215,6 @@ impl<T> P<T> {
     #[inline]
     pub fn new_in(scratch: bool, value: T) -> P<T> {
         if scratch { P::new_scratch(value) } else { P::new(value) }
-    }
-
-    /// `P::new` that first takes a block of the right size from the current thread's free list (see `free`).
-    #[inline]
-    pub fn new_recycled(value: T) -> P<T> {
-        let class = const { arena::free_class(p_layout::<T>().size(), p_layout::<T>().align()) };
-        if class != 0
-            && let Some((block, a)) = with_arena(|a| a.pop_free(class).map(|b| (b, a)))
-        {
-            let p = block.cast::<T>();
-            // SAFETY: a dead block of exactly `p_layout::<T>().size()` bytes, 8-aligned (`free_class`).
-            unsafe { p.as_ptr().write(value) };
-            a.track_drop(p.as_ptr(), 1);
-            // SAFETY: as above; the block is now owned by the new value.
-            return unsafe { P::from_arena(&*p.as_ptr()) };
-        }
-        P::new(value)
     }
 
     /// `from_static` without its compressed-mode check, for hot paths whose reference is known to come from the arena.
@@ -1235,110 +1230,6 @@ pub fn alloc_vec<T>(items: Vec<T>) -> &'static [T] {
         &*s
     });
     s
-}
-
-/// `alloc_slice` that first takes a block of the right size from the current thread's free list (see `free`).
-#[inline]
-pub fn alloc_slice_recycled<T: Copy>(items: &[T]) -> &'static [T] {
-    if items.is_empty() {
-        return &[];
-    }
-    let class = arena::free_class(std::mem::size_of_val(items), std::mem::align_of::<T>());
-    if class != 0
-        && let Some(block) = with_arena(|a| a.pop_free(class))
-    {
-        let p = block.cast::<T>();
-        // SAFETY: a dead block of exactly `size_of_val(items)` bytes, 8-aligned; `T: Copy`.
-        let s: &'static [T] = unsafe {
-            std::ptr::copy_nonoverlapping(items.as_ptr(), p.as_ptr(), items.len());
-            std::slice::from_raw_parts(p.as_ptr(), items.len())
-        };
-        return s;
-    }
-    alloc_slice(items)
-}
-
-/// Gives a dead arena block back to the current thread's free list for its size (8-byte multiples up to
-/// `arena::MAX_FREE_SIZE`, alignment <= 8; other sizes are ignored).
-///
-/// Use the `free!` / `free_slice!` macros, which pass the block as an address: a `P<T>` / `&T` argument would
-/// be a live, protected reference to the memory while it is overwritten. Destructors do not run. The caller
-/// has proved that nothing reachable or live points to the block: the next `new_recycled` /
-/// `alloc_slice_recycled` of that size reuses it. With `TSRS_ARENA_POISON=1` the block is filled with
-/// `arena::POISON` instead and never reused.
-///
-/// A function that frees a block must not have received it as a reference parameter (`&T`, `&[T]`): a
-/// reference parameter is a protected borrow for the whole call (LLVM `noalias readonly`), so writing the
-/// free-list link into the block is undefined behaviour, and LLVM may delete that write. It did, in
-/// `recycle_mapper_with_targets`, once `panic = "abort"` made the calls around it `nounwind`: the block
-/// stayed on the free list with its old contents as the link, and the next allocation of that size crashed
-/// (notes/fix-arena-recycle-uaf.md). Pass the block as a `P<T>`, as an address, or as a raw slice
-/// (`free_slice_ptr`).
-///
-/// # Safety
-/// No live object, local or cache may point into the block afterwards, no function on the stack may hold it
-/// as a reference parameter, and it must be an arena block of exactly `size` bytes.
-#[inline]
-pub unsafe fn free_raw(addr: usize, size: usize, align: usize, needs_drop: bool) {
-    // SAFETY: nothing points into the block afterwards (this function's contract).
-    with_arena(|a| unsafe { arena::free_block(a, addr, size, align, needs_drop) });
-}
-
-/// `free_slice!` for a slice passed as a raw pointer: the form a function takes when it frees a slice its
-/// caller made (see `free_raw`: a `&[T]` parameter would be a protected borrow of the memory being freed).
-///
-/// Empty slices are ignored.
-///
-/// # Safety
-/// As for `free_raw`: `s` is a whole arena slice that nothing uses afterwards.
-#[inline]
-pub unsafe fn free_slice_ptr<T>(s: *const [T]) {
-    if s.len() != 0 {
-        // SAFETY: the caller's contract (`free_raw`).
-        unsafe {
-            free_raw(
-                s.cast::<T>() as usize,
-                s.len() * std::mem::size_of::<T>(),
-                std::mem::align_of::<T>(),
-                std::mem::needs_drop::<T>(),
-            );
-        };
-    }
-}
-
-#[doc(hidden)]
-#[inline]
-pub fn layout_of_pointee<T: ?Sized>(p: &T) -> (usize, usize, bool) {
-    (std::mem::size_of_val(p), std::mem::align_of_val(p), std::mem::needs_drop::<T>())
-}
-
-#[doc(hidden)]
-#[inline]
-pub fn layout_of_p<T>(_: P<T>) -> (usize, usize, bool) {
-    (p_layout::<T>().size(), p_layout::<T>().align(), std::mem::needs_drop::<T>())
-}
-
-/// `free!(p)`: gives the arena object `p: P<T>` back (`free_raw`). Unsafe: see `free_raw`.
-#[macro_export]
-macro_rules! free {
-    ($p:expr_2021) => {{
-        let p = $p;
-        let (size, align, needs_drop) = $crate::ptr::layout_of_p(p);
-        $crate::ptr::free_raw(p.addr(), size, align, needs_drop)
-    }};
-}
-
-/// `free_slice!(s)`: gives the arena slice `s: &'static [T]` back (empty slices are ignored; it must not be a static
-/// or a sub-slice). Unsafe: see `free_raw`.
-#[macro_export]
-macro_rules! free_slice {
-    ($s:expr_2021) => {{
-        let s = $s;
-        if !s.is_empty() {
-            let (size, align, needs_drop) = $crate::ptr::layout_of_pointee(s);
-            $crate::ptr::free_raw(s.as_ptr() as usize, size, align, needs_drop)
-        }
-    }};
 }
 
 /// The current thread's arena position, for discarding a speculative parse (`arena_rewind`).

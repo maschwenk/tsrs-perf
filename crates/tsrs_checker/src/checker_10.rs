@@ -2633,8 +2633,8 @@ impl Checker {
         }
         let mapper = append_type_mapping(t.as_mapped_type().mapper.get(), type_parameter, key_type);
         let prop_type = self.instantiate_type(template_type, Some(mapper));
-        // SAFETY: made here for this one instantiation.
-        unsafe { recycle_mapping(mapper, true) };
+        // Made here for this one instantiation.
+        recycle_mapping(mapper, true);
         let modifiers_index_info = self.get_applicable_index_info(modifiers_type, prop_name_type);
         let is_readonly = template_modifiers.intersects(MappedTypeModifiers::IncludeReadonly)
             || !template_modifiers.intersects(MappedTypeModifiers::ExcludeReadonly)
@@ -2983,8 +2983,8 @@ fn mapped_type_add_member_for_key_type(
         let mapper =
             append_type_mapping(st.t.as_mapped_type().mapper.get(), st.type_parameter, key_type);
         prop_name_type = c.instantiate_type(name_type, Some(mapper));
-        // SAFETY: made here for this one instantiation.
-        unsafe { recycle_mapping(mapper, true) };
+        // Made here for this one instantiation.
+        recycle_mapping(mapper, true);
     }
     for_each_type(c, prop_name_type, |c, t| {
         mapped_type_add_member_for_key_type_worker(c, st, key_type, t);
@@ -3052,8 +3052,8 @@ impl Checker {
                 key_type,
             );
             let mut prop_type = self.instantiate_type(template_type, Some(mapper));
-            // SAFETY: made here for this one instantiation.
-            unsafe { recycle_mapping(mapper, true) };
+            // Made here for this one instantiation.
+            recycle_mapping(mapper, true);
             // When creating an optional property in strictNullChecks mode, if 'undefined' isn't assignable to the
             // type, we include 'undefined' in the type. Similarly, when creating a non-optional property in strictNullChecks
             // mode, if the underlying property is optional we remove 'undefined' from the type.

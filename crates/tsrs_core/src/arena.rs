@@ -1,10 +1,7 @@
 //! The per-thread leak arena behind `P<T>` (see `ptr`): a bump allocator (downward, chunks doubling in size like
-//! bumpalo's) with two ways to give memory back that is provably dead:
+//! bumpalo's). Objects are never freed one by one; the recycling sites reuse objects of the same type in place
+//! (`crate::pool`). One way to give memory back that is provably dead:
 //!
-//! - **Free lists** (`free`, `free_slice`, `P::new_recycled`, `alloc_slice_recycled`): a block whose owner proved
-//!   it unreachable goes onto a per-thread list for its size class (8-byte steps up to `MAX_FREE_SIZE`), and the
-//!   recycling allocation sites take blocks from there first. Ids of arena objects never depend on addresses, so
-//!   reuse changes no output.
 //! - **Checkpoints** (`checkpoint`, `rewind`): a speculative parse records the bump position and, when it is rolled
 //!   back, moves it back, discarding everything allocated since. This only happens when nothing could have kept a
 //!   pointer to that memory: same chunk, and no free or `pin` on this thread in between (`pin` is called by code
@@ -26,7 +23,7 @@ use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 
 const FIRST_CHUNK: usize = 1 << 20;
@@ -47,10 +44,6 @@ const MAX_CHUNK: usize = 64 << 20;
 #[cfg(all(not(compressed_ptrs), target_pointer_width = "32"))]
 const MAX_CHUNK: usize = 64 << 20;
 
-/// Largest block size kept on a free list; classes are `size / 8`.
-const MAX_FREE_SIZE: usize = 512;
-const CLASSES: usize = MAX_FREE_SIZE / 8 + 1;
-
 /// Fill byte for freed and rewound memory in poison mode (and in debug builds).
 const POISON: u8 = 0xA5;
 
@@ -66,9 +59,11 @@ pub struct Arena {
     /// Older chunks: (start, end, finger when the chunk was retired).
     retired: RefCell<Vec<(usize, usize, usize)>>,
     capacity: Cell<usize>,
-    /// Bumped by every free and every `pin`; a rewind is skipped when it changed since the checkpoint.
+    /// Bumped by every pooled block (`crate::pool`) and every `pin`; a rewind is skipped when it changed since the
+    /// checkpoint.
     epoch: Cell<u64>,
-    free: [Cell<*mut u8>; CLASSES],
+    /// Unique per arena for the whole process (never reused, unlike addresses): pools remember it (`crate::pool`).
+    serial: u64,
     /// Regions only (`None` for a thread's own arena): the region, for the chunk registry.
     region: Option<Weak<RegionInner>>,
     /// Regions only: values that need drop, dropped when the region is freed.
@@ -130,7 +125,7 @@ impl Arena {
             retired: RefCell::new(Vec::new()),
             capacity: Cell::new(0),
             epoch: Cell::new(0),
-            free: [const { Cell::new(std::ptr::null_mut()) }; CLASSES],
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
             region,
             drops: RefCell::new(Vec::new()),
             slabs: RefCell::new(Vec::new()),
@@ -234,7 +229,7 @@ impl Arena {
     }
 
     fn new_chunk_at(&self, base: *mut u8, size: usize) {
-        // Blocks given back by address (`free_block`) are written through this provenance.
+        // Handles are decoded to addresses (`P::from_bits`) through this provenance.
         let _ = base.expose_provenance();
         if !self.start.get().is_null() {
             self.retired.borrow_mut().push((
@@ -285,10 +280,28 @@ impl Arena {
         out
     }
 
-    /// Whether `addr` lies in one of this arena's chunks (debug checks).
-    #[cfg(debug_assertions)]
-    fn owns(&self, addr: usize) -> bool {
-        self.chunks().iter().any(|&(start, size)| addr >= start && addr < start + size)
+    /// Whether `addr` lies in one of this arena's chunks: the current one first (where a block the caller just made
+    /// lives), then the retired ones.
+    #[inline]
+    pub(crate) fn contains(&self, addr: usize) -> bool {
+        (addr >= self.start.get().addr() && addr < self.end.get().addr())
+            || self.retired.borrow().iter().any(|&(start, end, _)| addr >= start && addr < end)
+    }
+
+    /// `serial` if `addr` lies in this arena (`contains`), for a block given to a pool; bumps the epoch, so no
+    /// rewind can discard the block afterwards while the pool holds it.
+    #[inline]
+    pub(crate) fn pool_serial(&self, addr: usize) -> Option<u64> {
+        if !self.contains(addr) {
+            return None;
+        }
+        self.bump_epoch();
+        Some(self.serial)
+    }
+
+    #[inline]
+    pub(crate) fn serial(&self) -> u64 {
+        self.serial
     }
 
     /// `value` in a block of `layout` (at least `T`'s size and alignment).
@@ -382,51 +395,6 @@ impl Arena {
         let mut out = vec![(self.ptr.get().addr(), self.end.get().addr() - self.ptr.get().addr())];
         out.extend(self.retired.borrow().iter().map(|&(_, end, finger)| (finger, end - finger)));
         out
-    }
-
-    #[inline]
-    pub(crate) fn pop_free(&self, class: usize) -> Option<NonNull<u8>> {
-        let head = self.free[class].get();
-        if head.is_null() {
-            return None;
-        }
-        // SAFETY: free blocks hold the next pointer in their first word.
-        unsafe {
-            #[expect(
-                clippy::cast_ptr_alignment,
-                reason = "free blocks are 8-aligned (push_free's contract)"
-            )]
-            self.free[class].set(*head.cast_const().cast::<*mut u8>());
-            #[cfg(debug_assertions)]
-            {
-                let size = class * 8;
-                let rest = std::slice::from_raw_parts(head.add(8), size - 8);
-                assert!(
-                    rest.iter().all(|&b| b == POISON),
-                    "arena: free block at {head:p} was written after it was freed: {rest:x?}"
-                );
-            }
-            Some(NonNull::new_unchecked(head))
-        }
-    }
-
-    /// # Safety
-    /// `p` points to a dead block of `class * 8` bytes, 8-aligned.
-    #[inline]
-    unsafe fn push_free(&self, class: usize, p: *mut u8) {
-        #[cfg(debug_assertions)]
-        // SAFETY: `p` is a dead block of `class * 8` bytes (this function's contract); its first word is kept.
-        unsafe {
-            std::ptr::write_bytes(p.add(8), POISON, class * 8 - 8);
-        };
-        #[expect(
-            clippy::cast_ptr_alignment,
-            reason = "`p` is 8-aligned (this function's contract)"
-        )]
-        let next = p.cast::<*mut u8>();
-        // SAFETY: the block is dead and at least 8 bytes, so its first word holds the free-list link.
-        unsafe { *next = self.free[class].get() };
-        self.free[class].set(p);
     }
 
     #[inline]
@@ -670,11 +638,15 @@ fn slab_release_ex(slab: *const Slab, retire: bool) {
     drop(unsafe { Box::from_raw(slab.cast_mut()) });
 }
 
-/// 0 unknown, 1 normal, 2 poison (`TSRS_ARENA_POISON=1`): freed and rewound memory is filled and never reused.
+/// Source of `Arena::serial`; 0 is never an arena's (an empty pool's tag).
+static NEXT_SERIAL: AtomicU64 = AtomicU64::new(1);
+
+/// 0 unknown, 1 normal, 2 poison (`TSRS_ARENA_POISON=1`): rewound memory and freed regions are filled, and pools
+/// reuse nothing.
 static MODE: AtomicU8 = AtomicU8::new(0);
 
 #[inline]
-fn poison_mode() -> bool {
+pub(crate) fn poison_mode() -> bool {
     match MODE.load(Ordering::Relaxed) {
         0 => {
             let on = std::env::var_os("TSRS_ARENA_POISON").is_some_and(|v| v == "1");
@@ -683,56 +655,6 @@ fn poison_mode() -> bool {
         }
         m => m == 2,
     }
-}
-
-/// The free-list class of a block of `size` bytes and alignment `align` at address `addr`, or 0 when such blocks
-/// are not recycled.
-#[inline]
-pub(crate) const fn free_class(size: usize, align: usize) -> usize {
-    if size >= 8 && size <= MAX_FREE_SIZE && size.is_multiple_of(8) && align <= 8 {
-        size / 8
-    } else {
-        0
-    }
-}
-
-/// Gives a dead block back. Does nothing for sizes that are not recycled.
-///
-/// # Safety
-/// Nothing may use the block afterwards: no live object or local may point into it.
-#[inline]
-pub(crate) unsafe fn free_block(
-    arena: &Arena,
-    addr: usize,
-    size: usize,
-    align: usize,
-    needs_drop: bool,
-) {
-    let class = free_class(size, align);
-    if class == 0 || !addr.is_multiple_of(8) {
-        return;
-    }
-    // A region's drop list still names the block; it is dropped (not reused) when the region is freed.
-    if needs_drop && arena.is_region() {
-        return;
-    }
-    // Free lists belong to the arena that allocated the block: a recycling site frees only what it made, while the
-    // same allocation target (thread arena or region) is current.
-    #[cfg(debug_assertions)]
-    assert!(
-        arena.owns(addr),
-        "arena: block {addr:#x} freed into an arena (or region) that did not allocate it"
-    );
-    // Write access through the chunk's (exposed) provenance, not through the references the program held.
-    let p = std::ptr::with_exposed_provenance_mut::<u8>(addr);
-    arena.bump_epoch();
-    if poison_mode() {
-        // SAFETY: the block is `size` dead bytes (this function's contract), written through the chunk's provenance.
-        unsafe { std::ptr::write_bytes(p, POISON, size) };
-        return;
-    }
-    // SAFETY: a dead block of `class * 8` bytes (`free_class`), 8-aligned (checked above).
-    unsafe { arena.push_free(class, p) };
 }
 
 /// Rewinds to `cp` if allowed (see the module docs).

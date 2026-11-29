@@ -6,7 +6,7 @@ use tsrs_ast::{
     Diagnostic, DiagnosticExt, FlowFlags, FlowList, FlowNode, Kind, ModifierFlags, Node, NodeFlags,
     NodeList, SourceFile, Symbol, SymbolFlags, SymbolTable,
 };
-use tsrs_core::{OwnedCell, P, PatternKind, alloc_str, tspath};
+use tsrs_core::{P, PatternKind, alloc_str, tspath};
 use tsrs_diagnostics as diagnostics;
 use tsrs_diagnostics::Message;
 use tsrs_scanner as scanner;
@@ -136,7 +136,14 @@ fn new_flow_node_value(
     antecedent: Option<P<FlowNode>>,
     text_index: u32,
 ) -> P<FlowNode> {
-    P::new_recycled(FlowNode::new(flags, node, antecedent, text_index))
+    FLOW_NODES.with(|pool| pool.take(FlowNode::new(flags, node, antecedent, text_index)))
+}
+
+thread_local! {
+    /// Dropped branch labels and their antecedent list cells (`Binder::recycle_flow_label`), for the next flow
+    /// nodes and lists made on this thread (notes/mem-safe-recycle.md).
+    static FLOW_NODES: tsrs_core::Pool<FlowNode> = const { tsrs_core::Pool::new() };
+    static FLOW_LISTS: tsrs_core::Pool<FlowList> = const { tsrs_core::Pool::new() };
 }
 
 impl Binder {
@@ -843,7 +850,7 @@ impl Binder {
     }
 
     fn new_flow_list(head: P<FlowNode>, tail: Option<P<FlowList>>) -> P<FlowList> {
-        P::new_recycled(FlowList { flow: head, next: OwnedCell::new(tail) })
+        FLOW_LISTS.with(|pool| pool.take(FlowList::new(head, tail)))
     }
 
     fn combine_flow_lists(
@@ -854,7 +861,7 @@ impl Binder {
             return tail;
         };
         let rest = Self::combine_flow_lists(head.next.get(), tail);
-        Some(Self::new_flow_list(head.flow, rest))
+        Some(Self::new_flow_list(head.flow(), rest))
     }
 }
 
@@ -877,7 +884,7 @@ impl Binder {
         let mut last: Option<P<FlowList>> = None;
         let mut list = label.antecedents();
         while let Some(l) = list {
-            if l.flow == antecedent {
+            if l.flow() == antecedent {
                 return;
             }
             last = Some(l);
@@ -896,7 +903,7 @@ impl Binder {
             return self.unreachable_flow;
         };
         if antecedents.next.get().is_none() {
-            return antecedents.flow;
+            return antecedents.flow();
         }
         label
     }
@@ -940,12 +947,12 @@ impl Binder {
         let mut list = label.antecedents();
         while let Some(l) = list {
             list = l.next.get();
-            // SAFETY: a label's antecedent list cells are referenced only by the label (combineFlowLists copies
-            // them; only try/finally labels, which are never recycled, hand their lists to reduce labels).
-            unsafe { tsrs_core::free!(l) };
+            // A label's antecedent list cells are referenced only by the label (combineFlowLists copies them; only
+            // try/finally labels, which are never recycled, hand their lists to reduce labels).
+            FLOW_LISTS.with(|pool| pool.give(l));
         }
-        // SAFETY: never an antecedent (no Referenced flag), not held by the binder, and its creator dropped it.
-        unsafe { tsrs_core::free!(label) };
+        // Never an antecedent (no Referenced flag), not held by the binder, and its creator dropped it.
+        FLOW_NODES.with(|pool| pool.give(label));
     }
 
     fn bind(&mut self, node: impl Into<Option<P<Node>>>) -> bool {

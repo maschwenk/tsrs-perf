@@ -17,10 +17,11 @@ pub(crate) use ptr::alloc_slice_aligned4;
 pub use ptr::{
     ArenaStringBuilder, OptionSliceCell, OptionThinSliceCell, P, PACK_BITS, PKey, PSliceCell,
     PSlot, PackedStr, SP, SliceCell, ThinSlice, ThinSliceCell, alloc, alloc_slice,
-    alloc_slice_recycled, alloc_slice_scratch, alloc_str, alloc_str_scratch, alloc_vec,
-    alloc_vec_scratch, arena_checkpoint, arena_pin, arena_rewind, arena_rewindable, free_raw,
-    free_slice_ptr,
+    alloc_slice_scratch, alloc_str, alloc_str_scratch, alloc_vec, alloc_vec_scratch,
+    arena_checkpoint, arena_pin, arena_rewind, arena_rewindable,
 };
+pub mod pool;
+pub use pool::{Pool, Reuse};
 
 pub mod frozen;
 pub use frozen::{FrozenCell, FrozenRef, FrozenRefMut, OwnedCell, OwnedTaggedStrCell};

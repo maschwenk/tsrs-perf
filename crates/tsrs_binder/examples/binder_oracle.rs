@@ -67,7 +67,7 @@ impl Dumper {
     fn flow_list(&mut self, mut l: Option<P<FlowList>>) -> String {
         let mut parts = Vec::new();
         while let Some(list) = l {
-            parts.push(self.flow_ref(Some(list.flow)));
+            parts.push(self.flow_ref(Some(list.flow())));
             l = list.next.get();
         }
         format!("[{}]", parts.join(","))

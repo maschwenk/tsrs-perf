@@ -955,9 +955,8 @@ impl Watcher {
             && let Some(old_incremental) = old_incremental
         {
             // SAFETY: `new` was created from it, and nothing else holds it: the watcher's only reference was
-            // `self.program`, and the signature job, which reads the current program, is stopped during a cycle. Both
-            // incremental programs are made on this thread (`install_program`).
-            unsafe { tsrs_incremental::Program::free_replaced(old_incremental) };
+            // `self.program`, and the signature job, which reads the current program, is stopped during a cycle.
+            unsafe { tsrs_incremental::Program::drop_replaced(old_incremental) };
         }
         let (shared, old_regions) = if full_build {
             self.full_build_files = program.get_source_files().to_vec();

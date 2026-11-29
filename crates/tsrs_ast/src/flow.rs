@@ -43,7 +43,7 @@ pub struct FlowNode {
     pub flags: OwnedCell<FlowFlags>,
     // Not in Go: the text index of the file whose binder made this flow node (`NO_SOURCE_TEXT` for the checker's);
     // compact identifiers read their text index from their flow node (identifier.rs).
-    text_index: u32,
+    text_index: OwnedCell<u32>,
     pub node: OwnedCell<Option<P<Node>>>, // Associated AST node
     link: OwnedCell<PKey>,
 }
@@ -67,7 +67,7 @@ impl FlowNode {
         );
         FlowNode {
             flags: OwnedCell::new(flags),
-            text_index,
+            text_index: OwnedCell::new(text_index),
             node: OwnedCell::new(node),
             link: OwnedCell::new(P::key_opt(antecedent)),
         }
@@ -80,7 +80,7 @@ impl FlowNode {
     }
     #[inline]
     pub(crate) fn text_index(&self) -> u32 {
-        self.text_index
+        self.text_index.get()
     }
     /// Go `Antecedent` (antecedent for all but `FlowLabel`).
     #[inline]
@@ -111,8 +111,41 @@ impl FlowNode {
 }
 
 pub struct FlowList {
-    pub flow: P<FlowNode>,
+    flow: OwnedCell<P<FlowNode>>,
     pub next: OwnedCell<Option<P<FlowList>>>,
+}
+
+impl FlowList {
+    pub fn new(flow: P<FlowNode>, next: Option<P<FlowList>>) -> FlowList {
+        FlowList { flow: OwnedCell::new(flow), next: OwnedCell::new(next) }
+    }
+    #[inline]
+    pub fn flow(&self) -> P<FlowNode> {
+        self.flow.get()
+    }
+}
+
+// The binder recycles dropped branch labels and their list cells in place (`tsrs_core::Pool`,
+// notes/mem-safe-recycle.md): every field is a cell, and `reuse` writes the flags and the link together, so a reader
+// always decodes the link by the flags it was written with.
+impl tsrs_core::Reuse for FlowNode {
+    #[inline]
+    fn reuse(&self, value: Self) {
+        let FlowNode { flags, text_index, node, link } = value;
+        self.flags.set(flags.get());
+        self.text_index.set(text_index.get());
+        self.node.set(node.get());
+        self.link.set(link.get());
+    }
+}
+
+impl tsrs_core::Reuse for FlowList {
+    #[inline]
+    fn reuse(&self, value: Self) {
+        let FlowList { flow, next } = value;
+        self.flow.set(flow.get());
+        self.next.set(next.get());
+    }
 }
 
 pub type FlowLabel = FlowNode;

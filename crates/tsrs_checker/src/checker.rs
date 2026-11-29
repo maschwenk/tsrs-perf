@@ -323,19 +323,97 @@ pub struct InferenceContext {
     // `non_fixing_mapper()`), see notes/mem-round3.md.
     mapper: Cell<Option<P<TypeMapper>>>,
     non_fixing_mapper: Cell<Option<P<TypeMapper>>>,
-    // The `InferenceContextRare`'s `P::to_bits` with the escaped bit (`RARE_ESCAPED`) in bit 0: set
-    // when one of the context's inference mappers escapes (notes/mem-recycle.md), after which it is never recycled.
-    rare: Cell<usize>,
+    rare: Cell<Option<P<InferenceContextRare>>>,
+    // Set when one of the context's inference mappers escapes (notes/mem-recycle.md), after which it is never
+    // recycled.
+    escaped: Cell<bool>,
 }
-
-const RARE_ESCAPED: usize = 1;
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(
-    std::mem::size_of::<InferenceContext>() == if tsrs_core::COMPRESSED_PTRS { 48 } else { 64 }
+    std::mem::size_of::<InferenceContext>() == if tsrs_core::COMPRESSED_PTRS { 48 } else { 72 }
 );
 #[cfg(target_pointer_width = "32")]
-const _: () = assert!(std::mem::size_of::<InferenceContext>() == 36);
+const _: () = assert!(std::mem::size_of::<InferenceContext>() == 40);
+
+// Recycled contexts, infos, tails and candidate lists (`InferenceContext::recycle`), reset in place for the next ones
+// made on this thread (`tsrs_core::Pool`, notes/mem-safe-recycle.md).
+thread_local! {
+    static CONTEXTS: tsrs_core::Pool<InferenceContext> = const { tsrs_core::Pool::new() };
+    static RARES: tsrs_core::Pool<InferenceContextRare> = const { tsrs_core::Pool::new() };
+    static INFOS: tsrs_core::Pool<InferenceInfo> = const { tsrs_core::Pool::new() };
+    static CANDIDATE_LISTS: tsrs_core::Pool<RefCell<Vec<P<Type>>>> = const { tsrs_core::Pool::new() };
+}
+
+impl tsrs_core::Reuse for InferenceContext {
+    #[inline]
+    fn reuse(&self, value: Self) {
+        let InferenceContext {
+            inferences,
+            flags,
+            signature,
+            compare_types,
+            mapper,
+            non_fixing_mapper,
+            rare,
+            escaped,
+        } = value;
+        self.inferences.set(inferences.get());
+        self.flags.reuse(flags);
+        self.signature.reuse(signature);
+        self.compare_types.reuse(compare_types);
+        self.mapper.reuse(mapper);
+        self.non_fixing_mapper.reuse(non_fixing_mapper);
+        self.rare.reuse(rare);
+        self.escaped.reuse(escaped);
+    }
+}
+
+impl tsrs_core::Reuse for InferenceContextRare {
+    #[inline]
+    fn reuse(&self, value: Self) {
+        let InferenceContextRare {
+            return_mapper,
+            outer_return_mapper,
+            inferred_type_parameters,
+            intra_expression_inference_sites,
+        } = value;
+        self.return_mapper.reuse(return_mapper);
+        self.outer_return_mapper.reuse(outer_return_mapper);
+        self.inferred_type_parameters.reuse(inferred_type_parameters);
+        self.intra_expression_inference_sites.reuse(intra_expression_inference_sites);
+    }
+}
+
+impl tsrs_core::Reuse for InferenceInfo {
+    #[inline]
+    fn reuse(&self, value: Self) {
+        let InferenceInfo {
+            type_parameter,
+            candidates,
+            contra_candidates,
+            inferred_type,
+            priority,
+            top_level,
+            is_fixed,
+            implied_arity,
+        } = value;
+        self.type_parameter.reuse(type_parameter);
+        self.candidates.0.reuse(candidates.0);
+        self.contra_candidates.0.reuse(contra_candidates.0);
+        self.inferred_type.reuse(inferred_type);
+        self.priority.reuse(priority);
+        self.top_level.reuse(top_level);
+        self.is_fixed.reuse(is_fixed);
+        self.implied_arity.set(implied_arity.get());
+    }
+}
+
+/// A `P<InferenceInfo>`, in a recycled block when there is one.
+#[inline]
+pub(crate) fn alloc_inference_info(info: InferenceInfo) -> P<InferenceInfo> {
+    INFOS.with(|pool| pool.take(info))
+}
 
 #[derive(Default)]
 pub(crate) struct InferenceContextRare {
@@ -361,6 +439,12 @@ impl InferenceContext {
         }
     }
 
+    /// `P::new(context)`, in a recycled block when there is one.
+    #[inline]
+    pub(crate) fn alloc(context: InferenceContext) -> P<InferenceContext> {
+        CONTEXTS.with(|pool| pool.take(context))
+    }
+
     /// The arena handle of this context (contexts are only created in the arena and never moved).
     fn as_p(&self) -> P<InferenceContext> {
         // SAFETY: see above.
@@ -368,13 +452,12 @@ impl InferenceContext {
     }
 
     fn rare(&self) -> Option<P<InferenceContextRare>> {
-        // SAFETY: nonzero bits were stored from a live `P<InferenceContextRare>` (`rare_for_write`).
-        unsafe { P::from_bits_opt(self.rare.get() & !RARE_ESCAPED) }
+        self.rare.get()
     }
 
     /// Whether one of the context's inference mappers escaped (it may be used after its creator is done).
     pub fn escaped(&self) -> bool {
-        self.rare.get() & RARE_ESCAPED != 0
+        self.escaped.get()
     }
 
     /// Marks the context escaped, with every mapper it holds (an escaped context's mappers may be used through it).
@@ -383,7 +466,7 @@ impl InferenceContext {
         if self.escaped() || tsrs_core::sharedgraph::frozen(self) {
             return;
         }
-        self.rare.set(self.rare.get() | RARE_ESCAPED);
+        self.escaped.set(true);
         for m in [
             self.mapper.get(),
             self.non_fixing_mapper.get(),
@@ -438,8 +521,8 @@ impl InferenceContext {
         if let Some(rare) = self.rare() {
             rare
         } else {
-            let rare = P::new_recycled(InferenceContextRare::default());
-            self.rare.set(rare.to_bits() | (self.rare.get() & RARE_ESCAPED));
+            let rare = RARES.with(|pool| pool.take(InferenceContextRare::default()));
+            self.rare.set(Some(rare));
             rare
         }
     }
@@ -505,20 +588,19 @@ impl InferenceContext {
         for m in n.own_mappers().into_iter().flatten() {
             if matches!(m.data(), TypeMapperData::Inference { n: owner, .. } if owner == n) {
                 debug_assert!(!m.escaped());
-                // SAFETY: an inference mapper of `n` that never escaped is referenced only by `n` and by mappers
-                // that did not escape either (dead with their creators).
-                unsafe { tsrs_core::free!(m) };
+                // An inference mapper of `n` that never escaped is referenced only by `n` and by mappers that did not
+                // escape either (dead with their creators).
+                recycle_mapper(m);
             }
         }
         let inferences = n.inferences.get();
         for &info in inferences {
             info.candidates.recycle();
             info.contra_candidates.recycle();
-            // SAFETY: infos belong to exactly one context (clones copy them; merged infos come from a local list).
-            unsafe { tsrs_core::free!(info) };
+            // Infos belong to exactly one context (clones copy them; merged infos come from a local list).
+            INFOS.with(|pool| pool.give(info));
         }
-        // SAFETY: the context's own list (`alloc_slice_recycled` in `newInferenceContextWorker`, or the merged copy).
-        unsafe { tsrs_core::free_slice!(inferences) };
+        // The info list itself is not recycled: lists are immutable (notes/mem-safe-recycle.md).
         if let Some(rare) = n.rare() {
             // The return mappers: the mapper of a clone made for this context by `inferTypeArguments`, and the
             // outer return mapper `createOuterReturnMapper` cached here (the mapper of another clone, merged after
@@ -529,8 +611,8 @@ impl InferenceContext {
             {
                 match o.data() {
                     TypeMapperData::Merged { m1, m2 } => {
-                        // SAFETY: made by `createOuterReturnMapper` for this context only.
-                        unsafe { tsrs_core::free!(o) };
+                        // Made by `createOuterReturnMapper` for this context only.
+                        recycle_mapper(o);
                         InferenceContext::recycle_held_mapper(m2);
                         if Some(m1) != return_mapper {
                             // A replaced return mapper: `o` was its last holder.
@@ -544,11 +626,10 @@ impl InferenceContext {
                 InferenceContext::recycle_held_mapper(r);
             }
             drop(std::mem::take(&mut *rare.intra_expression_inference_sites.borrow_mut()));
-            // SAFETY: only `n` points to its tail (the type parameter list it holds is not freed).
-            unsafe { tsrs_core::free!(rare) };
+            // Only `n` points to its tail (the type parameter list it holds is not recycled).
+            RARES.with(|pool| pool.give(rare));
         }
-        // SAFETY: see above.
-        unsafe { tsrs_core::free!(n) };
+        CONTEXTS.with(|pool| pool.give(n));
     }
 
     /// Recycles the clone behind `m`, the mapper (`InferenceContext::mapper`) of a context that only `m`'s holder,
@@ -578,20 +659,21 @@ impl<T> Default for LazyVec<T> {
     }
 }
 
-impl<T: Copy + PartialEq> LazyVec<T> {
-    pub(crate) fn from_vec(items: Vec<T>) -> Self {
-        LazyVec(Cell::new((!items.is_empty()).then(|| P::new_recycled(RefCell::new(items)))))
+// Only inference candidates use it; their list cells are reused through `CANDIDATE_LISTS`.
+impl LazyVec<P<Type>> {
+    pub(crate) fn from_vec(items: Vec<P<Type>>) -> Self {
+        LazyVec(Cell::new((!items.is_empty()).then(|| CANDIDATE_LISTS.with(|pool| pool.take(RefCell::new(items))))))
     }
     pub(crate) fn is_empty(&self) -> bool {
         self.0.get().is_none_or(|v| v.borrow().is_empty())
     }
-    pub(crate) fn contains(&self, item: &T) -> bool {
+    pub(crate) fn contains(&self, item: &P<Type>) -> bool {
         self.0.get().is_some_and(|v| v.borrow().contains(item))
     }
-    pub(crate) fn push(&self, item: T) {
+    pub(crate) fn push(&self, item: P<Type>) {
         match self.0.get() {
             Some(v) => v.borrow_mut().push(item),
-            None => self.0.set(Some(P::new_recycled(RefCell::new(vec![item])))),
+            None => self.0.set(Some(CANDIDATE_LISTS.with(|pool| pool.take(RefCell::new(vec![item]))))),
         }
     }
     pub(crate) fn clear(&self) {
@@ -599,11 +681,11 @@ impl<T: Copy + PartialEq> LazyVec<T> {
             v.borrow_mut().clear();
         }
     }
-    pub(crate) fn to_vec(&self) -> Vec<T> {
+    pub(crate) fn to_vec(&self) -> Vec<P<Type>> {
         self.0.get().map_or_else(Vec::new, |v| v.borrow().clone())
     }
     /// Calls `f` with the items, without copying them.
-    pub(crate) fn with_slice<R>(&self, f: impl FnOnce(&[T]) -> R) -> R {
+    pub(crate) fn with_slice<R>(&self, f: impl FnOnce(&[P<Type>]) -> R) -> R {
         match self.0.get() {
             Some(v) => f(&v.borrow()),
             None => f(&[]),
@@ -613,8 +695,8 @@ impl<T: Copy + PartialEq> LazyVec<T> {
     fn recycle(&self) {
         if let Some(v) = self.0.take() {
             drop(std::mem::take(&mut *v.borrow_mut()));
-            // SAFETY: a `LazyVec` cell is owned by its one `LazyVec` (`push` / `from_vec` allocate a new one).
-            unsafe { tsrs_core::free!(v) };
+            // A `LazyVec` cell is owned by its one `LazyVec` (`push` / `from_vec` allocate a new one).
+            CANDIDATE_LISTS.with(|pool| pool.give(v));
         }
     }
 }
@@ -1565,8 +1647,6 @@ pub struct Checker {
     // Mappers and inference contexts `getConditionalType` made, recycled when it returns (notes/mem-recycle.md).
     pub(crate) scratch_mappers: Vec<P<TypeMapper>>,
     pub(crate) scratch_contexts: Vec<P<InferenceContext>>,
-    /// `getTailRecursionRoot` mappers with the type-argument lists made for them, recycled with `scratch_mappers`.
-    pub(crate) scratch_mapper_lists: Vec<(P<TypeMapper>, &'static [P<Type>])>,
     pub(crate) free_type_mapper_caches: Vec<PackedMap<CacheHashKey, P<Type>>>, // Rust-only: cleared maps for reuse (Go keeps them in the slice capacity)
     pub(crate) free_type_lists: Vec<Vec<P<Type>>>, // Rust-only: empty buffers for `instantiate_types_changed`
     pub(crate) free_strings: Vec<String>, // Rust-only: empty buffers for text built and dropped in one call
@@ -1988,7 +2068,6 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         active_type_mappers_caches: Vec::new(),
         scratch_mappers: Vec::new(),
         scratch_contexts: Vec::new(),
-        scratch_mapper_lists: Vec::new(),
         free_type_mapper_caches: Vec::new(),
         free_type_lists: Vec::new(),
         free_strings: Vec::new(),
@@ -2563,7 +2642,6 @@ impl Checker {
             active_type_mappers_caches: Vec::new(),
             scratch_mappers: Vec::new(),
             scratch_contexts: Vec::new(),
-            scratch_mapper_lists: Vec::new(),
             free_type_mapper_caches: Vec::new(),
             free_type_lists: Vec::new(),
             free_strings: Vec::new(),

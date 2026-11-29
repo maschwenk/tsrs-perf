@@ -1,59 +1,114 @@
-use tsrs_core::{
-    P, alloc_slice_recycled, arena_checkpoint, arena_pin, arena_rewind, free, free_slice,
-};
+use std::cell::{Cell, RefCell};
+
+use tsrs_core::{P, Pool, Reuse, arena_checkpoint, arena_pin, arena_rewind};
+
+/// An all-cell object, recycled the way the checker recycles mappers (two words written as a pair).
+#[derive(Default)]
+struct Pair {
+    a: Cell<u64>,
+    b: Cell<u64>,
+}
+
+impl Pair {
+    fn new(a: u64, b: u64) -> Pair {
+        Pair { a: Cell::new(a), b: Cell::new(b) }
+    }
+}
+
+impl Reuse for Pair {
+    fn reuse(&self, value: Self) {
+        let Pair { a, b } = value;
+        self.a.reuse(a);
+        self.b.reuse(b);
+    }
+}
 
 #[test]
-fn free_list_reuses_blocks_of_the_same_size() {
-    let a = P::new([1u64, 2]);
+fn pool_reuses_objects_of_the_same_type_in_place() {
+    let pool = Pool::<Pair>::new();
+    let a = pool.take(Pair::new(1, 2));
     let addr = a.addr();
-    // SAFETY: `a` is not used again.
-    unsafe { free!(a) };
-    let b = P::new_recycled([3u64, 4]);
+    pool.give(a);
+    let b = pool.take(Pair::new(3, 4));
     assert_eq!(b.addr(), addr);
-    assert_eq!(*b, [3, 4]);
-    let s = alloc_slice_recycled(&[5u64, 6]);
-    let s_addr = s.as_ptr() as usize;
-    assert_ne!(s_addr, addr);
-    // SAFETY: `s` is not used again (not even for its address: Miri).
-    unsafe { free_slice!(s) };
-    let t = alloc_slice_recycled(&[7u64, 8]);
-    assert_eq!(t.as_ptr() as usize, s_addr);
-    assert_eq!(t, &[7, 8]);
+    assert_eq!((b.a.get(), b.b.get()), (3, 4));
+    // Empty again: the next one is fresh.
+    let c = pool.take(Pair::new(5, 6));
+    assert_ne!(c.addr(), addr);
 }
 
-/// A callee that frees a slice its caller made takes it as `*const [T]` (`free_slice_ptr`): a `&[T]` parameter
-/// is a protected borrow for the whole call, and the free-list link written into the block would be undefined
-/// behaviour (Miri reports it; LLVM deleted that write once, notes/fix-arena-recycle-uaf.md). Run under Miri:
-/// `cargo +nightly miri test -p tsrs_core --features plain-ptrs --lib arena::tests`.
+/// The shape of the old use-after-free (notes/fix-arena-recycle-uaf.md): a callee recycles a block that it received
+/// as a protected reference parameter, and the block is reused while that reference is still live. The free list
+/// wrote its link through a raw pointer into memory the reference protected (undefined behaviour; LLVM deleted the
+/// write). The pool resets the object through its cells, which a shared reference allows: under Miri (Tree or Stacked
+/// Borrows) this is defined, and the stale reference reads the next object, a valid `Pair`.
 #[test]
-fn a_callee_frees_a_slice_passed_as_a_raw_pointer() {
-    /// # Safety
-    /// `s` is a whole arena slice that nothing uses afterwards.
-    unsafe fn recycle_list(s: *const [u64]) {
-        // SAFETY: this function's contract.
-        unsafe { tsrs_core::free_slice_ptr(s) };
+fn a_stale_reference_parameter_reads_the_next_object() {
+    fn recycle_and_reuse(pool: &Pool<Pair>, stale: &'static Pair, handle: P<Pair>) -> (u64, u64) {
+        pool.give(handle);
+        let next = pool.take(Pair::new(7, 8));
+        assert_eq!(next.addr(), handle.addr());
+        (stale.a.get(), stale.b.get())
     }
-    let s = alloc_slice_recycled(&[1u64, 2, 3]);
-    let s_addr = s.as_ptr() as usize;
-    // SAFETY: `s` is not used again.
-    unsafe { recycle_list(s) };
-    let t = alloc_slice_recycled(&[4u64, 5, 6]);
-    assert_eq!(t.as_ptr() as usize, s_addr);
-    assert_eq!(t, &[4, 5, 6]);
-    // The link was written: the list is empty again, so the next block of that size is fresh.
-    let u = alloc_slice_recycled(&[7u64, 8, 9]);
-    assert_ne!(u.as_ptr() as usize, s_addr);
-    assert_eq!((t, u), (&[4u64, 5, 6][..], &[7u64, 8, 9][..]));
+    let pool = Pool::<Pair>::new();
+    let p = pool.take(Pair::new(1, 2));
+    assert_eq!(recycle_and_reuse(&pool, p.get(), p), (7, 8));
 }
 
+/// A recycled candidate list (`RefCell<Vec<_>>`, the inference infos' `LazyVec` cells): resetting it while a stale
+/// borrow of the old list is alive panics (a check) instead of overwriting the borrowed vector.
 #[test]
-#[ignore = "a negative control for Miri: it must report undefined behaviour (a write through a protected borrow)"]
-fn miri_rejects_freeing_a_reference_parameter() {
-    fn recycle_list(s: &'static [u64]) {
-        // SAFETY: deliberately wrong: `s` is a protected borrow of the block for this whole call.
-        unsafe { free_slice!(s) }; // source.mjs: deliberate
+fn pool_reset_of_a_borrowed_list_panics() {
+    let pool = Pool::<RefCell<Vec<u32>>>::new();
+    let list = pool.take(RefCell::new(vec![1, 2]));
+    pool.give(list);
+    let stale = list.borrow();
+    let reset = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool.take(RefCell::new(vec![3]))));
+    assert!(reset.is_err());
+    assert_eq!(*stale, [1, 2]);
+}
+
+/// A block is reused only while the arena it lives in is current: a block of a region given while the thread arena
+/// is current is not kept, and a region's pooled blocks are not handed out after the region is gone.
+#[test]
+fn pool_never_hands_out_a_block_of_another_arena() {
+    use tsrs_core::arena::Region;
+    let pool = Pool::<Pair>::new();
+    let region = Region::new(4096);
+    let (in_region, region_addr) = {
+        let _scope = region.enter();
+        let p = pool.take(Pair::new(1, 2));
+        (p, p.addr())
+    };
+    // Given under the thread arena: not kept.
+    pool.give(in_region);
+    let fresh = pool.take(Pair::new(3, 4));
+    assert_ne!(fresh.addr(), region_addr);
+    // Given under its own region, then the region is freed: the pool's tag no longer matches anything current.
+    {
+        let _scope = region.enter();
+        let p = pool.take(Pair::new(5, 6));
+        pool.give(p);
     }
-    recycle_list(alloc_slice_recycled(&[1u64, 2, 3]));
+    drop(region);
+    let after = pool.take(Pair::new(7, 8));
+    assert!(tsrs_core::arena::Region::containing(after.addr()).is_none());
+    assert_eq!((after.a.get(), after.b.get()), (7, 8));
+}
+
+/// A block given to a pool after a checkpoint stops the rewind (it could otherwise be handed out again while the
+/// rewound range is reused for other values).
+#[test]
+fn rewind_is_skipped_after_a_block_is_pooled() {
+    let pool = Pool::<Pair>::new();
+    let cp = arena_checkpoint();
+    let spec = pool.take(Pair::new(1, 2));
+    pool.give(spec);
+    arena_rewind(cp);
+    let next = P::new(Pair::new(3, 4));
+    assert_ne!(next.addr(), spec.addr());
+    let reused = pool.take(Pair::new(5, 6));
+    assert_eq!(reused.addr(), spec.addr());
 }
 
 #[test]
@@ -114,37 +169,6 @@ fn region_scopes_route_allocations_and_free_drops_values() {
     // Back on the thread arena.
     assert!(Region::containing(P::new(6u64).addr()).is_none());
     assert_eq!((*outside, *nested_outside), (1, 2));
-}
-
-#[test]
-fn region_free_lists_and_rewinds_stay_in_the_region() {
-    use std::rc::Rc;
-    use tsrs_core::arena::Region;
-    let counter = Rc::new(());
-    let region = Region::new(4096);
-    {
-        let _scope = region.enter();
-        let a = P::new([1u64, 2]);
-        let a_addr = a.addr();
-        // SAFETY: a is no longer accessed after this call, so its region block can be recycled.
-        unsafe { free!(a) };
-        let b = P::new_recycled([3u64, 4]);
-        assert_eq!(b.addr(), a_addr);
-        // A value that needs drop is not recycled in a region: its drop entry stays.
-        let c = P::new(Rc::clone(&counter));
-        let c_addr = c.addr();
-        // SAFETY: c is no longer accessed; its region retains the drop entry for the Rc payload.
-        unsafe { free!(c) };
-        let d = P::new_recycled(Rc::clone(&counter));
-        assert_ne!(d.addr(), c_addr);
-        let cp = arena_checkpoint();
-        let _spec = P::new(Rc::clone(&counter));
-        arena_rewind(cp);
-        assert_eq!(Rc::strong_count(&counter), 4);
-    }
-    drop(region);
-    // The rewound value lost its entry (not dropped, like a thread arena); `c` and `d` were dropped.
-    assert_eq!(Rc::strong_count(&counter), 2);
 }
 
 #[test]

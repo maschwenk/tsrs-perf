@@ -64,8 +64,8 @@ pub fn new_program(
     } else {
         None
     };
-    // Recycled: see `drop_replaced`.
-    P::new_recycled(Program {
+    // A watch session drops it when it is replaced (`drop_replaced`).
+    P::new(Program {
         snapshot,
         program: Some(program),
         host: Some(host),
@@ -249,7 +249,7 @@ impl Program {
 
     /// tsrs-only (watch mode, Go's GC): runs the destructors of a program nothing reads any more and of its
     /// snapshot, giving back the heap they own (the snapshot's maps, the host and its file system caches, about 13 MB
-    /// per full build on a 9.4k-file project). Their arena blocks stay (`free_replaced` gives them back too).
+    /// per full build on a 9.4k-file project). Their arena blocks stay (one program and snapshot block per rebuild).
     ///
     /// # Safety
     /// Nothing reads `program` or its snapshot afterwards: the program made from it (if any) has been created, and it
@@ -261,20 +261,6 @@ impl Program {
         unsafe {
             std::ptr::drop_in_place(std::ptr::from_ref::<Program>(program.get()).cast_mut());
             std::ptr::drop_in_place(std::ptr::from_ref::<Snapshot>(snapshot.get()).cast_mut());
-        }
-    }
-
-    /// `drop_replaced`, and gives their arena blocks to the thread's free list, for the next ones (`new_program`).
-    ///
-    /// # Safety
-    /// As `drop_replaced`; both were allocated on this thread in its own arena.
-    pub unsafe fn free_replaced(program: P<Program>) {
-        let snapshot = program.snapshot;
-        // SAFETY: this function's contract; the blocks are dead once dropped.
-        unsafe {
-            Program::drop_replaced(program);
-            tsrs_core::free!(program);
-            tsrs_core::free!(snapshot);
         }
     }
 

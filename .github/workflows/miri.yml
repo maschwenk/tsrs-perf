@@ -33,14 +33,6 @@ jobs:
           MIRIFLAGS: -Zmiri-ignore-leaks
         run: |
           cargo miri setup
-          # Miri cannot model the compressed pointers' PROT_NONE reservation.
+          # Miri cannot model the compressed pointers' PROT_NONE reservation. The pool tests include the shape of the
+          # old recycling use-after-free (a block reused under a live protected reference), which must stay defined.
           cargo miri test --locked -p tsrs_core --features plain-ptrs --test integration arena_test::
-          # Require the known protected-borrow violation, not just any command failure.
-          if cargo miri test --locked -p tsrs_core --features plain-ptrs --test integration \
-              arena_test::miri_rejects_freeing_a_reference_parameter -- --exact --ignored > "$RUNNER_TEMP/miri-negative.log" 2>&1; then
-            cat "$RUNNER_TEMP/miri-negative.log"
-            echo "::error::Miri accepted a free of a protected reference parameter"
-            exit 1
-          fi
-          cat "$RUNNER_TEMP/miri-negative.log"
-          grep -q 'error: Undefined Behavior:.*strongly protected' "$RUNNER_TEMP/miri-negative.log"

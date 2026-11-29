@@ -1282,11 +1282,7 @@ impl Checker {
         for_constraint: bool,
         alias: Option<P<TypeAlias>>,
     ) -> P<Type> {
-        let (mappers, contexts, lists) = (
-            self.scratch_mappers.len(),
-            self.scratch_contexts.len(),
-            self.scratch_mapper_lists.len(),
-        );
+        let (mappers, contexts) = (self.scratch_mappers.len(), self.scratch_contexts.len());
         let census_span =
             self.census_begin(crate::workcensus::Cat::Cond, || crate::workcensus::CKey::Root(root));
         let result = self.get_conditional_type_worker(root, mapper, for_constraint, alias);
@@ -1309,13 +1305,8 @@ impl Checker {
         }
         while self.scratch_mappers.len() > mappers {
             let m = self.scratch_mappers.pop().unwrap();
-            // SAFETY: made by this call (below), which is done; escaped mappers are kept.
-            unsafe { recycle_mapper(m) };
-        }
-        while self.scratch_mapper_lists.len() > lists {
-            let (m, targets) = self.scratch_mapper_lists.pop().unwrap();
-            // SAFETY: made by this call's `getTailRecursionRoot` with its list; escaped mappers keep theirs.
-            unsafe { recycle_mapper_with_targets(m, targets) };
+            // Made by this call (below, and its `getTailRecursionRoot`), which is done; escaped mappers are kept.
+            recycle_mapper(m);
         }
         result
     }
@@ -1566,10 +1557,10 @@ impl Checker {
                     .map(|&t| type_param_mapper.map(self, t))
                     .collect();
                 if conditional_mapper.is_some() {
-                    // SAFETY: the composite made above, used only by those `map` calls.
-                    unsafe { recycle_mapper(type_param_mapper) };
+                    // The composite made above, used only by those `map` calls.
+                    recycle_mapper(type_param_mapper);
                 }
-                let type_argument_list = tsrs_core::alloc_slice_recycled(&type_arguments);
+                let type_argument_list = tsrs_core::alloc_slice(&type_arguments);
                 let new_root_mapper =
                     new_type_mapper(new_root.outer_type_parameters.get(), type_argument_list);
                 let mut new_check_type = None;
@@ -1587,11 +1578,11 @@ impl Checker {
                 {
                     // The caller's `getConditionalType` loops with this mapper and recycles it on return unless
                     // the result kept it (99% do not, notes/mem-scoped-arenas.md).
-                    self.scratch_mapper_lists.push((new_root_mapper, type_argument_list));
+                    self.scratch_mappers.push(new_root_mapper);
                     return (Some(new_root), Some(new_root_mapper));
                 }
-                // SAFETY: made above; mapping a type through it stores nothing.
-                unsafe { recycle_mapper_with_targets(new_root_mapper, type_argument_list) };
+                // Made above; mapping a type through it stores nothing.
+                recycle_mapper(new_root_mapper);
             }
         }
         (None, None)
@@ -2286,8 +2277,8 @@ impl Checker {
             let type_parameter = self.get_type_parameter_from_mapped_type(t);
             let mapper = new_simple_type_mapper(type_parameter, constraint);
             let instantiated = self.instantiate_type(name_type, Some(mapper));
-            // SAFETY: made here for this one instantiation; kept if the result stored it.
-            unsafe { recycle_mapper(mapper) };
+            // Made here for this one instantiation; kept if the result stored it.
+            recycle_mapper(mapper);
             if self.is_generic_index_type(instantiated) {
                 return true;
             }

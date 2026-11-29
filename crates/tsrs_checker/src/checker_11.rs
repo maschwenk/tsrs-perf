@@ -2113,7 +2113,7 @@ impl Checker {
                 });
                 let mut census_fan_out: Option<usize> = None;
                 let mut census_nevers = 0u64;
-                let type_argument_list = tsrs_core::alloc_slice_recycled(&type_arguments);
+                let type_argument_list = tsrs_core::alloc_slice(&type_arguments);
                 let new_mapper = new_type_mapper(outer_type_parameters, type_argument_list);
                 let check_type = root.check_type.get().unwrap();
                 let mut distribution_type: Option<P<Type>> = None;
@@ -2145,8 +2145,8 @@ impl Checker {
                             |c, t| {
                                 let m = prepend_type_mapping(check_type, t, Some(new_mapper));
                                 let r = c.get_conditional_type(root, Some(m), for_constraint, None);
-                                // SAFETY: made here for this one call.
-                                unsafe { recycle_mapping(m, false) };
+                                // Made here for this one call.
+                                recycle_mapping(m, false);
                                 if r == never_type {
                                     census_nevers += 1;
                                 }
@@ -2190,16 +2190,8 @@ impl Checker {
                 }
                 result = Some(r);
                 // The mapper and its type list are garbage unless the result kept the mapper (79%, notes/mem-census.md).
-                // SAFETY: made above; a single-type mapper does not keep the list, an array mapper keeps it only if
-                // it escaped.
-                unsafe {
-                    if !new_mapper.escaped() {
-                        recycle_mapper(new_mapper);
-                        tsrs_core::free_slice!(type_argument_list);
-                    } else if type_argument_list.len() == 1 {
-                        tsrs_core::free_slice!(type_argument_list);
-                    }
-                }
+                // Made above (its list is not recycled: lists are immutable, see notes/mem-safe-recycle.md).
+                recycle_mapper(new_mapper);
             }
             self.free_type_list(type_arguments);
             return result.unwrap();

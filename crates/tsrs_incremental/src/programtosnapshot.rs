@@ -27,8 +27,8 @@ pub fn program_to_snapshot(
     {
         return old_program.snapshot;
     }
-    // Recycled: a watch session frees the snapshot it replaces (`Program::drop_replaced`).
-    let snapshot = P::new_recycled(Snapshot {
+    // A watch session drops the snapshot it replaces (`Program::drop_replaced`).
+    let snapshot = P::new(Snapshot {
         hash_with_text,
         file_order: program.get_source_files().iter().map(|file| file.path().clone()).collect(),
         ..Default::default()

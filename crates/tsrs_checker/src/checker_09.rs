@@ -332,8 +332,8 @@ impl Checker {
                         t, mapper, true, /*forConstraint*/
                         None,
                     );
-                    // SAFETY: made here for this one instantiation; kept if the result stored it.
-                    unsafe { recycle_mapping(mapper, false) };
+                    // Made here for this one instantiation; kept if the result stored it.
+                    recycle_mapping(mapper, false);
                     if !instantiated.flags().intersects(TypeFlags::Never) {
                         d.resolved_constraint_of_distributive.set(Some(instantiated));
                         return Some(instantiated);

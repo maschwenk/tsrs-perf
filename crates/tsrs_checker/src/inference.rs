@@ -2157,8 +2157,8 @@ impl Checker {
         flags: InferenceFlags,
         compare_types: TypeComparer,
     ) -> P<InferenceContext> {
-        let n = P::new_recycled(InferenceContext::new(
-            tsrs_core::alloc_slice_recycled(inferences),
+        let n = InferenceContext::alloc(InferenceContext::new(
+            tsrs_core::alloc_slice(inferences),
             signature,
             flags,
             compare_types,
@@ -2296,20 +2296,10 @@ impl Checker {
                             n.non_fixing_mapper().unwrap(),
                         );
                         inferred_type = Some(self.instantiate_type(default_type, Some(mapper)));
-                        // SAFETY: both made here for this one instantiation (the list of the backreference mapper
-                        // is its own, `newBackreferenceMapper`).
-                        unsafe {
-                            if !mapper.escaped() {
-                                tsrs_core::free!(mapper);
-                                if !backreference_mapper.escaped() {
-                                    if let TypeMapperData::ArrayToSingle { sources, .. } =
-                                        backreference_mapper.data()
-                                    {
-                                        tsrs_core::free_slice!(sources);
-                                    }
-                                    tsrs_core::free!(backreference_mapper);
-                                }
-                            }
+                        // Both made here for this one instantiation.
+                        if !mapper.escaped() {
+                            recycle_mapper(mapper);
+                            recycle_mapper(backreference_mapper);
                         }
                     }
                 }
@@ -2725,7 +2715,7 @@ impl Checker {
 
 // inference.go:1626
 pub fn new_inference_info(type_parameter: P<Type>) -> P<InferenceInfo> {
-    P::new_recycled(InferenceInfo {
+    alloc_inference_info(InferenceInfo {
         type_parameter: Cell::new(Some(type_parameter)),
         priority: Cell::new(InferencePriority::MAX_VALUE),
         top_level: Cell::new(true),
@@ -2736,7 +2726,7 @@ pub fn new_inference_info(type_parameter: P<Type>) -> P<InferenceInfo> {
 
 // inference.go:1630
 fn clone_inference_info(info: P<InferenceInfo>) -> P<InferenceInfo> {
-    P::new_recycled(InferenceInfo {
+    alloc_inference_info(InferenceInfo {
         type_parameter: Cell::new(info.type_parameter.get()),
         candidates: LazyVec::from_vec(info.candidates.to_vec()),
         contra_candidates: LazyVec::from_vec(info.contra_candidates.to_vec()),
