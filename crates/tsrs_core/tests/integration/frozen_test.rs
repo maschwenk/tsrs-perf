@@ -26,11 +26,11 @@ fn frozen_seed_table_allows_concurrent_readers() {
     use tsrs_core::arena::Region;
     use tsrs_core::{P, sharedgraph};
 
+    // Like a batch seed, the published region lives for the rest of this process.
+    static SEED: std::sync::OnceLock<Region> = std::sync::OnceLock::new();
     if !crate::isolated::in_child("frozen_test::frozen_seed_table_allows_concurrent_readers") {
         return;
     }
-    // Like a batch seed, the published region lives for the rest of this process.
-    static SEED: std::sync::OnceLock<Region> = std::sync::OnceLock::new();
     let region = SEED.get_or_init(|| Region::new_scratch(1 << 20));
     let cell = {
         let _scope = region.enter();
