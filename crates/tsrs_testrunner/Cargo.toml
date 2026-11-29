@@ -29,6 +29,9 @@ similar.workspace = true
 indexmap.workspace = true
 mimalloc-safe.workspace = true
 
+[target.'cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "aarch64"))))'.dependencies]
+mimalloc-safe = { workspace = true, features = ["no_thp"] }
+
 [lib]
 test = false
 doctest = false
