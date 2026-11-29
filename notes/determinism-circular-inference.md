@@ -36,9 +36,10 @@ experiments reversed root files and used fixed random assignments.
 | --- | ---: | --- |
 | 02, circular type parameter defaults | 4 of 4 | Mark every parameter whose default depends on itself. Previously the first repeated parameter received the error, and two checkers could also report neither. |
 | 11, recursive comparison and overloads | 4 of 4 | A comparison that succeeds by assuming its active outer pair relates keeps that assumption when read from the relation cache. Turning it into an unconditional success changed overload selection. |
+| 13, a callback accepting a recursive generic | 4 of 4 | While measuring the variance of `Store<T>`, comparing its listeners by their variance asks for the unfinished variance of `Store<T[]>`. Comparing the actual callback signatures at that edge preserves the invalid listener assignment. |
 | 23, 26, 28, mutually importing callback initializers | 12 of 12 | An unfinished module constant can temporarily have type `any`. The checker only saves its completed type. A consumer now sees a function or an object, so the invalid number argument consistently produces TS2345 or TS2322. |
 | 27, tuples returned by callbacks | 0 of 4 | Callback inference can still choose `unknown` or `number` within nested tuples. The original one-checker program reports no circular constant. |
-| 10 and 13, mutually dependent variance measurements | 0 of 8 | Recomputing variance to a fixed point stabilized both in experiments. It changed five existing diagnostic baselines, including an override error becoming an implementation error. |
+| 10, a class with an inferred field | 0 of 4 | Recomputing variance to a fixed point stabilized this project in experiments. It changed five existing diagnostic baselines, including an override error becoming an implementation error. |
 | 30, a circular mapped property | 0 of 4 | Reporting the error at the original property's declaration stabilized the sample, but moved an expected error location in the conformance suite. |
 | 60, a missing import and a spelling suggestion | 0 of 4 | Checking spelling before resolving an irrelevant alias stabilized this sample. The two corresponding conformance tests are discussed below. |
 
@@ -67,6 +68,9 @@ expectation decision.
 The mapped-property experiment changes the location of one TS2615 in `recursiveMappedTypes`.
 It moves the diagnosis from the use at line 79 to the type annotation at line 73. The declaration
 annotation itself is circular. The experiment leaves the other eight diagnostics alone.
+The integration test runner reported line 73 when collecting only diagnostics and line 79
+when also collecting type and symbol information, with both one and four checkers. The
+experimental change reported line 73 in every case.
 
 For the two variance samples, giving the entire cycle an unmeasurable variance forced structural
 comparisons and consumed over 9 GiB on Sequelize before termination. A simultaneous fixed-point

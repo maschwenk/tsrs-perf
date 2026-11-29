@@ -1919,6 +1919,9 @@ impl Relater {
             && target.alias().is_some()
             && source.alias().unwrap().symbol() == target.alias().unwrap().symbol()
             && !(c.is_marker_type(source) || c.is_marker_type(target))
+            && !(c.fast_canonical_history
+                && !c.variance_stack.is_empty()
+                && c.callback_uses_active_variance(source.alias().unwrap().symbol().unwrap()))
         {
             let alias_symbol = source.alias().unwrap().symbol().unwrap();
             let variances = c.get_alias_variances(alias_symbol);

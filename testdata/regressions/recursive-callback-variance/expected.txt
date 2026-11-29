@@ -1,0 +1,2 @@
+handlers.ts(1,1): error TS2322: Type 'Handler<string>' is not assignable to type 'Handler<unknown>'.
+  Type 'unknown' is not assignable to type 'string'.

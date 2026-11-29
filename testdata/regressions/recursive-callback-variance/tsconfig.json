@@ -1,0 +1,4 @@
+{
+    "compilerOptions": { "strict": true, "noEmit": true, "types": [] },
+    "files": ["types.ts", "packets.ts", "handlers.ts"]
+}

@@ -2846,6 +2846,33 @@ impl Checker {
         self.get_variances_worker(symbol, type_parameters)
     }
 
+    /// Comparing a callback by its own variance would need the unfinished variance of its
+    /// parameter's generic type. Compare its actual signature in that case.
+    pub(crate) fn callback_uses_active_variance(&mut self, alias: P<Symbol>) -> bool {
+        let Some(function) = alias
+            .declarations()
+            .iter()
+            .filter_map(|n| n.type_node())
+            .find(|n| n.kind() == Kind::FunctionType)
+        else {
+            return false;
+        };
+        function.parameters().iter().filter_map(|p| p.type_node()).any(|p| {
+            p.kind() == Kind::TypeReference
+                && self
+                    .resolve_entity_name(
+                        p.as_type_reference_node().type_name,
+                        SymbolFlags::Type,
+                        true,
+                        false,
+                        None,
+                    )
+                    .is_some_and(|symbol| {
+                        self.variance_stack.iter().any(|entry| entry.symbol == symbol)
+                    })
+        })
+    }
+
     // relater.go:1334
     // Return an array containing the variance of each type parameter. The variance is effectively
     // a digest of the type comparisons that occur for each type argument when instantiations of the
