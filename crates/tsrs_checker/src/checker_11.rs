@@ -1858,8 +1858,13 @@ impl Checker {
             {
                 new_mapper = Self::combine_type_mappers(Some(new_mapper), m);
             }
-            let ident = if self.type_ident && !target.object_flags().intersects(ObjectFlags::SingleSignatureType) {
-                self.tid(crate::typeident::Tag::ObjectInstantiation).ty(target).types(&type_arguments).alias(new_alias)
+            let ident = if self.type_ident
+                && !target.object_flags().intersects(ObjectFlags::SingleSignatureType)
+            {
+                self.tid(crate::typeident::Tag::ObjectInstantiation)
+                    .ty(target)
+                    .types(&type_arguments)
+                    .alias(new_alias)
                     .u64(u64::from(t.object_flags().intersects(ObjectFlags::SingleSignatureType)))
             } else {
                 crate::typeident::Ident::NONE
@@ -1881,7 +1886,6 @@ impl Checker {
             // tsrs-only: not cached when the instantiation reported TS2590 (`too_complex_since`).
             if !self.too_complex_since(too_complex_before) {
                 self.object_type_instantiations.own.get_mut(&target).unwrap().insert(key, r);
-
             }
             if r.flags().intersects(TypeFlags::ObjectFlagsType)
                 && !r.object_flags_lazy().intersects(ObjectFlags::CouldContainTypeVariablesComputed)
@@ -2041,7 +2045,10 @@ impl Checker {
             let orig_type_parameter = self.get_type_parameter_from_mapped_type(t);
             let fresh_type_parameter = self.clone_type_parameter(orig_type_parameter);
             result.as_mapped_type().type_parameter.set(Some(fresh_type_parameter));
-            self.set_tid(fresh_type_parameter, self.tid(crate::typeident::Tag::MappedParameter).ty(result));
+            self.set_tid(
+                fresh_type_parameter,
+                self.tid(crate::typeident::Tag::MappedParameter).ty(result),
+            );
             m = Self::combine_type_mappers(
                 Some(new_simple_type_mapper(orig_type_parameter, fresh_type_parameter)),
                 m,
@@ -2120,7 +2127,7 @@ impl Checker {
             let mut result = root.instantiations.get(&key);
             if result.is_none() {
                 let too_complex_before = self.too_complex_reports;
-                    let census_span = self.census_begin(crate::workcensus::Cat::CondInst, || {
+                let census_span = self.census_begin(crate::workcensus::Cat::CondInst, || {
                     crate::workcensus::CKey::Root(root)
                 });
                 let mut census_fan_out: Option<usize> = None;
@@ -2327,7 +2334,12 @@ impl Checker {
                 return self.get_intersection_type(&types);
             }
         }
-        self.instantiate_anonymous_type(t, prepend_type_mapping(type_variable, s, Some(m)), None, crate::typeident::Ident::NONE)
+        self.instantiate_anonymous_type(
+            t,
+            prepend_type_mapping(type_variable, s, Some(m)),
+            None,
+            crate::typeident::Ident::NONE,
+        )
     }
 
     // checker.go:23005

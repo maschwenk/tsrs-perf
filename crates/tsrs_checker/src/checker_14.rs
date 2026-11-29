@@ -669,6 +669,9 @@ impl Checker {
                 | (t.object_flags_lazy()
                     & !(ObjectFlags::FreshLiteral | ObjectFlags::WeakTypeMemo)),
         );
+        if self.trial_literal() {
+            self.set_tid(regular, self.tid(crate::typeident::Tag::RegularObjectLiteral).ty(t));
+        }
         self.cached_types.insert(key, regular);
         regular
     }
@@ -2075,7 +2078,9 @@ impl Checker {
         } else {
             let t = self.new_template_literal_type(&new_text_refs, &new_types);
             if self.type_ident {
-                let mut i = self.tid(crate::typeident::Tag::TemplateLiteral).u64(new_text_refs.len() as u64);
+                let mut i = self
+                    .tid(crate::typeident::Tag::TemplateLiteral)
+                    .u64(new_text_refs.len() as u64);
                 for s in &new_text_refs {
                     i = i.str(s);
                 }

@@ -2745,6 +2745,11 @@ impl Checker {
                             return_only_type.object_flags.get_lazy()
                                 | ObjectFlags::NonInferrableType,
                         );
+                        let ident = self
+                            .tid(crate::typeident::Tag::ReturnOnlySignature)
+                            .node(node)
+                            .ty(return_type);
+                        self.set_tid(return_only_type, ident);
                         self.context_free_types.insert(node, return_only_type);
                         return return_only_type;
                     }

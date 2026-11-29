@@ -218,7 +218,10 @@ impl Checker {
         if let Some(t) = self.union_types.get(&key) {
             #[cfg(feature = "identity-audit")]
             if self.type_ident {
-                crate::typeident::audit::hit(t, self.tid(crate::typeident::Tag::Union).union(types, origin, alias.alias()));
+                crate::typeident::audit::hit(
+                    t,
+                    self.tid(crate::typeident::Tag::Union).union(types, origin, alias.alias()),
+                );
             }
             return t;
         }

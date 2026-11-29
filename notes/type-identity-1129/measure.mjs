@@ -32,6 +32,7 @@ function invoke(project, arm, flags, off = false) {
     const time = path.join(tmp, "time");
     const env = { PATH: process.env.PATH, LANG: "C", HOME: tmp, TMPDIR: tmp };
     if (off) env.TSRS_TYPE_IDENT = "0";
+    if (mode === "audit-literals") env.TSRS_TRIAL_LITERAL_NAMES = "1";
     const run = spawnSync("perf", ["stat", "-x,", "-e", "instructions:u", "-o", perf, "--",
       "/usr/bin/time", "-q", "-f", "%e %U %S %M", "-o", time,
       bin, "-p", configs.get(project), ...options, ...flags],
@@ -41,7 +42,8 @@ function invoke(project, arm, flags, off = false) {
     const err = run.stderr.toString();
     const line = /^IDENTITY_AUDIT (.*)$/m.exec(err);
     if (arm === "audit" && !line) throw Error("missing audit on " + project);
-    const stderr = line ? err.replace(/^IDENTITY_AUDIT .*\n/m, "") : err;
+    const groups = Object.fromEntries([...err.matchAll(/^IDENTITY_GROUP (\w+) (\d+) (\d+)$/gm)].map(m => [m[1], [+m[2], +m[3]]]));
+    const stderr = line ? err.replace(/^IDENTITY_(?:AUDIT|GROUP) .*\n/gm, "") : err;
     if (stderr || /^(?:error TS50(?:42|57|58)|Version \d)/m.test(run.stdout.toString())) {
       throw Error("compiler setup error on " + project);
     }
@@ -53,7 +55,7 @@ function invoke(project, arm, flags, off = false) {
       const [k, v] = kv.split("=");
       return [k, Number(v)];
     }));
-    return { output: run.status + "|" + hash(run.stdout) + "|" + hash(stderr), instructions: Number(counter[1]), wall, cpu: user + system, rss, audit };
+    return { output: run.status + "|" + hash(run.stdout) + "|" + hash(stderr), instructions: Number(counter[1]), wall, cpu: user + system, rss, audit, groups };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -61,8 +63,8 @@ function invoke(project, arm, flags, off = false) {
 
 for (const project of projects) {
   if (!configs.has(project)) throw Error("unknown project");
-  if (mode === "audit" || mode === "audit-single") {
-    const flags = mode === "audit" ? ["--fast", "--checkers", "16"] : ["--fast", "--singleThreaded"];
+  if (["audit", "audit-single", "audit-literals"].includes(mode)) {
+    const flags = mode !== "audit-single" ? ["--fast", "--checkers", "16"] : ["--fast", "--singleThreaded"];
     const base = invoke(project, "base", flags);
     const trial = invoke(project, "audit", flags);
     const { outer, both, misses, keyed_misses, splits, collisions, hits_checked } = trial.audit;
@@ -72,7 +74,7 @@ for (const project of projects) {
     if (project === "private") {
       result.valid = !splits && !collisions;
     } else {
-      Object.assign(result, { splits, collisions, hits_checked });
+      Object.assign(result, { splits, collisions, hits_checked, groups: trial.groups });
     }
     console.log(JSON.stringify(result));
     continue;

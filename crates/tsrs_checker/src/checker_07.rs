@@ -92,6 +92,37 @@ fn create_object_literal_type(c: &mut Checker, node: P<Node>, st: &ObjectLiteral
     if st.in_destructuring_pattern {
         c.pattern_for_type.insert(result, node);
     }
+    // Only describe a literal whose entire property table is already concrete. Index
+    // signatures, spreads, accessors and deferred property types stay private.
+    if c.trial_literal()
+        && st.offset == 0
+        && index_infos.is_empty()
+        && !st.in_destructuring_pattern
+        && st.properties_array.len() == node.properties().len()
+        && st.properties_array.len() == st.properties_table().len()
+    {
+        let mut ident = c
+            .tid(crate::typeident::Tag::ObjectLiteral)
+            .node(node)
+            .u64(u64::from(result.object_flags_lazy().bits()))
+            .optional_type(st.contextual_type);
+        for &prop in &st.properties_array {
+            let Some(value) =
+                c.value_symbol_links.try_get(prop).and_then(|l| l.resolved_type.get())
+            else {
+                return result;
+            };
+            if !prop.flags().intersects(SymbolFlags::Property) {
+                return result;
+            }
+            ident = ident
+                .str(prop.name())
+                .u64(u64::from(prop.flags().bits()))
+                .u64(u64::from(prop.check_flags().bits()))
+                .ty(value);
+        }
+        c.set_tid(result, ident);
+    }
     result
 }
 

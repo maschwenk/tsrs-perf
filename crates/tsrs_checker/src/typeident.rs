@@ -1,18 +1,44 @@
 //! Names for type constructors in the creation-time identity experiment. Zero propagates
 //! through a constructor if one of its semantic inputs is unknown. No compiler decision reads these names.
 
+use crate::types::{Type, TypeAlias};
 use tsrs_ast::{Node, NodeFlags, Symbol, SymbolFlags};
 use tsrs_core::ptr::P;
-use crate::types::{Type, TypeAlias};
 
 #[derive(Clone, Copy)]
 #[repr(u64)]
 pub(crate) enum Tag {
-    Builtin = 1, StringLiteral, NumberLiteral, BigIntLiteral, EnumLiteral, FreshLiteral,
-    UniqueSymbol, DeclaredClassOrInterface, ThisType, DeclaredTypeParameter, SymbolType,
-    TypeNode, Reference, TupleTarget, TupleParameter, Union, Intersection, Index,
-    IndexedAccess, TemplateLiteral, StringMapping, Substitution, ObjectInstantiation,
-    MappedParameter, DeferredReference, Alias,
+    Builtin = 1,
+    StringLiteral,
+    NumberLiteral,
+    BigIntLiteral,
+    EnumLiteral,
+    FreshLiteral,
+    UniqueSymbol,
+    DeclaredClassOrInterface,
+    ThisType,
+    DeclaredTypeParameter,
+    SymbolType,
+    TypeNode,
+    Reference,
+    TupleTarget,
+    TupleParameter,
+    Union,
+    Intersection,
+    Index,
+    IndexedAccess,
+    TemplateLiteral,
+    StringMapping,
+    Substitution,
+    ObjectInstantiation,
+    MappedParameter,
+    DeferredReference,
+    Alias,
+    ObjectLiteral,
+    RegularObjectLiteral,
+    DeclaredSignature,
+    ReturnOnlySignature,
+    Conditional,
 }
 
 #[inline]
@@ -41,7 +67,9 @@ impl Ident {
 
     #[inline]
     pub(crate) fn u64(self, value: u64) -> Self {
-        if self.0 == 0 { return self; }
+        if self.0 == 0 {
+            return self;
+        }
         // A fold to zero also declines to name the type.
         Self(fold(self.0, value))
     }
@@ -56,10 +84,42 @@ impl Ident {
     pub(crate) fn types(mut self, ts: &[P<Type>]) -> Self {
         self = self.u64(ts.len() as u64);
         for &t in ts {
-            if self.0 == 0 { break; }
+            if self.0 == 0 {
+                break;
+            }
             self = self.ty(t);
         }
         self
+    }
+
+    #[inline]
+    pub(crate) fn optional_type(self, t: Option<P<Type>>) -> Self {
+        match t {
+            None => self.u64(0),
+            Some(t) => self.u64(1).ty(t),
+        }
+    }
+
+    // Only fully materialized substitutions have a recipe here. Never call map() to identify
+    // a type: inference mappers can change their answer, and deferred ones can run the checker.
+    pub(crate) fn mapper(self, mapper: Option<P<crate::TypeMapper>>) -> Self {
+        use crate::TypeMapperData::*;
+        if self.0 == 0 {
+            return self;
+        }
+        let Some(m) = mapper else {
+            return self.u64(0);
+        };
+        match m.data() {
+            Simple { source, target } => self.u64(1).ty(source).ty(target),
+            Array { sources, targets } => self.u64(2).types(sources).types(targets),
+            ArrayToSingle { sources, target } => self.u64(3).types(sources).ty(target),
+            Merged { .. }
+            | Composite { .. }
+            | Deferred { .. }
+            | Function { .. }
+            | Inference { .. } => Self(0),
+        }
     }
 
     // A union's local sort can break ties with a type number. Summing a mix of
@@ -69,16 +129,25 @@ impl Ident {
         let mut sum = 0u64;
         for &t in ts {
             let h = t.ident();
-            if h == 0 { return Self(0); }
+            if h == 0 {
+                return Self(0);
+            }
             sum = sum.wrapping_add(fold(0x517c_c1b7_2722_0a95, h));
         }
         self.u64(ts.len() as u64).u64(sum)
     }
 
-    pub(crate) fn union(self, types: &[P<Type>], origin: Option<P<Type>>, alias: Option<P<TypeAlias>>) -> Self {
+    pub(crate) fn union(
+        self,
+        types: &[P<Type>],
+        origin: Option<P<Type>>,
+        alias: Option<P<TypeAlias>>,
+    ) -> Self {
         // An origin can be a partially resolved keyof or an uninterned expression recording
         // how the constituents were reduced. The reduced result alone is not its cache key.
-        if origin.is_some() { return Self(0); }
+        if origin.is_some() {
+            return Self(0);
+        }
         self.members(types).alias(alias)
     }
 
@@ -93,7 +162,9 @@ impl Ident {
         }
         // Only the binder's symbol can use this declaration as its name. Synthesized
         // symbols can borrow a declaration while holding a different mapper or member set.
-        let Some(&d) = s.declarations().first() else { return Self(0); };
+        let Some(&d) = s.declarations().first() else {
+            return Self(0);
+        };
         let role = if d.symbol() == Some(s) {
             1
         } else if d.local_symbol() == Some(s) {
@@ -108,10 +179,16 @@ impl Ident {
         if self.0 == 0 || n.flags().intersects(NodeFlags::Synthesized) || n.end() <= n.pos() {
             return Self(0);
         }
-        let (Some(start), Some(end)) = (n.pos().source_offset(), n.end().source_offset()) else { return Self(0); };
-        let Some(file) = tsrs_ast::get_source_file_of_node(n) else { return Self(0); };
-        self.str(file.path().as_str()).u64(n.kind() as u64)
-            .u64(u64::from(start)).u64(u64::from(end))
+        let (Some(start), Some(end)) = (n.pos().source_offset(), n.end().source_offset()) else {
+            return Self(0);
+        };
+        let Some(file) = tsrs_ast::get_source_file_of_node(n) else {
+            return Self(0);
+        };
+        self.str(file.path().as_str())
+            .u64(n.kind() as u64)
+            .u64(u64::from(start))
+            .u64(u64::from(end))
     }
 
     #[inline]
@@ -121,10 +198,14 @@ impl Ident {
 
     #[inline]
     pub(crate) fn alias(self, alias: Option<P<TypeAlias>>) -> Self {
-        if self.0 == 0 { return self; }
+        if self.0 == 0 {
+            return self;
+        }
         match alias {
             None => self.u64(0),
-            Some(a) => self.u64(Tag::Alias as u64).opt_symbol(a.symbol.get()).types(a.type_arguments.get()),
+            Some(a) => {
+                self.u64(Tag::Alias as u64).opt_symbol(a.symbol.get()).types(a.type_arguments.get())
+            }
         }
     }
 }
@@ -142,6 +223,12 @@ impl crate::checker::Checker {
             self.ident_audit.borrow_mut().assign(t, ident.0);
             t.set_ident(ident.0);
         }
+    }
+
+    // The fully described fresh-literal recipe is a separate experiment. An allocation can
+    // repeat with exactly these inputs even within one checker. Its native identity then differs.
+    pub(crate) fn trial_literal(&self) -> bool {
+        self.type_ident && self.trial_literal_names
     }
 
     pub(crate) fn name_builtin(&self, t: P<Type>, name: &str) {
@@ -169,6 +256,72 @@ pub(crate) mod audit {
     static OUTER_BOTH: AtomicU64 = AtomicU64::new(0);
     static MISSES: AtomicU64 = AtomicU64::new(0);
     static MISSES_BOTH: AtomicU64 = AtomicU64::new(0);
+    const GROUPS: &[&str] = &[
+        "unbound_parameter",
+        "fresh_literal",
+        "signature",
+        "anonymous",
+        "mapped",
+        "reference",
+        "union",
+        "intersection",
+        "conditional",
+        "other",
+    ];
+    static UNKNOWN: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+    static CLASH: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+
+    // Inspect only the inputs already on a type. Never force a lazy argument or member.
+    fn group(t: P<Type>, depth: u8) -> usize {
+        use crate::types::{ObjectFlags as O, TypeFlags as F};
+        let flags = t.flags();
+        let object = t.object_flags_lazy();
+        if flags.intersects(F::TypeParameter) {
+            return 0;
+        }
+        if flags.intersects(F::Object) {
+            if object.intersects(O::ObjectLiteral) {
+                return 1;
+            }
+            if object.intersects(O::SingleSignatureType) {
+                return 2;
+            }
+            if object.intersects(O::Mapped | O::ReverseMapped) {
+                return 4;
+            }
+            if object.intersects(O::Reference) {
+                if depth > 0
+                    && let Some(r) = t.try_as_type_reference()
+                {
+                    if let Some(target) = r.target.get()
+                        && target != t
+                        && target.ident() == 0
+                    {
+                        return group(target, depth - 1);
+                    }
+                    if let Some(args) = r.resolved_type_arguments.get()
+                        && let Some(&a) = args.iter().find(|a| a.ident() == 0)
+                    {
+                        return group(a, depth - 1);
+                    }
+                }
+                return 5;
+            }
+            return 3;
+        }
+        if flags.intersects(F::Union | F::Intersection) {
+            if depth > 0
+                && let Some(&a) = t.types().iter().find(|a| a.ident() == 0)
+            {
+                return group(a, depth - 1);
+            }
+            return if flags.intersects(F::Union) { 6 } else { 7 };
+        }
+        if flags.intersects(F::Conditional) {
+            return 8;
+        }
+        9
+    }
 
     #[derive(Default)]
     pub(crate) struct Audit {
@@ -177,9 +330,14 @@ pub(crate) mod audit {
 
     impl Audit {
         pub(crate) fn assign(&mut self, t: P<Type>, h: u64) {
-            if t.ident() != 0 && t.ident() != h { SPLITS.fetch_add(1, Relaxed); }
-            if let Some(existing) = self.reverse.insert(h, t.id.0) && existing != t.id.0 {
+            if t.ident() != 0 && t.ident() != h {
+                SPLITS.fetch_add(1, Relaxed);
+            }
+            if let Some(existing) = self.reverse.insert(h, t.id.0)
+                && existing != t.id.0
+            {
                 COLLISIONS.fetch_add(1, Relaxed);
+                CLASH[group(t, 0)].fetch_add(1, Relaxed);
             }
         }
     }
@@ -188,7 +346,9 @@ pub(crate) mod audit {
     // the checker's own interner. The release binary omits this second construction.
     pub(crate) fn hit(t: P<Type>, expected: Ident) {
         CHECKED.fetch_add(1, Relaxed);
-        if t.ident() != expected.0 { SPLITS.fetch_add(1, Relaxed); }
+        if t.ident() != expected.0 {
+            SPLITS.fetch_add(1, Relaxed);
+        }
     }
 
     pub(crate) fn relation(source: P<Type>, target: P<Type>, miss: bool) {
@@ -198,12 +358,31 @@ pub(crate) mod audit {
         if miss {
             MISSES.fetch_add(1, Relaxed);
             MISSES_BOTH.fetch_add(both, Relaxed);
+            for t in [source, target] {
+                if t.ident() == 0 {
+                    UNKNOWN[group(t, 6)].fetch_add(1, Relaxed);
+                }
+            }
         }
     }
 
     pub(crate) fn finish() {
-        eprintln!("IDENTITY_AUDIT outer={} both={} misses={} keyed_misses={} collisions={} splits={} hits_checked={}",
-            OUTER.load(Relaxed), OUTER_BOTH.load(Relaxed), MISSES.load(Relaxed), MISSES_BOTH.load(Relaxed),
-            COLLISIONS.load(Relaxed), SPLITS.load(Relaxed), CHECKED.load(Relaxed));
+        for (i, label) in GROUPS.iter().enumerate() {
+            eprintln!(
+                "IDENTITY_GROUP {label} {} {}",
+                UNKNOWN[i].load(Relaxed),
+                CLASH[i].load(Relaxed)
+            );
+        }
+        eprintln!(
+            "IDENTITY_AUDIT outer={} both={} misses={} keyed_misses={} collisions={} splits={} hits_checked={}",
+            OUTER.load(Relaxed),
+            OUTER_BOTH.load(Relaxed),
+            MISSES.load(Relaxed),
+            MISSES_BOTH.load(Relaxed),
+            COLLISIONS.load(Relaxed),
+            SPLITS.load(Relaxed),
+            CHECKED.load(Relaxed)
+        );
     }
 }

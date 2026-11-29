@@ -3195,8 +3195,16 @@ impl Checker {
             }
         }
         let t = self.new_object_type(ObjectFlags::Anonymous, Some(symbol));
-        let i = self.tid(crate::typeident::Tag::SymbolType).symbol(symbol);
-        self.set_tid(t, i);
+        if self.type_ident
+            && !symbol.declarations().iter().any(|&d| {
+                (ast::is_function_expression_or_arrow_function(d)
+                    || ast::is_object_literal_method(d))
+                    && (d.type_node().is_none()
+                        || d.parameters().iter().any(|p| p.type_node().is_none()))
+            })
+        {
+            self.set_tid(t, self.tid(crate::typeident::Tag::SymbolType).symbol(symbol));
+        }
         if symbol.flags().intersects(SymbolFlags::Class) {
             let base_type_variable = self.get_base_type_variable_of_class(symbol);
             if let Some(base_type_variable) = base_type_variable {

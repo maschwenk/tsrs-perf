@@ -240,6 +240,17 @@ impl Checker {
             } else {
                 self.set_structured_type_members(t, None, &[sig], &[], &[]);
             }
+            if self.type_ident
+                && let Some(d) = sig.declaration.get()
+                && d.type_node().is_some()
+                && d.parameters().iter().all(|p| p.type_node().is_some())
+                && self
+                    .signature_links
+                    .try_get(d)
+                    .is_some_and(|l| l.resolved_signature.get() == Some(sig))
+            {
+                self.set_tid(t, self.tid(crate::typeident::Tag::DeclaredSignature).node(d));
+            }
             sig.set_isolated_signature_type(Some(t));
         }
         sig.isolated_signature_type().unwrap()

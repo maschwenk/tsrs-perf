@@ -1539,6 +1539,18 @@ impl Checker {
                 let instantiated_alias = self.instantiate_type_alias(root.alias.get(), mapper);
                 result.set_alias(instantiated_alias);
             }
+            if self.type_ident && combined_mapper.is_none() {
+                let data = result.as_conditional_type();
+                let ident = self
+                    .tid(crate::typeident::Tag::Conditional)
+                    .node(root_node)
+                    .ty(data.check_type.get().unwrap())
+                    .ty(data.extends_type.get().unwrap())
+                    .mapper(mapper)
+                    .alias(result.alias())
+                    .u64(u64::from(for_constraint));
+                self.set_tid(result, ident);
+            }
             break;
         }
         if let Some(mut extra_types) = extra_types {
@@ -2056,7 +2068,10 @@ impl Checker {
                 let mut i = self.tid(crate::typeident::Tag::TupleTarget).u64(u64::from(readonly));
                 for e in element_infos {
                     i = i.u64(u64::from(e.flags.bits()));
-                    i = match e.labeled_declaration { Some(node) => i.u64(1).node(node), None => i.u64(0) };
+                    i = match e.labeled_declaration {
+                        Some(node) => i.u64(1).node(node),
+                        None => i.u64(0),
+                    };
                 }
                 self.set_tid(target, i);
                 let this_type = target.as_tuple_type().this_type.get().unwrap();
@@ -2098,7 +2113,9 @@ impl Checker {
             // (`create_union_or_intersection_property`).
             while self.tuple_elements.len() < arity {
                 let type_parameter = self.new_type_parameter(None);
-                let i = self.tid(crate::typeident::Tag::TupleParameter).u64(self.tuple_elements.len() as u64);
+                let i = self
+                    .tid(crate::typeident::Tag::TupleParameter)
+                    .u64(self.tuple_elements.len() as u64);
                 self.set_tid(type_parameter, i);
                 let name = alloc_str(&self.tuple_elements.len().to_string());
                 self.tuple_elements.push((type_parameter, name));
@@ -2622,7 +2639,10 @@ impl Checker {
         if let Some(t) = intf.instantiations.get(type_arguments) {
             #[cfg(feature = "identity-audit")]
             if self.type_ident && t != target {
-                crate::typeident::audit::hit(t, self.tid(crate::typeident::Tag::Reference).ty(target).types(type_arguments));
+                crate::typeident::audit::hit(
+                    t,
+                    self.tid(crate::typeident::Tag::Reference).ty(target).types(type_arguments),
+                );
             }
             return t;
         }
@@ -2666,7 +2686,11 @@ impl Checker {
         d.mapper.set(mapper);
         d.node.set(Some(node));
         if mapper.is_none() && self.type_ident {
-            let ident = self.tid(crate::typeident::Tag::DeferredReference).ty(target).node(node).alias(alias);
+            let ident = self
+                .tid(crate::typeident::Tag::DeferredReference)
+                .ty(target)
+                .node(node)
+                .alias(alias);
             self.set_tid(t, ident);
         }
         t
@@ -2980,7 +3004,9 @@ impl Checker {
                 Some(LiteralValue::Number(value)),
                 None,
             );
-            let i = self.tid(crate::typeident::Tag::NumberLiteral).u64(crate::typeident::hash_of(&value));
+            let i = self
+                .tid(crate::typeident::Tag::NumberLiteral)
+                .u64(crate::typeident::hash_of(&value));
             self.set_tid(literal, i);
             self.number_literal_types.insert(value, literal);
             t = Some(literal);
@@ -2997,7 +3023,9 @@ impl Checker {
                 Some(LiteralValue::BigInt(value)),
                 None,
             );
-            let i = self.tid(crate::typeident::Tag::BigIntLiteral).u64(crate::typeident::hash_of(&value));
+            let i = self
+                .tid(crate::typeident::Tag::BigIntLiteral)
+                .u64(crate::typeident::hash_of(&value));
             self.set_tid(literal, i);
             self.bigint_literal_types.insert(value, literal);
             t = Some(literal);
