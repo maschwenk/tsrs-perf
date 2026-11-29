@@ -1,10 +1,49 @@
 # mem-safe-recycle: recycling without raw writes (type-stable pools)
 
-Result: the checker and binder now reuse the memory of objects they are done with without any unsafe code, and the
-class of bug behind the `panic = "abort"` crash can no longer happen. The scorer's count of unsafe sites outside the
-operating-system layer fell from 356 to 309 (37 of the 47 removals are real; see the table). The change costs about
-0.1% more single-threaded instructions and no measurable peak memory on three public projects; memory on the large
-private monorepo, where recycling saved the most, has not been measured yet.
+Status after independent review (2026-11-29, 10:30 UTC): **not sound as it stands; do not stack.** The pool
+removes the old raw write over live memory, but an independent reviewer found three problems, confirmed below. Two
+of them mean safe code can still reach undefined behaviour through the pool, so the safety claims in the rest of this
+note do not hold yet. The checker changes that do not depend on the pool (a typed tail pointer in the inference
+context, and a range-checked conversion from a reference to a handle) were split out with the crash's regression case
+and measured on their own (see the companion branch in References).
+
+## Review findings and what a sound pool would need
+
+1. **A handle is accepted on return, not on issue.** `Pool::give` checks that the address lies inside the current
+   arena's chunks and stamps the pool with that arena's number. A copied handle returned late is therefore accepted if
+   its address happens to lie in a live chunk: after a parser rewind discarded the object and the space was reused for
+   something else, or after a region was freed and its address range given to a new region. The next `take` then resets
+   memory that holds an object of another type. The tests only covered handles already in the pool when their arena
+   died, and a give that happened before the rewind.
+   *What is needed:* the pool must record what it issued, and refuse anything else. For example, `take` returns a
+   lease that cannot be copied or sent to another thread, and `give` accepts only that lease; or the pool keeps the set
+   of handles it issued and not yet received back. The pool must also prevent a rewind of issued blocks (bump the arena
+   epoch at `take`, not only at `give`) and must die no later than the arena it allocates from (owned by that arena, or
+   by an object that cannot outlive it). Refusal should be a fresh allocation in release builds and a panic in debug
+   builds; neither changes output.
+2. **Handles cross threads; the pool does not.** Only the list of free handles is per thread. `P<T>` is `Send` and
+   `Sync` for every `T` by decree, so another thread can hold a handle and read the object while `reuse` writes its
+   fields one at a time; the mapper's two words and the flow node's flags and link must agree for decoding. That is a
+   data race. Also, an inference-context tail is partly reset before a borrowed vector makes its last setter panic, and
+   returning a foreign inference context clears its candidate lists before the ownership check.
+   *What is needed:* pools owned by the object whose thread confinement is already guaranteed: a pool per binder for
+   flow nodes, dropped before the bound file is published to checker threads; a pool per checker for mappers, inference
+   contexts, infos, tails and candidate lists, used only through the checker's exclusive lease (the language server
+   moves a checker between threads, so a thread-local pool is wrong for these). Mapper constructors would need the
+   checker or its pool passed in. Ownership must be checked before any nested state is touched, and fallible borrows
+   taken before any field is written. Thread confinement by construction also needs `P<T>` to stop being `Send` and
+   `Sync` for non-`Sync` targets, which is the honest-threads lane's work.
+3. **Leaks.** The pools' vectors are never freed (`ManuallyDrop`), and checker worker threads exit after one idle
+   second, so every exit loses a vector. Watch mode keeps the replaced program's wrapper block per rebuild.
+   *What is needed:* owner-held pools dropped normally (item 2 gives that), and an owning wrapper for the watch-mode
+   program that reclaims both blocks after the last reader, including the path that shares a snapshot.
+
+Credit, per the reviewer: 16 of the 47 removed sites are direct and independent of the pool (14 in the old free-list
+code, plus the two checker changes). Three only stopped reusing immutable lists, 26 depend on the pool's lifetime
+and thread guarantees, and 2 removed the watch-mode free.
+
+What follows is the note as written before the review. Its claims that the bug class is impossible and that a
+pooled block never outlives its region are wrong for the reasons above.
 
 This was the recycling piece of the 2026-11-29 hill-climb's memory-model plan. It follows notes/mem-recycle.md (why
 recycling exists) and notes/fix-arena-recycle-uaf.md (the bug it caused).
