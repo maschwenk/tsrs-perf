@@ -764,7 +764,8 @@ fn checker_pool_disposed_checker_parked_when_data_escaped() {
     // Something stored data of the checker's region in a longer-lived structure.
     let ctx = with_checker_data_lease(&ctx_with("escaped", CheckerLifetime::Temporary));
     let mut c = pool.get_checker(&ctx, None);
-    tsrs_core::arena::note_escape(tsrs_core::P::new(1u64).addr());
+    let escaped_address = tsrs_core::P::new(1u64).addr();
+    tsrs_core::arena::note_escape(escaped_address);
     cancel_checker(&mut c, source_file);
     drop(c);
     drop(ctx);
@@ -784,8 +785,9 @@ fn checker_pool_disposed_checker_parked_when_data_escaped() {
         "diagnostics checker whose global diagnostics the pool keeps is parked"
     );
 
-    pool.free_checkers();
-    assert_eq!(pool.region_counts(), (0, 0, 0));
+    assert!(tsrs_core::arena::Region::containing(escaped_address).is_some());
+    drop(pool);
+    assert!(tsrs_core::arena::Region::containing(escaped_address).is_none());
 }
 
 // tsrs-only (memory regions): a checker taken with `context.Background()` inside a request handler (call hierarchy,

@@ -93,6 +93,20 @@ pub fn enter_checker(c: &crate::checkerpool::Checker) {
     }
 }
 
+// Only the first explicitly permanent batch program may own the process-wide seed. Other programs
+// can use their ordinary checker pool even when the shared-graph feature is enabled.
+static SEED_PROGRAM: OnceLock<&'static Program> = OnceLock::new();
+
+pub(crate) fn register(program: &'static Program) {
+    if enabled() {
+        let _ = SEED_PROGRAM.set(program);
+    }
+}
+
+pub(crate) fn is_seed_program(program: &Program) -> bool {
+    enabled() && SEED_PROGRAM.get().is_some_and(|seed| std::ptr::eq(*seed, program))
+}
+
 /// The frozen seed checker.
 #[derive(Clone, Copy)]
 pub struct Base(pub &'static tsrs_checker::Checker);
@@ -121,7 +135,11 @@ pub fn note_fresh_checker(c: &crate::checkerpool::Checker) {
 
 /// Starts checking the seed files on a thread of its own (at the start of the type-check pass, once the leaves are
 /// classified, so that the leaf guard also keeps the seed from reading another leaf).
-pub fn start_seed(program: &'static Program, weights: Vec<i64>, recycle: bool) {
+pub(crate) fn start_seed(program: &'static Program, weights: Vec<i64>, recycle: bool) {
+    let mut pending = SEED_THREAD.lock().unwrap();
+    if pending.is_some() || BASE.get().is_some() {
+        return;
+    }
     let start = tsrs_core::phases::Timer::new(program.options().diagnostics_enabled());
     let handle = std::thread::Builder::new()
         .name("checker-seed".into())
@@ -161,7 +179,7 @@ pub fn start_seed(program: &'static Program, weights: Vec<i64>, recycle: bool) {
             SeedOut(Box::leak(c), chunks, start)
         })
         .expect("failed to spawn the seed checker thread");
-    *SEED_THREAD.lock().unwrap() = Some(handle);
+    *pending = Some(handle);
 }
 
 /// The frozen seed: the first caller joins the seed thread and freezes its region; the others wait for it.
@@ -204,8 +222,8 @@ pub fn fork_into(slot: &mut Box<crate::checkerpool::Checker>) {
 }
 
 /// A fork of the frozen seed if it is ready: the replacement for a checker `--maxMemory` retires.
-pub fn fresh_fork() -> Option<Box<crate::checkerpool::Checker>> {
-    try_base().map(fork_of)
+pub(crate) fn fresh_fork(program: &Program) -> Option<Box<crate::checkerpool::Checker>> {
+    if is_seed_program(program) { try_base().map(fork_of) } else { None }
 }
 
 /// `Checker::fork`, leaving the fork's own overlay current (the thread's may still be that of a retired checker).

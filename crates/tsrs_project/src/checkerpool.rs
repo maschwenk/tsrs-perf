@@ -91,7 +91,7 @@ impl Semaphore {
 //     Never idle-cleaned.
 pub struct CheckerPoolImpl {
     opts: CheckerPoolOptions,
-    program: &'static Program,
+    permanent_program: Option<&'static Program>,
 
     mu: Mutex<CheckerPoolState>,
 
@@ -229,8 +229,20 @@ pub fn accumulate_global_diagnostics(all: &[P<Diagnostic>]) -> Vec<P<Diagnostic>
 
 // checkerpool.go:84
 pub fn new_checker_pool(
-    mut opts: CheckerPoolOptions,
+    opts: CheckerPoolOptions,
     program: &'static Program,
+    log: Option<Box<dyn Fn(&str) + Send + Sync>>,
+) -> Arc<CheckerPoolImpl> {
+    make_checker_pool(opts, Some(program), log)
+}
+
+pub(crate) fn new_project_checker_pool(opts: CheckerPoolOptions) -> Arc<CheckerPoolImpl> {
+    make_checker_pool(opts, None, None)
+}
+
+fn make_checker_pool(
+    mut opts: CheckerPoolOptions,
+    permanent_program: Option<&'static Program>,
     log: Option<Box<dyn Fn(&str) + Send + Sync>>,
 ) -> Arc<CheckerPoolImpl> {
     if opts.max_checkers == 0 {
@@ -244,7 +256,7 @@ pub fn new_checker_pool(
     let query_slots = opts.max_checkers - 1;
     let log = log.unwrap_or_else(|| Box::new(|_msg: &str| {}));
     Arc::new_cyclic(|self_ref| CheckerPoolImpl {
-        program,
+        permanent_program,
         opts,
         mu: Mutex::new(CheckerPoolState {
             discarded: false,
@@ -295,7 +307,13 @@ impl CheckerPoolImpl {
         let region = Region::new(1 << 20);
         let mut checker = {
             let _scope = region.enter();
-            PooledChecker::new(tsrs_checker::new_checker(self.program))
+            match self.permanent_program {
+                Some(program) => PooledChecker::new(tsrs_checker::new_checker(program)),
+                None => self
+                    .live_owner()
+                    .expect("project checker pool must have an owner")
+                    .new_checker(),
+            }
         };
         self.instances.lock().unwrap().insert(
             checker.as_non_null().as_ptr() as usize,
@@ -395,7 +413,7 @@ impl CheckerPoolImpl {
 
     // Region hook: frees every checker of the pool and their regions. Called when the program is freed (nothing
     // holds a checker or refers to checker data any more).
-    pub fn free_checkers(&self) {
+    pub(crate) fn free_checkers(&self) {
         let mut checkers: Vec<PooledChecker> = std::mem::take(&mut *self.parked.lock().unwrap());
         {
             let mut st = self.mu.lock().unwrap();
@@ -415,7 +433,7 @@ impl CheckerPoolImpl {
 
     // checkerpool.go:123
     pub fn get_checker(&self, ctx: &Context, file: Option<P<SourceFile>>) -> CheckerHandle<'_> {
-        drop(self.live_owner());
+        let _owner = self.live_owner();
         let lifetime = get_checker_lifetime(ctx);
         let mut request_id = get_request_id(ctx).to_string();
 

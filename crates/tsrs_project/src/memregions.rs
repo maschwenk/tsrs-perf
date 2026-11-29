@@ -30,6 +30,10 @@ pub struct ProgramOwner {
 }
 
 impl ProgramOwner {
+    pub(crate) fn new_checker(&self) -> tsrs_compiler::PooledChecker {
+        tsrs_compiler::PooledChecker::new(tsrs_checker::new_checker(self.program))
+    }
+
     // `full_build`: the program does not share data with an older version; `base` is then its own region, which
     // also becomes the owner of the shared processed-file data (`Program::get_symlink_cache` routes there).
     pub(crate) fn new(

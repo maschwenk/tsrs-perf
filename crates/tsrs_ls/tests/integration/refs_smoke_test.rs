@@ -5,7 +5,7 @@
 // reqs.json`), with the project directory replaced by `/`.
 
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tsrs_compiler::{
     CheckerHandle, CheckerPool, CompilerHost, PooledChecker, Program, ProgramOptions,
@@ -128,20 +128,20 @@ impl ParseConfigHost for ParseConfigHostImpl {
 // compiler pool, whose checkers are locked per acquisition here), a nested acquisition while a checker is held
 // gets another checker. Call hierarchy acquires checkers while holding one, as Go does.
 struct TestPoolState {
-    program: &'static Program,
+    program: OnceLock<&'static Program>,
     slots: Mutex<Vec<(PooledChecker, bool)>>,
 }
 
-struct TestPool(&'static TestPoolState);
+struct TestPool(Arc<TestPoolState>);
 
 impl CheckerPool for TestPool {
     fn get_checker(&self, _ctx: &Context, _file: Option<P<tsrs_ast::SourceFile>>) -> CheckerHandle<'_> {
-        let state = self.0;
+        let state = Arc::clone(&self.0);
         let mut slots = state.slots.lock().unwrap();
         let index = if let Some(index) = slots.iter().position(|(_, held)| !held) {
             index
         } else {
-            slots.push((PooledChecker::new(tsrs_checker::new_checker(state.program)), false));
+            slots.push((PooledChecker::new(tsrs_checker::new_checker(*state.program.get().unwrap())), false));
             slots.len() - 1
         };
         slots[index].1 = true;
@@ -175,12 +175,11 @@ fn setup(d: &Dataset) -> (LanguageService, Context) {
     let host: Arc<dyn CompilerHost> =
         new_compiler_host("/", std::sync::Arc::clone(&fs), &bundled::lib_path(), None, None, None);
     let mut options = ProgramOptions::new(P::new(config.unwrap()), host);
-    options.create_checker_pool = Some(Arc::new(|program: &'static Program| {
-        let state: &'static TestPoolState =
-            Box::leak(Box::new(TestPoolState { program, slots: Mutex::new(Vec::new()) }));
-        Box::new(TestPool(state)) as Box<dyn CheckerPool>
-    }));
-    let program: &'static Program = new_program(options);
+    let state = Arc::new(TestPoolState { program: OnceLock::new(), slots: Mutex::new(Vec::new()) });
+    let pool_state = Arc::clone(&state);
+    options.create_checker_pool = Some(Arc::new(move |_| Box::new(TestPool(Arc::clone(&pool_state)))));
+    let program = new_program(options);
+    assert!(state.program.set(program).is_ok());
     program.bind_source_files();
     let fs_for_lines = std::sync::Arc::clone(&fs);
     // Cached like the project system's snapshot line maps (keyword references land thousands of times in the libs).

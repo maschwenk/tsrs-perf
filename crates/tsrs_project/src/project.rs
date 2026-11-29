@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use tsrs_ast::Diagnostic;
 use tsrs_compiler::{
-    CheckerPool, CreateCheckerPool, CreateModuleResolver, Program, ProgramOptions, new_program,
+    CreateCheckerPool, CreateModuleResolver, Program, ProgramOptions, new_program,
     sort_and_deduplicate_diagnostics,
 };
 use tsrs_core::collections::{Set, SyncMap};
@@ -19,7 +19,7 @@ use tsrs_module::{self as module, Resolver, ResolverOptions};
 use tsrs_tsoptions::{self as tsoptions, Mapper, ParsedCommandLine};
 
 use crate::ata;
-use crate::checkerpool::{CheckerPoolHandle, CheckerPoolImpl, new_checker_pool};
+use crate::checkerpool::{CheckerPoolHandle, CheckerPoolImpl, new_project_checker_pool};
 use crate::compilerhost::CompilerHostImpl;
 use crate::dirty::Cloneable;
 use crate::logging::LogTree;
@@ -605,15 +605,10 @@ impl Project {
         let mut program_cloned = false;
         let new_program_result: &'static Program;
 
-        let pool_slot: Arc<Mutex<Option<Arc<CheckerPoolImpl>>>> = Arc::new(Mutex::new(None));
+        let checker_pool = new_project_checker_pool(host.session_options.checker_pool_options);
         let create_checker_pool: CreateCheckerPool = {
-            let options = host.session_options.checker_pool_options;
-            let pool_slot = Arc::clone(&pool_slot);
-            Arc::new(move |program: &'static Program| -> Box<dyn CheckerPool> {
-                let pool = new_checker_pool(options, program, None);
-                *pool_slot.lock().unwrap() = Some(Arc::clone(&pool));
-                Box::new(CheckerPoolHandle(pool))
-            })
+            let pool = Arc::clone(&checker_pool);
+            Arc::new(move |_| Box::new(CheckerPoolHandle(Arc::clone(&pool))))
         };
         let cleanup_module_resolver: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>> =
             Arc::new(Mutex::new(None));
@@ -724,7 +719,7 @@ impl Project {
         new_program_result.bind_source_files();
         drop(region_scope);
 
-        let checker_pool = pool_slot.lock().unwrap().take();
+        let checker_pool = Some(checker_pool);
         let base = match (&self.program_owner, program_cloned) {
             (Some(old), true) => old.base.clone(),
             _ => region.clone(),

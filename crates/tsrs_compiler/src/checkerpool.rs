@@ -44,7 +44,7 @@ enum CheckerHandleKind<'a> {
     // The scope makes the checker's region (`SlotChecker::region`) the allocation target while the handle is held.
     Locked { guard: MutexGuard<'a, SlotChecker>, _scope: Option<CheckerScope> },
     // A checker owned by an external pool, which tracks exclusivity itself (Go project pool's `heldBy`).
-    External { checker: NonNull<Checker>, release: Option<Box<dyn FnOnce()>> },
+    External { checker: NonNull<Checker>, release: Option<Box<dyn FnOnce() + 'a>> },
 }
 
 impl<'a> CheckerHandle<'a> {
@@ -62,7 +62,7 @@ impl<'a> CheckerHandle<'a> {
     /// (the pool has marked it held, Go `heldBy[i] = requestID`).
     pub unsafe fn from_raw(
         checker: NonNull<Checker>,
-        release: impl FnOnce() + 'static,
+        release: impl FnOnce() + 'a,
     ) -> CheckerHandle<'a> {
         CheckerHandle::of(CheckerHandleKind::External { checker, release: Some(Box::new(release)) })
     }
@@ -336,7 +336,7 @@ impl SlotChecker {
         let checker = {
             let _scope = region.enter_scratch();
             let _route = diagnostics.as_ref().map(tsrs_core::arena::Region::route_diagnostics);
-            let fork = crate::sharedgraph::fresh_fork();
+            let fork = crate::sharedgraph::fresh_fork(program);
             fork.unwrap_or_else(|| new_checker(program))
         };
         SlotChecker { checker, region: Some(region), diagnostics }
@@ -582,8 +582,8 @@ pub(crate) fn thread_cpu_seconds() -> f64 {
     0.0
 }
 
-pub struct CheckerPoolImpl {
-    program: &'static Program,
+pub struct CheckerPoolImpl<'p> {
+    program: &'p Program,
     checker_count: usize,
     single_threaded: bool,
     state: OnceLock<PoolState>,
@@ -811,9 +811,9 @@ fn get_checker_association_weights(base_weights: &[i64], import_counts: &[i64]) 
         .collect()
 }
 
-impl CheckerPoolImpl {
+impl<'p> CheckerPoolImpl<'p> {
     // checkerpool.go:305 newCheckerPool / checkerpool.go:309 newCheckerPoolWithTracing (tracing is not ported).
-    pub fn new(program: &'static Program, previous: Option<&CheckerPoolImpl>) -> CheckerPoolImpl {
+    pub fn new(program: &'p Program, previous: Option<&CheckerPoolImpl<'_>>) -> Self {
         // Go's default is a constant 4; tsrs picks it per machine and program (default_checker_count).
         let checker_count: i64 = if program.single_threaded() {
             1
@@ -878,7 +878,7 @@ impl CheckerPoolImpl {
 
     // checkerpool.go:367
     fn create_checkers(&self) -> &PoolState {
-        let program = self.program;
+        let program = self.program.this();
         self.state.get_or_init(|| {
             if tsrs_core::ptr::shared_check::enabled() {
                 // Debug aid: bind up front so every parser/binder allocation is recorded as shared.
@@ -897,7 +897,7 @@ impl CheckerPoolImpl {
                 crate::program::worker_pool().broadcast(|_| tsrs_core::ptr::release_own_arena());
             }
             let recycle = program.checker_recycling && !self.single_threaded && max_memory() > 0;
-            let shared = crate::sharedgraph::enabled() && !program.single_threaded();
+            let shared = crate::sharedgraph::is_seed_program(program) && !program.single_threaded();
             let create_and_assign = || {
                 let create_start =
                     tsrs_core::phases::Timer::new(program.options().diagnostics_enabled());
@@ -1138,7 +1138,11 @@ impl CheckerPoolImpl {
         if allow_steal && state.shared_graph {
             static SEED_STARTED: std::sync::Once = std::sync::Once::new();
             SEED_STARTED.call_once(|| {
-                crate::sharedgraph::start_seed(self.program, state.weights.clone(), state.recycle);
+                crate::sharedgraph::start_seed(
+                    self.program.this(),
+                    state.weights.clone(),
+                    state.recycle,
+                );
             });
         }
         // TSRS_FILE_TIMES: the queue each position starts in, and the pass's start.
@@ -1297,7 +1301,7 @@ impl CheckerPoolImpl {
     }
 }
 
-impl CheckerPoolImpl {
+impl CheckerPoolImpl<'_> {
     // Replaces the checker in `slot` by a fresh one in a new region and frees the old checker and its region, keeping
     // its global diagnostics and counters (`RetiredCheckers`). Called between two files of the type-check pass: the
     // diagnostics of the files the old checker checked have been collected, and no later pass runs a checker over
@@ -1305,7 +1309,7 @@ impl CheckerPoolImpl {
     fn retire_checker(&self, state: &PoolState, slot: &mut SlotChecker) {
         let diagnostics = slot.diagnostics.take();
         let mut old =
-            std::mem::replace(slot, SlotChecker::new_replacement(self.program, diagnostics));
+            std::mem::replace(slot, SlotChecker::new_replacement(self.program.this(), diagnostics));
         {
             let _scope = old.enter();
             // Making the replacement left the thread's overlay (sharedgraph.rs): the old checker reads its own again.
@@ -1741,7 +1745,7 @@ pub fn queues_next(
     }
 }
 
-impl CheckerPool for CheckerPoolImpl {
+impl CheckerPool for CheckerPoolImpl<'_> {
     fn get_checker(&self, _ctx: &Context, file: Option<P<SourceFile>>) -> CheckerHandle<'_> {
         self.get_checker_exclusive(file)
     }

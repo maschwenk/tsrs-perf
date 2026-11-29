@@ -181,7 +181,7 @@ fn program_emit_returns_the_maps_written_for_javascript_and_declarations() {
 // A pool outside the built-in one: hands out checkers through `CheckerHandle::from_raw` and takes them back on
 // release, like the project system's pool.
 struct TestPool {
-    program: &'static Program,
+    program: Arc<std::sync::OnceLock<&'static Program>>,
     idle: Arc<Mutex<Vec<PooledChecker>>>,
     acquired: Arc<AtomicUsize>,
 }
@@ -193,12 +193,9 @@ impl CheckerPool for TestPool {
         _file: Option<P<tsrs_ast::SourceFile>>,
     ) -> CheckerHandle<'_> {
         self.acquired.fetch_add(1, Ordering::Relaxed);
-        let mut checker = self
-            .idle
-            .lock()
-            .unwrap()
-            .pop()
-            .unwrap_or_else(|| PooledChecker::new(tsrs_checker::new_checker(self.program)));
+        let mut checker = self.idle.lock().unwrap().pop().unwrap_or_else(|| {
+            PooledChecker::new(tsrs_checker::new_checker(*self.program.get().unwrap()))
+        });
         let ptr = checker.as_non_null();
         let idle = std::sync::Arc::clone(&self.idle);
         // SAFETY: the checker is out of the idle list (held) until the release function puts it back.
@@ -224,7 +221,7 @@ fn program_hosts_and_factories() {
     let resolvers = Arc::new(AtomicUsize::new(0));
     let mut opts = ProgramOptions::new(config, host_for(&files));
     let pools_c = std::sync::Arc::clone(&pools);
-    opts.create_checker_pool = Some(Arc::new(move |p: &'static Program| -> Box<dyn CheckerPool> {
+    opts.create_checker_pool = Some(Arc::new(move |p| {
         pools_c.fetch_add(1, Ordering::Relaxed);
         Box::new(CheckerPoolImpl::new(p, None))
     }));
@@ -261,7 +258,7 @@ fn program_hosts_and_factories() {
     let new_host = host_for(&new_files);
     let pools_c = std::sync::Arc::clone(&pools);
     let new_host_c = std::sync::Arc::clone(&new_host);
-    let create: CreateCheckerPool = Arc::new(move |p: &'static Program| -> Box<dyn CheckerPool> {
+    let create: CreateCheckerPool = Arc::new(move |p| {
         pools_c.fetch_add(1, Ordering::Relaxed);
         assert!(Arc::ptr_eq(p.host(), &new_host_c));
         assert_eq!(p.get_source_file("/src/index.ts").unwrap().text(), format!("\n{index}"));
@@ -349,19 +346,23 @@ fn external_checker_pool_diagnostics() {
     ];
     let config = config_for(&files);
     let builtin = new_program(ProgramOptions::new(config, host_for(&files)));
+    // This test deliberately keeps its program for the process. Only the caller that gave up its
+    // owner may install that permanent reference; the factory itself only sees a borrow.
+    let permanent = Arc::new(std::sync::OnceLock::new());
+    let pool_program = Arc::clone(&permanent);
     let idle = Arc::new(Mutex::new(Vec::new()));
     let acquired = Arc::new(AtomicUsize::new(0));
     let mut opts = ProgramOptions::new(config, host_for(&files));
     let (idle_c, acquired_c) = (std::sync::Arc::clone(&idle), std::sync::Arc::clone(&acquired));
-    opts.create_checker_pool =
-        Some(Arc::new(move |program: &'static Program| -> Box<dyn CheckerPool> {
-            Box::new(TestPool {
-                program,
-                idle: std::sync::Arc::clone(&idle_c),
-                acquired: std::sync::Arc::clone(&acquired_c),
-            })
-        }));
+    opts.create_checker_pool = Some(Arc::new(move |_| {
+        Box::new(TestPool {
+            program: Arc::clone(&pool_program),
+            idle: std::sync::Arc::clone(&idle_c),
+            acquired: std::sync::Arc::clone(&acquired_c),
+        })
+    }));
     let external = new_program(opts);
+    assert!(permanent.set(external).is_ok());
     assert!(external.compiler_checker_pool().is_none());
 
     let ctx = Context::default();

@@ -44,7 +44,8 @@ pub type CreateModuleResolver =
     Arc<dyn Fn(ResolverOptions<'static>) -> Box<dyn Resolver> + Send + Sync>;
 
 // Go `ProgramFactories.CreateCheckerPool func(*Program) CheckerPool`.
-pub type CreateCheckerPool = Arc<dyn Fn(&'static Program) -> Box<dyn CheckerPool> + Send + Sync>;
+pub type CreateCheckerPool =
+    Arc<dyn for<'p> Fn(&'p Program) -> Box<dyn CheckerPool + 'p> + Send + Sync>;
 
 // Go `ProgramOptions` (= ProgramConfig + ProgramHosts + ProgramFactories, flattened; tracing is not ported).
 pub struct ProgramOptions {
@@ -193,7 +194,7 @@ pub struct PackageNamesInfo {
     reason = "one per program; the built-in pool, the usual variant, is reached on every checker request and stays inline"
 )]
 enum ProgramCheckerPool {
-    Compiler(CheckerPoolImpl),
+    Compiler(CheckerPoolImpl<'static>),
     External(Box<dyn CheckerPool>),
 }
 
@@ -290,24 +291,24 @@ impl std::ops::Deref for Program {
 /// program, which is what makes freeing it here safe. `leak` gives up ownership for programs that live until the
 /// process exits (the batch CLI), where `&'static` is simply true.
 pub struct OwnedProgram {
-    // Leaked from a `Box` by `OwnedProgram::new` and freed by `drop`; never handed out with this lifetime except
-    // to the program's own parts (`Program::this`).
-    program: &'static Program,
+    program: Box<Program>,
 }
 
 impl OwnedProgram {
     fn new(program: Box<Program>) -> OwnedProgram {
-        OwnedProgram { program: Box::leak(program) }
+        OwnedProgram { program }
     }
 
     /// The program, borrowed from its owner.
     pub fn get(&self) -> &Program {
-        self.program
+        &self.program
     }
 
-    /// Never frees the program: for programs that live until the process exits.
+    /// Gives the program process lifetime and allows its checkers to share a process-lifetime seed.
     pub fn leak(self) -> &'static Program {
-        std::mem::ManuallyDrop::new(self).program
+        let program = Box::leak(self.program);
+        crate::sharedgraph::register(program);
+        program
     }
 
     /// `update_program`, for an owned program: the result is owned too.
@@ -330,17 +331,7 @@ impl OwnedProgram {
 impl std::ops::Deref for OwnedProgram {
     type Target = Program;
     fn deref(&self) -> &Program {
-        self.program
-    }
-}
-
-impl Drop for OwnedProgram {
-    fn drop(&mut self) {
-        // SAFETY: `new` leaked the program from a `Box`, and this owner is its only holder: every reference to it
-        // borrows this owner (`get`, `Deref`, checker handles), except those its own checker pool and checkers keep
-        // (`Program::this`), which are dropped with it. Its processed files and project reference file mapper are
-        // reference-counted (`SharedProgramData`) and outlive it while another program or region holds them.
-        unsafe { free_program(self.program) };
+        &self.program
     }
 }
 
@@ -349,9 +340,9 @@ impl Program {
     // its methods start and join. Never returned to a caller: public methods take `&self` and give out only values
     // that borrow `self` or own their data.
     pub(crate) fn this(&self) -> &'static Program {
-        // SAFETY: every `Program` is boxed and leaked by `OwnedProgram::new` before a method can run (`new_program`
-        // and `reuse_program` build it, its fields are private), and it is freed only by its owner's `drop`, which
-        // first drops the pool and checkers that keep this reference.
+        // SAFETY: only initialized checker pools and joined work groups use this internal reference.
+        // They are destroyed with the heap allocation. The pool factory receives a fresh borrow,
+        // and process-wide sharing requires registration of an explicitly leaked program.
         unsafe { &*std::ptr::from_ref::<Program>(self) }
     }
 }
@@ -600,7 +591,7 @@ pub fn worker_pool() -> &'static rayon::ThreadPool {
 // program.go:305
 /// A program that lives until the process exits (the batch CLI, tests): `new_owned_program`, leaked.
 pub fn new_program(opts: ProgramOptions) -> &'static Program {
-    new_owned_program(opts).leak()
+    Box::leak(new_owned_program(opts).program)
 }
 
 /// A program the caller owns and frees by dropping it (language server, lint, API).
@@ -664,9 +655,7 @@ pub fn new_owned_program(opts: ProgramOptions) -> OwnedProgram {
         reused_from: 0,
         own_region: None,
     };
-    // Go initializes the checker pool before verifying options; the pool factory takes the program by
-    // `&'static`, so here it runs after verification, once the program is leaked. Neither pool reads anything
-    // verification writes (checkers are created lazily).
+    // Verification precedes publication to the checker-pool factory.
     tsrs_core::phases::time(p.options().diagnostics_enabled(), "Program: verify options", || {
         p.verify_compiler_options();
     });
@@ -726,7 +715,7 @@ impl Program {
             create_checker_pool,
             create_module_resolver,
         );
-        (result.leak(), new_file, reused)
+        (Box::leak(result.program), new_file, reused)
     }
 
     /// `update_program` with an owned result (`OwnedProgram::update_program`).
@@ -778,7 +767,7 @@ impl Program {
             create_checker_pool,
             create_module_resolver,
         );
-        (result.map(OwnedProgram::leak), new_file, reused)
+        (result.map(|p| &*Box::leak(p.program)), new_file, reused)
     }
 
     /// `reuse_program` with an owned result.
@@ -982,7 +971,7 @@ impl Program {
     }
 
     // Go `p.compilerCheckerPool` (nil when the program was created with `CreateCheckerPool`).
-    pub fn compiler_checker_pool(&self) -> Option<&CheckerPoolImpl> {
+    pub fn compiler_checker_pool(&self) -> Option<&CheckerPoolImpl<'_>> {
         match self.checker_pool.get() {
             Some(ProgramCheckerPool::Compiler(pool)) => Some(pool),
             _ => None,
@@ -990,7 +979,7 @@ impl Program {
     }
 
     // The built-in pool, for the CLI's statistics; panics on a program with an external pool.
-    pub fn pool(&self) -> &CheckerPoolImpl {
+    pub fn pool(&self) -> &CheckerPoolImpl<'_> {
         self.compiler_checker_pool().expect("program uses an external checker pool")
     }
 

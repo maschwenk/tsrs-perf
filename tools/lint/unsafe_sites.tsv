@@ -171,12 +171,14 @@ crates/tsrs_compiler/src/checkerpool.rs	run_work_group	transmute	ownership		safe
 crates/tsrs_compiler/src/checkerpool.rs	thread_cpu_seconds	block	boundary	clock_gettime writes one timespec through the valid pointer.	keep	clock_gettime
 crates/tsrs_compiler/src/checkerpool.rs	thread_cpu_seconds	extern	boundary		keep	clock_gettime
 crates/tsrs_compiler/src/includeprocessor.rs	IncludeProcessor::get_reference_location	leak	ownership		safe-api-possible	owned by ordinary Rust ownership in Boshen's #638
-crates/tsrs_compiler/src/program.rs	OwnedProgram::drop	block	ownership	`new` leaked the program from a `Box`, and this owner is its only holder: every reference to it	keep	the one program free; every reference borrows the owner or is the program's own (Program::this)
-crates/tsrs_compiler/src/program.rs	OwnedProgram::new	leak	ownership		keep	the owner frees it in drop; leak() gives it up for programs that live to exit
-crates/tsrs_compiler/src/program.rs	Program::this	block	ownership	every `Program` is boxed and leaked by `OwnedProgram::new` before a method can run (`new_program`	keep	self-reference of a pinned program for its own pool and checkers; never returned
+crates/tsrs_compiler/src/program.rs	OwnedProgram::leak	leak	ownership		unknown	
+crates/tsrs_compiler/src/program.rs	Program::reuse_program	leak	ownership		unknown	
+crates/tsrs_compiler/src/program.rs	Program::this	block	logic	only initialized checker pools and joined work groups use this internal reference.	unknown	
+crates/tsrs_compiler/src/program.rs	Program::update_program	leak	ownership		unknown	
 crates/tsrs_compiler/src/program.rs	free_program	block	ownership	both functions leak the program from a `Box`, and nothing uses it afterwards (this function's contract).	safe-api-possible	a program owner type with Drop (#646 milestone 1) replaces this manual free
 crates/tsrs_compiler/src/program.rs	free_program	fn	ownership	`program` came from `new_program` / `update_program` and is not used afterwards.	safe-api-possible	a program owner type with Drop (#646 milestone 1) replaces this manual free
 crates/tsrs_compiler/src/program.rs	free_program	from_raw	ownership	both functions leak the program from a `Box`, and nothing uses it afterwards (this function's contract).	safe-api-possible	a program owner type with Drop (#646 milestone 1) replaces this manual free
+crates/tsrs_compiler/src/program.rs	new_program	leak	ownership		unknown	
 crates/tsrs_compiler/src/sharedgraph.rs	impl Send for Base	impl	logic	the base is frozen: no thread writes it after `seed` returns, and forks only read it.	keep	checker crosses threads only under its mutex / after the seed is frozen
 crates/tsrs_compiler/src/sharedgraph.rs	impl Send for SeedOut	impl	logic	the checker is handed from the seed thread, which ends, to the thread that freezes it; nothing else refers	keep	checker crosses threads only under its mutex / after the seed is frozen
 crates/tsrs_compiler/src/sharedgraph.rs	impl Sync for Base	impl	logic	as for `Send`.	keep	checker crosses threads only under its mutex / after the seed is frozen
