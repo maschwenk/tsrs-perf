@@ -3662,6 +3662,17 @@ impl Checker {
         if let Some(resolved) = self.resolved_base_constraint_of(t) {
             return resolved;
         }
+        // tsrs-only: under canonical history a constraint that a limit cut is never cached for the type, since the cut
+        // depends on the stack of whichever request came first (TanStack/router, open-history-dependence.md section
+        // 1). A cut computed from an empty stack is a function of the type, though, and requests from an empty stack
+        // reuse it, so the type is not cut again per request (notes/determinism-limit-events.md).
+        if stack.len == 0
+            && !self.top_level_cut_base_constraints.is_empty()
+            && let Some(&cut) = self.top_level_cut_base_constraints.get(&t)
+        {
+            return cut;
+        }
+        let limit_mark = self.limit_events;
         if !self.push_type_resolution(
             TypeSystemEntity::Type(t),
             TypeSystemPropertyName::ResolvedBaseConstraint,
@@ -3684,8 +3695,6 @@ impl Checker {
                 BaseConstraintStack { len: stack.len + 1, top: Some(&frame) },
             );
         } else {
-            // tsrs-only: counted (limits.rs) but cached as Go does: not caching the cut doubles --fast on a project
-            // whose constraints cut often (notes/determinism-limit-events.md).
             self.record_limit(crate::limits::LimitEvent::BaseConstraintCut);
         }
         if !self.pop_type_resolution() {
@@ -3714,11 +3723,15 @@ impl Checker {
         }
         let constraint = constraint.unwrap_or(self.no_constraint_type);
         if self.resolved_base_constraint_of(t).is_none() {
-            match t.try_as_constrained_type() {
-                Some(constrained) => constrained.resolved_base_constraint.set(Some(constraint)),
-                None => {
-                    self.structured_type_base_constraints.insert(t, constraint);
+            if !self.limit_since(limit_mark) {
+                match t.try_as_constrained_type() {
+                    Some(constrained) => constrained.resolved_base_constraint.set(Some(constraint)),
+                    None => {
+                        self.structured_type_base_constraints.insert(t, constraint);
+                    }
                 }
+            } else if stack.len == 0 {
+                self.top_level_cut_base_constraints.insert(t, constraint);
             }
         }
         constraint

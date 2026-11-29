@@ -1267,6 +1267,9 @@ pub struct Checker {
     pub(crate) object_types_without_abstract_construct_signatures: FxHashMap<P<Type>, P<Type>>,
     // Go `StructuredType.resolvedBaseConstraint` (see `resolved_base_constraint_of`).
     pub(crate) structured_type_base_constraints: FxHashMap<P<Type>, P<Type>>,
+    // tsrs-only: base constraints that a limit cut while they were computed from an empty stack, read only by requests
+    // from an empty stack (`get_resolved_base_constraint` under canonical history).
+    pub(crate) top_level_cut_base_constraints: FxHashMap<P<Type>, P<Type>>,
     // Go `ObjectType.instantiations` of object types that are not interfaces or tuples (see `ObjectType`).
     pub(crate) object_type_instantiations:
         crate::basedmap::Based<FxHashMap<P<Type>, PackedMap<CacheHashKey, P<Type>>>, P<Type>>,
@@ -1780,6 +1783,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         lazy_unaffected: FxHashMap::default(),
         object_types_without_abstract_construct_signatures: FxHashMap::default(),
         structured_type_base_constraints: FxHashMap::default(),
+        top_level_cut_base_constraints: FxHashMap::default(),
         object_type_instantiations: crate::basedmap::Based::default(),
         lazy_mapped_tables: crate::basedmap::Based::default(),
         lazy_members: tsrs_core::lazymembers::enabled(),
@@ -2327,6 +2331,7 @@ impl Checker {
                 .object_types_without_abstract_construct_signatures
                 .clone(),
             structured_type_base_constraints: base.structured_type_base_constraints.clone(),
+            top_level_cut_base_constraints: base.top_level_cut_base_constraints.clone(),
             object_type_instantiations: crate::basedmap::Based::over(
                 &base.object_type_instantiations,
             ),
