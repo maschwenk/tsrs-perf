@@ -10,18 +10,18 @@
 where the checker cuts a computation short because of how it got there, not because of what it computes. Each kind is
 recorded at its site with `Checker::record_limit` (cold, out of line; it runs only on the limit path):
 
-| kind | site | marks |
-| --- | --- | --- |
-| `TooComplex` | `report_too_complex` (TS2590) | yes |
-| `InstantiationDepth` | `instantiate_type_with_alias_worker`, stack of 100 (TS2589/TS5115) | yes |
-| `InstantiationCount` | same, 5M per expression | yes |
-| `ResolutionCycle` | `push_type_resolution` finds its target on the stack | yes |
-| `BaseConstraintCut` | `get_resolved_base_constraint`, Go's identity rule or the 50-level stop | yes |
-| `RelationOverflow` | the relater's budget (TS2859) and its 100-level backstop | yes |
-| `VarianceCycle` | `get_variances_worker` meets a computation in progress | yes |
-| `FlowDepth` | the flow walk reaches 2000 (TS2563) | yes |
-| `InferenceCycle` | inference stops at duplicate identities on both sides | no |
-| `DeeplyNested` | the relater assumes deeply nested types related | no |
+| kind | site | history dependent | marks |
+| --- | --- | --- | --- |
+| `TooComplex` | `report_too_complex` (TS2590) | yes | yes |
+| `InstantiationDepth` | `instantiate_type_with_alias_worker`, stack of 100 (TS2589/TS5115) | yes | **no** |
+| `InstantiationCount` | same, 5M per expression | yes | yes |
+| `ResolutionCycle` | `push_type_resolution` finds its target on the stack | yes | yes |
+| `BaseConstraintCut` | `get_resolved_base_constraint`, Go's identity rule or the 50-level stop | yes | yes |
+| `RelationOverflow` | the relater's budget (TS2859) and its 100-level backstop | yes | yes |
+| `VarianceCycle` | `get_variances_worker` meets a computation in progress | yes | yes |
+| `FlowDepth` | the flow walk reaches 2000 (TS2563) | yes | yes |
+| `InferenceCycle` | inference stops at duplicate identities on both sides | no | no |
+| `DeeplyNested` | the relater assumes deeply nested types related | no | no |
 
 A **marking** kind moves `Checker::limit_events()`, the cache mark. `Checker::limit_since(mark)` is true when the mark
 moved since `mark` and the history is canonical; every cache that `too_complex_since` guarded now skips its store on
@@ -30,17 +30,22 @@ which is invisible, compares the mark in both modes). Under Go's history `limit_
 caches exactly what Go caches; the counting runs in both modes. Symbol and node links still store what Go stores (see
 "Symbol-type link" below for why).
 
-`InferenceCycle` and `DeeplyNested` do not mark: their stacks belong to one inference walk or one relation check, which
-start empty, so the cut is a function of the two types and not of the caller. Both still read per-checker type ids
-(`is_deeply_nested_type` counts an occurrence only when its id is not lower than the previous one), which is a residue
-of history dependence not covered here. Both are frequent (thousands per project), and marking `InferenceCycle` would
-keep every inference result containing one out of the caches.
+`InferenceCycle` and `DeeplyNested` are recorded only. Their stacks belong to one inference walk or one relation
+check, which start empty, so the cut is a function of the two types and not of the caller. Both still read per-checker
+type ids (`is_deeply_nested_type` counts an occurrence only when its id is not lower than the previous one), which is
+a residue of history dependence not covered here. Both are frequent (thousands per project), and marking
+`InferenceCycle` would keep every inference result containing one out of the caches.
 
-The counts are readable after a check, for the certified-purity driver: `limits::total()` (marking kinds, process
-wide), `limits::count(kind)`, `limits::snapshot()`, and per checker `limit_events()`, `limit_event_counts()` and
-`limit_events_by_file()` (events charged to the file being checked when they fired). Marking kinds are added to the
-process-wide count per event; `DeeplyNested` once per checked file. `TSRS_LIMIT_EVENTS=1` prints the counts and a
-per-file summary on stderr.
+`InstantiationDepth` is history dependent but does not mark. Not caching the 99 instantiations above each depth cut
+turned conformance/recursiveMappedTypes (`Circular<T> = {[P in keyof T]: Circular<T>}`) into 5M depth cuts, 0.06 s to
+6.6 s, and a timeout in the conformance gate. Go caches the error type there and so does this branch.
+
+The counts are readable after a check, for the certified-purity driver: `limits::total()` (the history-dependent
+kinds, process wide, exact at any time), `limits::count(kind)`, `limits::snapshot()`, and per checker
+`history_limit_events()`, `limit_events()` (the cache mark), `limit_event_counts()` and `limit_events_by_file()`
+(history-dependent events charged to the file being checked when they fired). History-dependent kinds are added to the
+process-wide count per event, the record-only kinds once per checked file. `TSRS_LIMIT_EVENTS=1` prints the counts and
+a per-file summary on stderr.
 
 ## Base constraints (census step 5): three variants rejected, one narrow fix kept
 
@@ -75,21 +80,21 @@ of class A1 is any cut type that is not a type parameter.
 
 ## Measured
 
-Paired on one box, 10 alternating pairs, `--fast` at the default checker count, against 6fdd5f14; instructions are
-`--singleThreaded` `instructions:u`:
+Commit 421fba13 paired on one box against 6fdd5f14: 10 alternating pairs, `--fast` at the default checker count
+(median wall ratio); instructions are `--singleThreaded` `instructions:u` in each mode:
 
-| project | wall ratio | instructions ratio | output |
-| --- | --- | --- | --- |
-| t3code-server | 1.0006 | 0.9990 | identical |
-| vscode | 1.0015 | 0.9994 | identical |
-| mikro-orm | 1.0041 | 1.0016 | identical |
-| webpack | 0.9966 | 0.9993 | identical |
-| drizzle-orm | 1.0003 | 0.9994 | identical |
+| project | `--fast` wall ratio | `--fast` instructions | default-mode instructions | output |
+| --- | --- | --- | --- | --- |
+| t3code-server | 1.0043 | 0.9991 | 0.9991 | identical |
+| vscode | 0.9964 | 0.9994 | 0.9991 | identical |
+| mikro-orm | 0.9996 | 1.0016 | 0.9989 | identical |
+| webpack | 0.9827 | 0.9993 | 0.9992 | identical |
+| drizzle-orm | 1.0010 | 0.9993 | 0.9992 | identical |
 
 Limit events in default mode at 4 checkers (build 209d1f4c, every kind marking): t3code-server 0 cycles, 0 cuts, 8
 variance cycles, 5,387 inference cycles; vscode 12 / 0 / 96 / 8,691; mikro-orm 160 / 35,071 / 249 / 12,138; webpack
 0 / 130 / 65 / 232, 1 TS2590, 8 instantiation depth; date-fns 0 / 0 / 1 / 13; drizzle-orm 6 / 31 / 240 / 269. No
-project ran without a marking event: variance cycles fire everywhere.
+project ran without a history-dependent event: variance cycles fire everywhere.
 
 Reproduce (box, release build of each commit):
 
