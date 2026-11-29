@@ -1820,14 +1820,17 @@ pub(crate) fn is_sorted_subset(source: &[P<Type>], target: &[P<Type>]) -> bool {
 
 // checker.go:27091
 fn insert_type(c: &mut Checker, types: &[P<Type>], t: P<Type>) -> (Vec<P<Type>>, bool) {
-    if let (i, false) = tsrs_core::goslices::binary_search_func(types, &t, |&probe, &t| {
+    let (i, found) = tsrs_core::goslices::binary_search_func(types, &t, |&probe, &t| {
         compare_types(c, Some(probe), Some(t))
-    }) {
-        let mut result = types.to_vec();
+    });
+    // Not `to_vec`: `P` has a hand-written `Clone`, so std's `to_vec` clones element by element with a bounds check
+    // that PGO release builds keep, leaving the loop scalar (notes/perf-arm64-pgo-bolt.md).
+    let mut result = Vec::with_capacity(types.len() + usize::from(!found));
+    result.extend(types.iter().copied());
+    if !found {
         result.insert(i, t);
-        return (result, true);
     }
-    (types.to_vec(), false)
+    (result, !found)
 }
 
 // checker.go:27098
