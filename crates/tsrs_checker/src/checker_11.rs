@@ -2071,6 +2071,52 @@ impl Checker {
         self.get_conditional_type_instantiation_ex(t, None, mapper, for_constraint, alias)
     }
 
+    /// Find an invariant string argument witnessed by a required property. A different string
+    /// in the same interface then fails both variance and structural comparison, irrespective
+    /// of the remaining inferences. Check the witness once for the entire distribution.
+    fn conditional_string_tag(
+        &mut self,
+        root: P<ConditionalRoot>,
+        arguments: &[P<Type>],
+    ) -> Option<(P<Type>, usize, P<Type>)> {
+        let pattern = root.extends_type.get()?;
+        if !pattern.object_flags().intersects(ObjectFlags::Reference)
+            || root.node.get()?.as_conditional_type_node().false_type.kind() != Kind::NeverKeyword
+            || !self.variance_stack.is_empty()
+        {
+            return None;
+        }
+        let definition = pattern.target()?;
+        if !definition.object_flags().intersects(ObjectFlags::Interface) {
+            return None;
+        }
+        for (i, (&arg, &formal)) in self
+            .get_type_arguments(pattern)
+            .iter()
+            .zip(definition.as_interface_type().type_parameters())
+            .enumerate()
+        {
+            let Some(outer) = root.outer_type_parameters.get().iter().position(|&t| t == arg)
+            else {
+                continue;
+            };
+            let wanted = arguments[outer];
+            if wanted.flags() == TypeFlags::StringLiteral
+                && Some(arg) != root.check_type.get()
+                && !root.infer_type_parameters.get().contains(&arg)
+                && Self::get_type_parameter_modifiers(formal)
+                    .contains(ModifierFlags::In | ModifierFlags::Out)
+                && self.get_properties_of_type(definition).iter().any(|&p| {
+                    !p.flags().intersects(SymbolFlags::Optional)
+                        && self.get_type_of_symbol(p) == formal
+                })
+            {
+                return Some((definition, i, self.get_regular_type_of_literal_type(wanted)));
+            }
+        }
+        None
+    }
+
     // notes/mem-lazy.md L5: the effective mapper is combineTypeMappers(m1, mapper), which is only used to compute the
     // type arguments, so it is applied in place instead of being allocated.
     fn get_conditional_type_instantiation_ex(
@@ -2140,20 +2186,46 @@ impl Checker {
                                 });
                         }
                         let never_type = self.never_type;
-                        self.map_type_with_alias(
-                            distribution_type,
-                            |c, t| {
-                                let m = prepend_type_mapping(check_type, t, Some(new_mapper));
-                                let r = c.get_conditional_type(root, Some(m), for_constraint, None);
-                                // SAFETY: made here for this one call.
-                                unsafe { recycle_mapping(m, false) };
-                                if r == never_type {
-                                    census_nevers += 1;
-                                }
-                                r
-                            },
-                            alias,
-                        )
+                        let evaluate = |c: &mut Checker, t, nevers: &mut u64| {
+                            let m = prepend_type_mapping(check_type, t, Some(new_mapper));
+                            let r = c.get_conditional_type(root, Some(m), for_constraint, None);
+                            // SAFETY: made here for this one call.
+                            unsafe { recycle_mapping(m, false) };
+                            if r == never_type {
+                                *nevers += 1;
+                            }
+                            r
+                        };
+                        if !root.infer_type_parameters.get().is_empty()
+                            && !for_constraint
+                            && tsrs_core::fast::enabled()
+                            && !tsrs_core::compat::go_compatible_history()
+                            && let Some((definition, i, wanted)) =
+                                self.conditional_string_tag(root, &type_arguments)
+                        {
+                            self.map_type_with_alias(
+                                distribution_type,
+                                |c, t| {
+                                    if t.object_flags().intersects(ObjectFlags::Reference)
+                                        && t.target() == Some(definition)
+                                        && let Some(&actual) = c.get_type_arguments(t).get(i)
+                                        && actual.flags() == TypeFlags::StringLiteral
+                                        && c.get_regular_type_of_literal_type(actual) != wanted
+                                    {
+                                        census_nevers += 1;
+                                        return never_type;
+                                    }
+                                    evaluate(c, t, &mut census_nevers)
+                                },
+                                alias,
+                            )
+                        } else {
+                            self.map_type_with_alias(
+                                distribution_type,
+                                |c, t| evaluate(c, t, &mut census_nevers),
+                                alias,
+                            )
+                        }
                     }
                     _ => self.get_conditional_type(root, Some(new_mapper), for_constraint, alias),
                 };
