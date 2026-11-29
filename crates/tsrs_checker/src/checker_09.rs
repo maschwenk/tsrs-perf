@@ -2653,6 +2653,7 @@ impl Checker {
 
     // checker.go:19166
     pub(crate) fn report_circularity_error(&mut self, symbol: P<Symbol>) -> P<Type> {
+        self.memo_hazards = self.memo_hazards.wrapping_add(1);
         let declaration = symbol.value_declaration();
         // Check if variable has type annotation that circularly references the variable itself
         if let Some(declaration) = declaration {

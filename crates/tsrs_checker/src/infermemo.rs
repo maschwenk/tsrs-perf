@@ -1,4 +1,4 @@
-//! The inference walk memo (`TSRS_INFER_MEMO`, on by default, off under Go-compatible history; docs/DEBUGGING.md,
+//! The inference walk memo (`TSRS_INFER_MEMO`, on by default in both histories (guarded store rule, see below); docs/DEBUGGING.md,
 //! notes/perf-heavy-files-infer-memo.md).
 //!
 //! `inferTypes` walks a source type against a target type and adds candidates to the inference infos of the type
@@ -71,11 +71,10 @@ fn env_mode() -> Option<InferMemoMode> {
     })
 }
 
-/// The mode for a checker created now: the environment's; by default on, except under Go-compatible history.
+/// The mode for a checker created now: the environment's; by default on, in Go-compatible history too.
 fn infer_memo_mode() -> InferMemoMode {
     match env_mode() {
         Some(mode) => mode,
-        None if tsrs_core::compat::go_compatible_history() => InferMemoMode::Off,
         None => InferMemoMode::On,
     }
 }
@@ -277,6 +276,7 @@ impl Checker {
         // them; walked again outside it, it would count them (as for flow memo frames, FLAG_EFFECTS).
         let in_instantiation = !self.active_mappers.is_empty();
         let before = self.infer_memo_effects();
+        let hazards = self.memo_hazards;
         let steps_before = self.infer_memo.steps;
         let frame = self.flow_frame_begin();
         self.infer_from_types(n, source, target);
@@ -286,6 +286,7 @@ impl Checker {
         let hidden_reset = count_zero && self.expression_checks != expression_checks;
         let effects = in_instantiation
             || hidden_reset
+            || hazards != self.memo_hazards
             || after != before
             || flags & (crate::flowmemo::FLAG_EFFECTS | crate::flowmemo::FLAG_TYPE_CACHE) != 0;
         let tainted = !taint.is_pure() || !self.skip_direct_inference_nodes.is_empty();
@@ -331,7 +332,12 @@ impl Checker {
         source: P<Type>,
         target: P<Type>,
     ) -> bool {
-        if !self.skip_direct_inference_nodes.is_empty() {
+        if !self.skip_direct_inference_nodes.is_empty()
+            || !self.reverse_mapped_source_stack.is_empty()
+            || !self.reverse_mapped_target_stack.is_empty()
+            || self.reverse_expanding_flags != ExpandingFlags::None
+            || self.never_reductions_active != 0
+        {
             return false;
         }
         let inferences = n.inferences.borrow();

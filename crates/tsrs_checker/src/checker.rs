@@ -1174,6 +1174,15 @@ pub struct Checker {
     pub(crate) indexed_access_types: crate::basedmap::Based<PackedMap<CacheHashKey, P<Type>>>,
     /// `get_indexed_access_type_by_union_memoized` (`checker_13.rs`).
     pub(crate) indexed_access_union_memo: FxHashMap<(P<Type>, P<Type>, u32), Option<P<Type>>>,
+    /// tsrs-only: bumped by state changes that make a computation's answer depend on when it ran in a way the
+    /// inference memo does not key on: a circular resolution (`report_circularity_error`), an uncached read of a context-sensitive
+    /// parameter's type, and a reverse-mapped inference cut by expansion depth (cached as "none"). The inference memo
+    /// stores nothing computed while it moved.
+    pub(crate) memo_hazards: u32,
+    /// tsrs-only: intersections whose never-reduction (`get_reduced_type_worker`) is in progress. Inside one, a
+    /// nested computation can see the intersection as not yet reduced; the inference memo neither hits nor stores
+    /// there.
+    pub(crate) never_reductions_active: u32,
     pub(crate) template_literal_types: PackedMap<CacheHashKey, P<Type>>,
     pub(crate) string_mapping_types: FxHashMap<StringMappingKey, P<Type>>,
     pub(crate) unique_es_symbol_types: FxHashMap<P<Symbol>, P<Type>>,
@@ -1697,6 +1706,8 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         enum_nan_literal_types: FxHashMap::default(),
         indexed_access_types: crate::basedmap::Based::default(),
         indexed_access_union_memo: FxHashMap::default(),
+        memo_hazards: 0,
+        never_reductions_active: 0,
         template_literal_types: PackedMap::default(),
         string_mapping_types: FxHashMap::default(),
         unique_es_symbol_types: FxHashMap::default(),
@@ -2239,6 +2250,8 @@ impl Checker {
             node_file_cache: Vec::new(),
             last_emit_module_format: None,
             indexed_access_union_memo: FxHashMap::default(),
+            memo_hazards: 0,
+            never_reductions_active: 0,
             template_literal_types: base.template_literal_types.clone(),
             string_mapping_types: base.string_mapping_types.clone(),
             unique_es_symbol_types: base.unique_es_symbol_types.clone(),
