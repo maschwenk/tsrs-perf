@@ -240,6 +240,7 @@ Every note is listed once below by subject. The links above are suggested starti
 - [mem-per-checker-duplication](mem-per-checker-duplication.md)
 - [mem-recycle](mem-recycle.md)
 - [mem-recycle-checkers](mem-recycle-checkers.md)
+- [safety-inference-context-tail](safety-inference-context-tail.md)
 - [mem-scoped-arenas](mem-scoped-arenas.md)
 - [mem-shared-base](mem-shared-base.md)
 - [mem-use-census](mem-use-census.md)
