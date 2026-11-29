@@ -1044,10 +1044,6 @@ impl Checker {
     }
 }
 
-/// tsrs-only: nested fresh base-constraint frames (`get_resolved_base_constraint`, inner-first under canonical
-/// history). Each explores at least ten levels, so five reach Go's own safety stop of 50.
-const BASE_CONSTRAINT_FRESH_DEPTH: u32 = 5;
-
 /// Go's `stack` of `getResolvedBaseConstraint`: the recursion identities of the enclosing calls, as a list through
 /// their frames (Go appends to a slice; this needs no copy per level).
 #[derive(Clone, Copy, Default)]
@@ -3666,12 +3662,6 @@ impl Checker {
         if let Some(resolved) = self.resolved_base_constraint_of(t) {
             return resolved;
         }
-        // tsrs-only: inside a fresh frame (below), reaching a type that a frame outside it is resolving is where Go's
-        // stack would have cut: a cut, not a circularity, and not cached.
-        if self.base_constraint_fresh_depth != 0 && self.base_constraint_resolving_outside_fresh_frame(t) {
-            self.record_limit(crate::limits::LimitEvent::BaseConstraintCut);
-            return self.no_constraint_type;
-        }
         if !self.push_type_resolution(
             TypeSystemEntity::Type(t),
             TypeSystemPropertyName::ResolvedBaseConstraint,
@@ -3686,7 +3676,6 @@ impl Checker {
         // yet triggered the deeply nested limiter. We have no test cases that actually get to 50 levels of
         // nesting, so it is effectively just a safety stop.
         let identity = get_recursion_identity(self, t);
-        let limit_mark = self.limit_events;
         if stack.len < 10 || stack.len < 50 && !stack.contains(identity) {
             let simplified = self.get_simplified_type(t, false /*writing*/);
             let frame = (identity, stack);
@@ -3694,26 +3683,9 @@ impl Checker {
                 simplified,
                 BaseConstraintStack { len: stack.len + 1, top: Some(&frame) },
             );
-        } else if self.base_constraint_fresh_depth < BASE_CONSTRAINT_FRESH_DEPTH
-            && !tsrs_core::compat::go_compatible_history()
-        {
-            // tsrs-only: inner-first under canonical history (notes/determinism-limit-events.md). Where Go cuts (ten
-            // levels down, at a recursion identity already on the stack) and caches the cut for the type whatever the
-            // stack was (TanStack/router, open-history-dependence.md section 1), compute the type's own top-level
-            // answer instead: from a stack holding only this frame. Every point Go would cut at then gets the answer
-            // the type has on its own, so a result that no limit cut is the same from every entry and safe to cache.
-            // `BASE_CONSTRAINT_FRESH_DEPTH` nested fresh frames bound an infinitely expanding constraint; past it the
-            // cut is a limit event and stays out of the cache.
-            let saved_floor = self.base_constraint_fresh_floor;
-            self.base_constraint_fresh_floor = self.type_resolutions.len() - 1;
-            self.base_constraint_fresh_depth += 1;
-            let simplified = self.get_simplified_type(t, false /*writing*/);
-            let frame = (identity, BaseConstraintStack::default());
-            constraint = self
-                .compute_base_constraint(simplified, BaseConstraintStack { len: 1, top: Some(&frame) });
-            self.base_constraint_fresh_depth -= 1;
-            self.base_constraint_fresh_floor = saved_floor;
         } else {
+            // tsrs-only: counted (limits.rs) but cached as Go does: not caching the cut doubles --fast on a project
+            // whose constraints cut often (notes/determinism-limit-events.md).
             self.record_limit(crate::limits::LimitEvent::BaseConstraintCut);
         }
         if !self.pop_type_resolution() {
@@ -3741,8 +3713,7 @@ impl Checker {
             constraint = Some(self.circular_constraint_type);
         }
         let constraint = constraint.unwrap_or(self.no_constraint_type);
-        // tsrs-only: a constraint computed while a limit cut something stays out of the cache (`limit_since`).
-        if self.resolved_base_constraint_of(t).is_none() && !self.limit_since(limit_mark) {
+        if self.resolved_base_constraint_of(t).is_none() {
             match t.try_as_constrained_type() {
                 Some(constrained) => constrained.resolved_base_constraint.set(Some(constraint)),
                 None => {
@@ -3761,19 +3732,6 @@ impl Checker {
             Some(constrained) => constrained.resolved_base_constraint.get(),
             None => self.structured_type_base_constraints.get(&t).copied(),
         }
-    }
-
-    /// tsrs-only: whether a frame below the innermost fresh base-constraint frame is resolving `t`'s base constraint
-    /// (`get_resolved_base_constraint`). Read only on cache misses inside fresh frames.
-    #[cold]
-    #[inline(never)]
-    fn base_constraint_resolving_outside_fresh_frame(&self, t: P<Type>) -> bool {
-        let floor = self.base_constraint_fresh_floor.min(self.type_resolutions.len());
-        self.resolution_start < floor
-            && self.type_resolutions[self.resolution_start..floor].iter().any(|r| {
-                r.target == TypeSystemEntity::Type(t)
-                    && r.property_name == TypeSystemPropertyName::ResolvedBaseConstraint
-            })
     }
 
     // checker.go:27960
