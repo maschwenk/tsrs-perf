@@ -284,8 +284,8 @@ pub(crate) fn fingerprint(c: &mut Checker, t: P<Type>, depth: u32) -> Option<(u6
     if flags.intersects(TypeFlags::Object) {
         let of = t.object_flags();
         if of.intersects(ObjectFlags::Reference) {
-            let target = t.object_target()?;
-            let r = t.as_type_reference();
+            let target = t.data().as_object_type()?.target.get()?;
+            let r = t.data().as_type_reference()?;
             if r.node.get().is_some() {
                 return None;
             }
@@ -393,7 +393,7 @@ impl Checker {
         } else {
             match fingerprint(self, t, 0) {
                 Some((f, o)) => {
-                    let ref_target = if t.flags().intersects(TypeFlags::Object) && of.intersects(ObjectFlags::Reference) { t.object_target() } else { None };
+                    let ref_target = if t.flags().intersects(TypeFlags::Object) && of.intersects(ObjectFlags::Reference) { t.data().as_object_type().and_then(|o| o.target.get()) } else { None };
                     let dor = if let Some(s) = ref_target.and_then(|x| x.symbol()) {
                         symbol_key(self, s).1
                     } else if let Some(s) = t.alias().and_then(|a| a.symbol()) {
