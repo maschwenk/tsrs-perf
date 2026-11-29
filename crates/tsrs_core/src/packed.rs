@@ -3,9 +3,15 @@
 //! instead of at each point of use (notes/safety-packed-words.md).
 //!
 //! - `LinkHeader<T, K, D>`: an optional parent link, two small enums and two flag bits in 8 bytes. With compressed
-//!   handles these are four plain fields (the enums are stored as enums, so reading one is a narrow load with no
-//!   decode); with plain pointers (Windows) they share one word as before.
+//!   handles these are four plain fields (`FieldHeader`: the enums are stored as enums, so reading one is a narrow
+//!   load with no decode); with plain pointers (Windows) they share one word as before (`WordHeader`).
 //! - `Headed<H, T>`: one allocation holding a header followed by its payload, handed out as a `P<H>`.
+//! - `PEither<A, B>`: an optional `P<A>` or a `P<B>` in one word, the variant in a bit this module owns.
+//! - `PWord<T>`: a `P<T>` with 19 bits of the caller's above it.
+//! - `RefEither<A, B>`: an optional `&'static A` or `&'static B` in one address word, the variant kept while empty.
+//!
+//! Sites here (each with its invariant at the site): `WordHeader::link` and `decode` (plain-pointer headers only),
+//! `Headed::head_of`, `PEither::get`, `PWord::ptr`, `deref_addr` (`RefEither`), and the `PackEnum` contract.
 
 use crate::ptr::P;
 use crate::OwnedCell;
@@ -26,41 +32,46 @@ pub unsafe trait PackEnum: Copy + 'static {
 /// The two flag bits a `LinkHeader` keeps beside its fields.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HeaderFlag {
-    /// Fixed at construction (`LinkHeader::new`).
+    /// Fixed at construction (`new`).
     A,
-    /// Set later, once (`LinkHeader::mark`).
+    /// Set later, once (`mark`).
     B,
 }
 
-/// An optional link to another arena value, a `K`, a `D` and two flags: 8 bytes with compressed handles (a 4-byte
-/// link, the enums as fields, a byte of flags), 8 bytes with plain pointers (one word: the link in the low
-/// `PACK_BITS` bits, then `K`, `D` and the flags).
-///
-/// `K`, `D` and flag `A` are fixed at construction; the link and flag `B` are written through `&self` (cells).
+/// An optional link to another arena value, a `K`, a `D` and two flags, in 8 bytes: `FieldHeader` with compressed
+/// handles (the enums are fields, so reading one is a narrow load with no decode), `WordHeader` with plain pointers
+/// (Windows), where an 8-byte link leaves no room for the fields. `K`, `D` and flag `A` are fixed at construction;
+/// the link and flag `B` are written through `&self` (cells). Both forms are always compiled (and tested); only this
+/// choice depends on the build.
+#[cfg(compressed_ptrs)]
+pub type LinkHeader<T, K, D> = FieldHeader<T, K, D>;
+#[cfg(not(compressed_ptrs))]
+pub type LinkHeader<T, K, D> = WordHeader<T, K, D>;
+
+/// `LinkHeader` as four plain fields: a byte of flags and a 4-byte link with compressed handles (16 bytes with plain
+/// pointers, which is why they use `WordHeader`). No unsafe.
 ///
 /// `repr(C)` with `K` first: in a header at offset 0 of its value (`Node`), `k()` is a load at the handle's address with
 /// no offset, the same instruction count as the packed word's load and extract.
-#[cfg(compressed_ptrs)]
 #[repr(C)]
-pub struct LinkHeader<T: 'static, K: PackEnum, D: PackEnum> {
+pub struct FieldHeader<T: 'static, K: PackEnum, D: PackEnum> {
     k: K,
     d: D,
     flags: OwnedCell<u8>,
     link: OwnedCell<Option<P<T>>>,
 }
 
-#[cfg(compressed_ptrs)]
-impl<T: 'static, K: PackEnum, D: PackEnum> LinkHeader<T, K, D> {
+impl<T: 'static, K: PackEnum, D: PackEnum> FieldHeader<T, K, D> {
     const FLAG_A: u8 = 1;
     const FLAG_B: u8 = 2;
 
     #[inline]
     pub const fn new(k: K, d: D, flag_a: bool) -> Self {
-        LinkHeader {
-            link: OwnedCell::new(None),
+        FieldHeader {
             k,
             d,
             flags: OwnedCell::new(if flag_a { Self::FLAG_A } else { 0 }),
+            link: OwnedCell::new(None),
         }
     }
     #[inline]
@@ -97,28 +108,27 @@ impl<T: 'static, K: PackEnum, D: PackEnum> LinkHeader<T, K, D> {
     }
 }
 
-#[cfg(not(compressed_ptrs))]
-pub struct LinkHeader<T: 'static, K: PackEnum, D: PackEnum>(
+/// `LinkHeader` as one word: the link in the low `PACK_BITS` bits (`P::pack`), then `K`, `D` and the two flags.
+/// Fields private; only `new` writes `K` and `D`, only `set_link` writes the link.
+pub struct WordHeader<T: 'static, K: PackEnum, D: PackEnum>(
     OwnedCell<u64>,
     std::marker::PhantomData<(Option<P<T>>, K, D)>,
 );
 
-#[cfg(not(compressed_ptrs))]
-impl<T: 'static, K: PackEnum, D: PackEnum> LinkHeader<T, K, D> {
-    const LINK_MASK: u64 = (1 << crate::PACK_BITS) - 1;
+impl<T: 'static, K: PackEnum, D: PackEnum> WordHeader<T, K, D> {
     const K_SHIFT: u32 = crate::PACK_BITS;
     const D_SHIFT: u32 = Self::K_SHIFT + K::BITS;
     const FLAG_A: u64 = 1 << (Self::D_SHIFT + D::BITS);
     const FLAG_B: u64 = Self::FLAG_A << 1;
     const FITS: () = assert!(
         crate::PACK_BITS + K::BITS + D::BITS + 2 <= 64,
-        "LinkHeader: link, enums and flags do not fit in a word"
+        "WordHeader: link, enums and flags do not fit in a word"
     );
 
     #[inline]
     pub fn new(k: K, d: D, flag_a: bool) -> Self {
         let () = Self::FITS;
-        LinkHeader(
+        WordHeader(
             OwnedCell::new(
                 ((k.to_bits() as u64) << Self::K_SHIFT)
                     | ((d.to_bits() as u64) << Self::D_SHIFT)
@@ -139,16 +149,17 @@ impl<T: 'static, K: PackEnum, D: PackEnum> LinkHeader<T, K, D> {
     pub fn link(&self) -> Option<P<T>> {
         // SAFETY: the low bits are 0 or were stored by `set_link` from a live `P<T>` (`pack`); arena values are
         // never moved, and the link's owner keeps its target alive (this type's only writer of those bits).
-        unsafe { P::unpack_opt(self.0.get() & Self::LINK_MASK) }
+        unsafe { P::unpack_opt(self.0.get() & LINK_BITS) }
     }
     #[inline]
     pub fn set_link(&self, link: Option<P<T>>) {
-        self.0.set(self.0.get() & !Self::LINK_MASK | P::pack_opt(link));
+        self.0.set(self.0.get() & !LINK_BITS | P::pack_opt(link));
     }
     #[inline]
     pub fn has(&self, flag: HeaderFlag) -> bool {
         self.0.get() & Self::bit(flag) != 0
     }
+    /// Sets flag `B` (flag `A` is fixed at construction).
     #[inline]
     pub fn mark(&self) {
         self.0.set(self.0.get() | Self::FLAG_B);
@@ -162,13 +173,12 @@ impl<T: 'static, K: PackEnum, D: PackEnum> LinkHeader<T, K, D> {
     }
 }
 
-/// The `E` whose discriminant is in the low `E::BITS` bits of `w` (stored there by `LinkHeader::new`).
-#[cfg(not(compressed_ptrs))]
+/// The `E` whose discriminant is in the low `E::BITS` bits of `w` (stored there by `WordHeader::new`).
 #[inline]
 fn decode<E: PackEnum>(w: u64) -> E {
     let v = (w & ((1 << E::BITS) - 1)) as u16;
     const { assert!(matches!(std::mem::size_of::<E>(), 1 | 2)) };
-    // SAFETY: `LinkHeader::new` stored `to_bits` of an `E` here and nothing else writes these bits; by `PackEnum`'s
+    // SAFETY: `WordHeader::new` stored `to_bits` of an `E` here and nothing else writes these bits; by `PackEnum`'s
     // contract that is a discriminant of `E`, of `E`'s size (1 or 2 bytes, read from the low byte or the whole u16).
     unsafe {
         if std::mem::size_of::<E>() == 1 {

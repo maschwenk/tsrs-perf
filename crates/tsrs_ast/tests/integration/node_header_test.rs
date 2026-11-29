@@ -1,10 +1,10 @@
 // The node header (`tsrs_core::packed::LinkHeader<Node, Kind, NodeDataTag>`): every kind, a range of data tags and
-// both flags round-trip with and without a parent, in both header forms (typed fields with compressed handles; the
-// packed word with `--features tsrs_core/plain-ptrs`). Also run under Miri (compressed handles in the Miri test base):
+// both flags round-trip with and without a parent, in both header forms (`FieldHeader`, used with compressed handles,
+// and `WordHeader`, used with plain pointers), whatever the build. Also run under Miri (compressed handles in the Miri test base):
 //   cargo miri test -p tsrs_ast --test integration node_header_test::
 use tsrs_ast::generated::NodeDataTag;
 use tsrs_ast::*;
-use tsrs_core::packed::{HeaderFlag, LinkHeader};
+use tsrs_core::packed::{FieldHeader, HeaderFlag, LinkHeader, WordHeader};
 
 const TAGS: [NodeDataTag; 6] = [
     NodeDataTag::Token,
@@ -24,15 +24,8 @@ fn header_fields_round_trip() {
         let kind = Kind::from_i16(k);
         for tag in TAGS {
             for flag_a in [false, true] {
-                let h = LinkHeader::<Node, Kind, NodeDataTag>::new(kind, tag, flag_a);
-                assert!(h.k() == kind && h.d() == tag && h.has(HeaderFlag::A) == flag_a);
-                assert!(h.link().is_none() && !h.has(HeaderFlag::B));
-                h.set_link(Some(parent));
-                h.mark();
-                assert!(h.k() == kind && h.d() == tag && h.has(HeaderFlag::A) == flag_a);
-                assert!(h.link() == Some(parent) && h.has(HeaderFlag::B));
-                h.set_link(None);
-                assert!(h.link().is_none() && h.k() == kind && h.has(HeaderFlag::B));
+                check(&FieldHeader::<Node, Kind, NodeDataTag>::new(kind, tag, flag_a), kind, tag, flag_a, parent);
+                check(&WordHeader::<Node, Kind, NodeDataTag>::new(kind, tag, flag_a), kind, tag, flag_a, parent);
             }
         }
     }
@@ -72,4 +65,57 @@ fn nodes_keep_kind_tag_parent_and_rare_tail() {
     assert!(arg.has_trailing_comma_marker() && !targ.has_trailing_comma_marker());
     assert_eq!(arg.kind(), Kind::Identifier);
     assert_eq!(arg.as_identifier().text(), "arg");
+}
+
+/// The header operations both forms share, so one check covers `FieldHeader` and `WordHeader`.
+trait Header {
+    fn k(&self) -> Kind;
+    fn d(&self) -> NodeDataTag;
+    fn has(&self, flag: HeaderFlag) -> bool;
+    fn link(&self) -> Option<tsrs_core::P<Node>>;
+    fn set_link(&self, link: Option<tsrs_core::P<Node>>);
+    fn mark(&self);
+}
+
+macro_rules! header {
+    ($t:ty) => {
+        impl Header for $t {
+            fn k(&self) -> Kind {
+                <$t>::k(self)
+            }
+            fn d(&self) -> NodeDataTag {
+                <$t>::d(self)
+            }
+            fn has(&self, flag: HeaderFlag) -> bool {
+                <$t>::has(self, flag)
+            }
+            fn link(&self) -> Option<tsrs_core::P<Node>> {
+                <$t>::link(self)
+            }
+            fn set_link(&self, link: Option<tsrs_core::P<Node>>) {
+                <$t>::set_link(self, link)
+            }
+            fn mark(&self) {
+                <$t>::mark(self)
+            }
+        }
+    };
+}
+header!(FieldHeader<Node, Kind, NodeDataTag>);
+header!(WordHeader<Node, Kind, NodeDataTag>);
+
+fn check(h: &impl Header, kind: Kind, tag: NodeDataTag, flag_a: bool, parent: tsrs_core::P<Node>) {
+    assert!(h.k() == kind && h.d() == tag && h.has(HeaderFlag::A) == flag_a);
+    assert!(h.link().is_none() && !h.has(HeaderFlag::B));
+    h.set_link(Some(parent));
+    h.mark();
+    assert!(h.k() == kind && h.d() == tag && h.has(HeaderFlag::A) == flag_a);
+    assert!(h.link() == Some(parent) && h.has(HeaderFlag::B));
+    h.set_link(None);
+    assert!(h.link().is_none() && h.k() == kind && h.has(HeaderFlag::B));
+}
+
+#[test]
+fn node_uses_the_build_s_header_form() {
+    assert_eq!(std::mem::size_of::<LinkHeader<Node, Kind, NodeDataTag>>(), 8);
 }
