@@ -16,6 +16,7 @@
 //! object.
 
 use std::cell::{Cell, RefCell};
+use std::mem::ManuallyDrop;
 
 use crate::P;
 
@@ -46,31 +47,29 @@ impl<T> Reuse for RefCell<T> {
 }
 
 /// A per-thread free list of `T` objects for `take` to reset and hand out again (see the module docs).
+///
+/// Meant for a `thread_local!` static, which lives as long as its thread: the list of handles is not freed with the
+/// pool (`ManuallyDrop`), so the pool has no destructor and the thread-local access needs no registration check.
 pub struct Pool<T: 'static> {
     /// `arena_serial` of the allocation target the handles in `free` were given under (0: none yet).
     arena: Cell<u64>,
-    free: RefCell<Vec<P<T>>>,
+    free: RefCell<ManuallyDrop<Vec<P<T>>>>,
 }
 
 impl<T: Reuse + 'static> Pool<T> {
     pub const fn new() -> Pool<T> {
-        Pool { arena: Cell::new(0), free: RefCell::new(Vec::new()) }
+        Pool { arena: Cell::new(0), free: RefCell::new(ManuallyDrop::new(Vec::new())) }
     }
 
     /// A `P<T>` holding `value`: a pooled object reset to it, or a new arena object.
     #[inline]
     pub fn take(&self, value: T) -> P<T> {
-        // The arena check only when there is something to reuse: most takes find the pool empty.
-        let pooled = {
-            let mut free = self.free.borrow_mut();
-            match free.last() {
-                Some(_) if self.arena.get() == crate::ptr::arena_serial() => free.pop(),
-                _ => None,
+        if self.arena.get() == crate::ptr::arena_serial() {
+            let pooled = self.free.borrow_mut().pop();
+            if let Some(p) = pooled {
+                p.reuse(value);
+                return p;
             }
-        };
-        if let Some(p) = pooled {
-            p.reuse(value);
-            return p;
         }
         P::new(value)
     }
