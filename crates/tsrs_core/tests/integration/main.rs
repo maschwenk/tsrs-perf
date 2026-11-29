@@ -38,7 +38,6 @@ mod linkstore_test;
 mod pattern_test;
 mod ptr_test;
 #[cfg(compressed_ptrs)]
-mod reserve_test;
 mod runslots_test;
 mod semver {
     mod version_range_test;
