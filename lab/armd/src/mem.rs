@@ -15,13 +15,13 @@ const RESERVE: usize = 1 << (32 + UNIT_SHIFT);
 /// Longest row (bytes) or slice (`u16::MAX` elements of at most 8 bytes) past the last id.
 const SLACK: usize = 1 << 20;
 const CHUNK: usize = if cfg!(miri) { 32 << 10 } else { 1 << 20 };
-/// The Miri test base's size (8 MiB): chunks are handed out below it.
-const MIRI_RESERVE_LIMIT: usize = 8 << 20;
+/// The Miri test base's size (1 MiB): chunks are handed out below it.
+const MIRI_RESERVE_LIMIT: usize = 1 << 20;
 const FIRST: usize = CHUNK;
 #[cfg(not(miri))]
 const BASE_ADDR: usize = 0x4001_0000_0000;
 #[cfg(miri)]
-const MIRI_RESERVE: usize = 8 << 20;
+const MIRI_RESERVE: usize = 1 << 20;
 #[cfg(miri)]
 static MIRI_BASE: std::sync::atomic::AtomicPtr<u8> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
