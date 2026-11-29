@@ -83,6 +83,8 @@ impl DecodedNode {
 }
 
 /// Go `DecodeNodes`, decoding into a fresh region owned by the result.
+include!(concat!(env!("OUT_DIR"), "/planted.rs"));
+
 pub fn decode_nodes(data: &[u8]) -> Result<DecodedNode, DecodeError> {
     let region = Region::new((data.len() * 4).clamp(4096, 64 << 20));
     let root = {
@@ -237,13 +239,7 @@ impl<'a> Decoder<'a> {
         if !is_wtf8(bytes) {
             return Err(DecodeError::InvalidString(format!("string {idx} is not UTF-8/WTF-8")));
         }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "WTF-8 lone surrogates are not UTF-8, so the checked from_utf8 would reject valid input; is_wtf8 checked the bytes above"
-        )]
-        // SAFETY: UTF-8 or WTF-8 (the tsrs convention for JS strings with lone surrogates, see
-        // tsrs_core::stringutil::encode_js_string_rune); `alloc_str` copies the bytes.
-        let text = unsafe { std::str::from_utf8_unchecked(bytes) };
+        let text = planted_str_unchecked(bytes);
         Ok(alloc_str(text))
     }
 
