@@ -63,6 +63,25 @@ No project had a faster paired median. The 1.0% mean movement falls inside the s
 
 In default mode the two compilers returned identical bytes in every timed pair. The shared table is disabled in that mode, while the extra word remains in each allocated type. Across the five projects the paired peak RSS was 1.013× baseline and instructions were 1.002× baseline. The paired median wall-time multiples, in the same project order as the table, were 0.991×, 0.992×, 0.992×, 0.996× and 1.045× baseline speed. The five-project geometric mean was 1.003×. This trial gives no mechanism for attributing the last project's timing to reuse.
 
+The CI-profile shared-table build passed all 13,700 active diagnostic baselines in each of the Go and canonical checker histories. The full baseline run also passed every active type, symbol, emit and map comparison. It passed all 86 fast-mode regression fixtures. Its server passed all 4,149 active fourslash groups against the pinned Go harness, with 413 skipped. On rxjs, the sharing build had the same 19 differing configurations out of 20 as the original compiler. It matched the original t3code-server output in 20 of 20 unseeded runs at 32 checkers.
+
+An independent replay tested whether making exact operand certificates cheaper would unlock the remaining repeated work. A checker recorded a structural key only after reaching a definitive answer under the existing purity checks. Another checker that found this key before starting its own comparison counted all recursive relation calls made until that comparison returned. It always computed the answer locally. This deliberately gives credit for every matching hash, including operands the shared table cannot certify. In two 16-checker runs it credited 0.14% of all recursive relation calls on t3code-server, 0.10% on MikroORM, 1.49–1.50% on VS Code, 3.32–3.52% on LobeHub and 0.12–0.13% on a large private monorepo. This measures calls and their nesting. The time spent inside individual calls varies.
+
+The final sharing trial used the merged-declaration names. Its exact certificates could compare merged binders by every declaration and binder role, a class's own `this` parameter by its declaring type, and a deferred reference without a mapper by its syntax node and target. It also allowed deeper certificates. On the same replay, the fractions of recursive calls covered were 0.22%, 0.18%, 2.01%, 3.35% and 0.22% in table order. The active table reused an answer for 0.21% of outermost misses on a large private monorepo, up from 0.14%. The independently recomputed sample found zero disagreements, and both the active and replay runs preserved full output on all five projects.
+
+The first timed build of the wider table gave fast-mode speeds of 0.988×, 0.975×, 0.982×, 0.982× and 0.975× in table order. Their geometric mean was 0.980×, with 0.62% more retired instructions and 2.81% more peak RSS. Default-mode mean speed was 0.985× with 0.17% more instructions and 1.27% more peak RSS. The baseline built at the wider trial's checkout path was byte-identical to the original baseline executable. All five timed projects returned identical output in both modes, and all five matched the pinned Go compiler in default mode. Both checker histories passed all 13,700 diagnostic baselines, all 86 regression fixtures passed, and 4,149 fourslash groups passed. As in the first sharing trial, 19 of 20 rxjs configurations differed and the t3code-server check passed all 20 unseeded runs at 32 checkers.
+
+The final fork build includes the source-lint and Clippy fixes. A new three-pair fast-mode run on the same box produced the following results. Each timed pair matched the baseline's complete output.
+
+| 16 checkers, final sharing build | Speed versus baseline | Retired instructions | Peak RSS |
+| --- | ---: | ---: | ---: |
+| t3code-server | 0.994× | +0.62% | +2.20% |
+| MikroORM | 0.976× | +0.77% | +2.97% |
+| VS Code | 0.973× | +0.84% | +4.32% |
+| LobeHub | 0.987× | +0.76% | +2.33% |
+| A large private monorepo | 0.982× | +0.91% | +3.07% |
+| Five-project geometric mean | **0.982×** | **+0.78%** | **+2.97%** |
+
 ## Recursion and diagnostic wording
 
 The original guard treats larger checker-local type numbers as evidence of newer, deeper instantiations. The trial saved the height of each named constructor tree in padding in the 32-byte type header. A named parent gets one more than its deepest named child, with saturation. An unnamed type has height zero. Consecutive occurrences of the same recursion origin compare the tuple of height and structural name. The first occurrence marks the beginning of a sequence. Only subsequent nondecreasing steps count toward the depth limit. The trial also removes the flag recording whether the first request for an eager generic reference came from a type annotation. Default mode keeps the original guard and flag.
@@ -83,7 +102,7 @@ Ordering cross-file declaration ties and the property lists used in diagnostics 
 
 Removing the written-reference pass produced the same rxjs reference and the same 20 of 20 stable configurations. Both versions returned the original t3code-server output in 20 of 20 unseeded 32-checker runs. Both passed 83 of 86 fast regression fixtures. In addition to the changed recursion explanation, ordering changed which properties appeared before diagnostic truncation in two unique-symbol fixtures. The smaller variant still changed fast-mode output on MikroORM and a large private monorepo.
 
-Reconsider sharing if a workload census can attribute significant baseline instructions to repeated comparisons whose exact operands and independently computed answers are available. Counting every relation between named types overstates this opportunity. For determinism, a viable rule has to reproduce the intended annotation and property order as well as stop thread schedules from changing it. The branch keeps the shared table as the measured prototype. The recursion and formatting trials are available from the revisions below.
+Reconsider sharing if a workload census can attribute significant baseline instructions to repeated comparisons whose exact operands and independently computed answers are available. The current writer rejects a comparison as soon as it reads a local answer of unknown provenance. A next experiment could count the instructions recoverable if a local answer carried a record that its own inputs and dependencies were definitive. Counting every relation between named types overstates this opportunity. For determinism, a viable rule has to reproduce the intended annotation and property order as well as stop thread schedules from changing it. The branch keeps the shared table as the measured prototype. The recursion and formatting trials are available from the revisions below.
 
 ## Reproducing the comparison
 
