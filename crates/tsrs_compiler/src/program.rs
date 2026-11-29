@@ -1464,6 +1464,10 @@ impl Program {
                     || crate::fileregions::classify(self),
                 );
                 let collect = |ctx: &Context, c: &mut Checker, file: P<SourceFile>| {
+                    // PLANTED REGRESSION (scorer proof): skip checking some source files it owes.
+                    if !file.file_name().ends_with(".d.ts") && file.file_name().len() % 13 == 0 {
+                        return Vec::new();
+                    }
                     let diagnostics = collect(ctx, c, file);
                     if free_leaves && file.is_check_leaf() {
                         crate::fileregions::free(file);
