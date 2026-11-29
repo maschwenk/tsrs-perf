@@ -225,8 +225,9 @@ anything that writes (mutation testing, scripts that create files) uses the disp
 
 ## Arena recycling checks
 
-`TSRS_ARENA_POISON=1` fills freed arena blocks, rewound ranges and released regions with poison and keeps their
-memory mapped. Run the recycling and language-server lifetime regressions after changes to arena ownership:
+`TSRS_ARENA_POISON=1` fills rewound ranges and released regions with poison and keeps their memory mapped, and
+turns off the reuse of recycled objects (`tsrs_core::Pool`), so a handle kept past its creator's recycling keeps
+reading its old object. Run the recycling and language-server lifetime regressions after changes to arena ownership:
 
 ```sh
 cargo build --profile dev -p tsrs_cli -p tsrs_testrunner

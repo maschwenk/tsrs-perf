@@ -80,8 +80,10 @@ clippy cannot express:
   function's own reference parameter (`x: &T`, `x: &[T]`, `self` of a `&self` method) fails. A reference parameter is
   a protected borrow for the whole call (`noalias readonly`), so writing the free-list link into it is undefined
   behaviour; LLVM deleted that write in `panic = "abort"` builds and every such build crashed
-  (`notes/fix-arena-recycle-uaf.md`). Take the block as a `P<T>`, an address or a raw slice (`*const [T]`). No
-  baseline. The arena tests in `.github/workflows/miri.yml` use Miri for the forms a source check cannot see.
+  (`notes/fix-arena-recycle-uaf.md`). Those frees no longer exist: recycled objects are reset in place through
+  `tsrs_core::Pool` (`notes/mem-safe-recycle.md`), so the check only guards against their return. No baseline. The
+  arena tests in `.github/workflows/miri.yml` run the pooled path under Miri, including a reuse under a live
+  reference parameter.
 - **Every `unsafe` site and lifetime escape.** `tools/lint/unsafe_sites.tsv` lists each `unsafe` block, `unsafe fn`,
   `unsafe impl`, `unsafe extern`, `Box::leak`, `Box::from_raw`, `mem::forget`, `transmute` and `assume_static`
   (498 on 2026-10-21), keyed by file, enclosing item, kind and the first line of its `SAFETY` comment (not by line
