@@ -1272,9 +1272,9 @@ function genNodeDataEnum() {
 }
 
 // One match arm over `self.data_tag()`; `d.` in `expr` stands for the node's data struct.
-function arm(name: string, expr: string): string {
+function arm(name: string, expr: string, payload = "payload"): string {
     if (isEmptyLayout(layouts.get(name)!)) return `            NodeDataTag::${name} => ${expr},`;
-    return `            NodeDataTag::${name} => ${expr.replace(/\bd\./g, `self.payload::<${name}>().`)},`;
+    return `            NodeDataTag::${name} => ${expr.replace(/\bd\./g, `self.${payload}::<${name}>().`)},`;
 }
 
 function genNodeImpl() {
@@ -1421,18 +1421,26 @@ function genNodeImpl() {
         ["template_literal_like_data", "TemplateLiteralLikeNodeBase"],
     ];
     for (const [fn, base] of baseAccessors) {
-        w(`    ${fn === "flow_node_base" ? "pub(crate)" : "pub"} fn ${fn}(&self) -> Option<&'static ${base}> {`);
-        const entries: [string, string][] = [];
+        w(`    ${fn === "flow_node_base" ? "pub(crate)" : "pub"} fn ${fn}(&self) -> Option<&${base}> {`);
+        const fields: [string, string][] = [];
         for (const n of nodes) {
             if (HAND_WRITTEN_DATA.has(n.name)) continue;
-            const p = basePath(layouts.get(n.name)!, base);
-            if (p) entries.push([n.name, `std::mem::offset_of!(NodeAlloc<${n.name}>, data.${p})`]);
+            const path = basePath(layouts.get(n.name)!, base);
+            if (path) fields.push([n.name, path]);
         }
-        offsetTable(entries);
-        w(`        if offset == 0 { return None; }`);
-        w(`        // SAFETY: the tag selects the concrete allocation and its embedded ${base}. Both`);
-        w(`        // allocation forms have the same data offset, and the arena keeps the field alive.`);
-        w(`        Some(unsafe { tsrs_core::ptr::arena_neighbor(self, offset as isize) })`);
+        // Declaration lookup is hot during checking. Keep its existing offset table.
+        if (fn === "declaration_data") {
+            offsetTable(fields.map(([name, path]) => [name, `std::mem::offset_of!(NodeAlloc<${name}>, data.${path})`]));
+            w(`        if offset == 0 { return None; }`);
+            w(`        // SAFETY: the tag selects the concrete allocation and its embedded ${base}. Both`);
+            w(`        // allocation forms have the same data offset, and the arena keeps the field alive.`);
+            w(`        Some(unsafe { tsrs_core::ptr::arena_neighbor(self, offset as isize) })`);
+        } else {
+            w(`        match self.data_tag() {`);
+            for (const [name, path] of fields) w(arm(name, `Some(&d.${path})`, "borrow_payload"));
+            w(`            _ => None,`);
+            w(`        }`);
+        }
         w(`    }`);
         w();
     }

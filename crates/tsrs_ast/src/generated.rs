@@ -8230,113 +8230,136 @@ impl Node {
         }
     }
 
-    pub(crate) fn flow_node_base(&self) -> Option<&'static FlowNodeBase> {
-        const OFFSETS: [usize; 194] = {
-            let mut offsets = [0; 194];
-            offsets[NodeDataTag::QualifiedName as usize] =
-                std::mem::offset_of!(NodeAlloc<QualifiedName>, data.flow_node_base);
-            offsets[NodeDataTag::EmptyStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<EmptyStatement>, data.flow_node_base);
-            offsets[NodeDataTag::IfStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<IfStatement>, data.flow_node_base);
-            offsets[NodeDataTag::DoStatement as usize] = std::mem::offset_of!(
-                NodeAlloc<DoStatement>,
-                data.iteration_statement_base.flow_node_base
-            );
-            offsets[NodeDataTag::WhileStatement as usize] = std::mem::offset_of!(
-                NodeAlloc<WhileStatement>,
-                data.iteration_statement_base.flow_node_base
-            );
-            offsets[NodeDataTag::ForStatement as usize] = std::mem::offset_of!(
-                NodeAlloc<ForStatement>,
-                data.iteration_statement_base.flow_node_base
-            );
-            offsets[NodeDataTag::ForInOrOfStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<ForInOrOfStatement>, data.flow_node_base);
-            offsets[NodeDataTag::BreakStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<BreakStatement>, data.flow_node_base);
-            offsets[NodeDataTag::ContinueStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<ContinueStatement>, data.flow_node_base);
-            offsets[NodeDataTag::ReturnStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<ReturnStatement>, data.flow_node_base);
-            offsets[NodeDataTag::WithStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<WithStatement>, data.flow_node_base);
-            offsets[NodeDataTag::SwitchStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<SwitchStatement>, data.flow_node_base);
-            offsets[NodeDataTag::ThrowStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<ThrowStatement>, data.flow_node_base);
-            offsets[NodeDataTag::TryStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<TryStatement>, data.flow_node_base);
-            offsets[NodeDataTag::DebuggerStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<DebuggerStatement>, data.flow_node_base);
-            offsets[NodeDataTag::LabeledStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<LabeledStatement>, data.flow_node_base);
-            offsets[NodeDataTag::ExpressionStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<ExpressionStatement>, data.flow_node_base);
-            offsets[NodeDataTag::Block as usize] =
-                std::mem::offset_of!(NodeAlloc<Block>, data.flow_node_base);
-            offsets[NodeDataTag::VariableStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<VariableStatement>, data.flow_node_base);
-            offsets[NodeDataTag::BindingElement as usize] =
-                std::mem::offset_of!(NodeAlloc<BindingElement>, data.flow_node_base);
-            offsets[NodeDataTag::MissingDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<MissingDeclaration>, data.flow_node_base);
-            offsets[NodeDataTag::FunctionDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<FunctionDeclaration>, data.flow_node_base);
-            offsets[NodeDataTag::ClassDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<ClassDeclaration>, data.flow_node_base);
-            offsets[NodeDataTag::InterfaceDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<InterfaceDeclaration>, data.flow_node_base);
-            offsets[NodeDataTag::TypeAliasDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<TypeAliasDeclaration>, data.flow_node_base);
-            offsets[NodeDataTag::EnumDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<EnumDeclaration>, data.flow_node_base);
-            offsets[NodeDataTag::ModuleBlock as usize] =
-                std::mem::offset_of!(NodeAlloc<ModuleBlock>, data.flow_node_base);
-            offsets[NodeDataTag::NotEmittedStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<NotEmittedStatement>, data.flow_node_base);
-            offsets[NodeDataTag::ImportDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<ImportDeclaration>, data.flow_node_base);
-            offsets[NodeDataTag::ExportAssignment as usize] =
-                std::mem::offset_of!(NodeAlloc<ExportAssignment>, data.flow_node_base);
-            offsets[NodeDataTag::NamespaceExportDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<NamespaceExportDeclaration>, data.flow_node_base);
-            offsets[NodeDataTag::GetAccessorDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<GetAccessorDeclaration>, data.flow_node_base);
-            offsets[NodeDataTag::SetAccessorDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<SetAccessorDeclaration>, data.flow_node_base);
-            offsets[NodeDataTag::MethodDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<MethodDeclaration>, data.flow_node_base);
-            offsets[NodeDataTag::KeywordExpression as usize] =
-                std::mem::offset_of!(NodeAlloc<KeywordExpression>, data.flow_node_base);
-            offsets[NodeDataTag::ArrowFunction as usize] =
-                std::mem::offset_of!(NodeAlloc<ArrowFunction>, data.flow_node_base);
-            offsets[NodeDataTag::FunctionExpression as usize] =
-                std::mem::offset_of!(NodeAlloc<FunctionExpression>, data.flow_node_base);
-            offsets[NodeDataTag::PropertyAccessExpression as usize] =
-                std::mem::offset_of!(NodeAlloc<PropertyAccessExpression>, data.flow_node_base);
-            offsets[NodeDataTag::ElementAccessExpression as usize] =
-                std::mem::offset_of!(NodeAlloc<ElementAccessExpression>, data.flow_node_base);
-            offsets[NodeDataTag::MetaProperty as usize] =
-                std::mem::offset_of!(NodeAlloc<MetaProperty>, data.flow_node_base);
-            offsets[NodeDataTag::ModuleDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<ModuleDeclaration>, data.flow_node_base);
-            offsets[NodeDataTag::ImportEqualsDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<ImportEqualsDeclaration>, data.flow_node_base);
-            offsets[NodeDataTag::ExportDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<ExportDeclaration>, data.flow_node_base);
-            offsets
-        };
-        let offset = OFFSETS[self.data_tag() as usize];
-        if offset == 0 {
-            return None;
+    pub(crate) fn flow_node_base(&self) -> Option<&FlowNodeBase> {
+        match self.data_tag() {
+            NodeDataTag::QualifiedName => {
+                Some(&self.borrow_payload::<QualifiedName>().flow_node_base)
+            }
+            NodeDataTag::EmptyStatement => {
+                Some(&self.borrow_payload::<EmptyStatement>().flow_node_base)
+            }
+            NodeDataTag::IfStatement => Some(&self.borrow_payload::<IfStatement>().flow_node_base),
+            NodeDataTag::DoStatement => {
+                Some(&self.borrow_payload::<DoStatement>().iteration_statement_base.flow_node_base)
+            }
+            NodeDataTag::WhileStatement => Some(
+                &self.borrow_payload::<WhileStatement>().iteration_statement_base.flow_node_base,
+            ),
+            NodeDataTag::ForStatement => {
+                Some(&self.borrow_payload::<ForStatement>().iteration_statement_base.flow_node_base)
+            }
+            NodeDataTag::ForInOrOfStatement => {
+                Some(&self.borrow_payload::<ForInOrOfStatement>().flow_node_base)
+            }
+            NodeDataTag::BreakStatement => {
+                Some(&self.borrow_payload::<BreakStatement>().flow_node_base)
+            }
+            NodeDataTag::ContinueStatement => {
+                Some(&self.borrow_payload::<ContinueStatement>().flow_node_base)
+            }
+            NodeDataTag::ReturnStatement => {
+                Some(&self.borrow_payload::<ReturnStatement>().flow_node_base)
+            }
+            NodeDataTag::WithStatement => {
+                Some(&self.borrow_payload::<WithStatement>().flow_node_base)
+            }
+            NodeDataTag::SwitchStatement => {
+                Some(&self.borrow_payload::<SwitchStatement>().flow_node_base)
+            }
+            NodeDataTag::ThrowStatement => {
+                Some(&self.borrow_payload::<ThrowStatement>().flow_node_base)
+            }
+            NodeDataTag::TryStatement => {
+                Some(&self.borrow_payload::<TryStatement>().flow_node_base)
+            }
+            NodeDataTag::DebuggerStatement => {
+                Some(&self.borrow_payload::<DebuggerStatement>().flow_node_base)
+            }
+            NodeDataTag::LabeledStatement => {
+                Some(&self.borrow_payload::<LabeledStatement>().flow_node_base)
+            }
+            NodeDataTag::ExpressionStatement => {
+                Some(&self.borrow_payload::<ExpressionStatement>().flow_node_base)
+            }
+            NodeDataTag::Block => Some(&self.borrow_payload::<Block>().flow_node_base),
+            NodeDataTag::VariableStatement => {
+                Some(&self.borrow_payload::<VariableStatement>().flow_node_base)
+            }
+            NodeDataTag::BindingElement => {
+                Some(&self.borrow_payload::<BindingElement>().flow_node_base)
+            }
+            NodeDataTag::MissingDeclaration => {
+                Some(&self.borrow_payload::<MissingDeclaration>().flow_node_base)
+            }
+            NodeDataTag::FunctionDeclaration => {
+                Some(&self.borrow_payload::<FunctionDeclaration>().flow_node_base)
+            }
+            NodeDataTag::ClassDeclaration => {
+                Some(&self.borrow_payload::<ClassDeclaration>().flow_node_base)
+            }
+            NodeDataTag::InterfaceDeclaration => {
+                Some(&self.borrow_payload::<InterfaceDeclaration>().flow_node_base)
+            }
+            NodeDataTag::TypeAliasDeclaration => {
+                Some(&self.borrow_payload::<TypeAliasDeclaration>().flow_node_base)
+            }
+            NodeDataTag::EnumDeclaration => {
+                Some(&self.borrow_payload::<EnumDeclaration>().flow_node_base)
+            }
+            NodeDataTag::ModuleBlock => Some(&self.borrow_payload::<ModuleBlock>().flow_node_base),
+            NodeDataTag::NotEmittedStatement => {
+                Some(&self.borrow_payload::<NotEmittedStatement>().flow_node_base)
+            }
+            NodeDataTag::ImportDeclaration => {
+                Some(&self.borrow_payload::<ImportDeclaration>().flow_node_base)
+            }
+            NodeDataTag::ExportAssignment => {
+                Some(&self.borrow_payload::<ExportAssignment>().flow_node_base)
+            }
+            NodeDataTag::NamespaceExportDeclaration => {
+                Some(&self.borrow_payload::<NamespaceExportDeclaration>().flow_node_base)
+            }
+            NodeDataTag::GetAccessorDeclaration => {
+                Some(&self.borrow_payload::<GetAccessorDeclaration>().flow_node_base)
+            }
+            NodeDataTag::SetAccessorDeclaration => {
+                Some(&self.borrow_payload::<SetAccessorDeclaration>().flow_node_base)
+            }
+            NodeDataTag::MethodDeclaration => {
+                Some(&self.borrow_payload::<MethodDeclaration>().flow_node_base)
+            }
+            NodeDataTag::KeywordExpression => {
+                Some(&self.borrow_payload::<KeywordExpression>().flow_node_base)
+            }
+            NodeDataTag::ArrowFunction => {
+                Some(&self.borrow_payload::<ArrowFunction>().flow_node_base)
+            }
+            NodeDataTag::FunctionExpression => {
+                Some(&self.borrow_payload::<FunctionExpression>().flow_node_base)
+            }
+            NodeDataTag::PropertyAccessExpression => {
+                Some(&self.borrow_payload::<PropertyAccessExpression>().flow_node_base)
+            }
+            NodeDataTag::ElementAccessExpression => {
+                Some(&self.borrow_payload::<ElementAccessExpression>().flow_node_base)
+            }
+            NodeDataTag::MetaProperty => {
+                Some(&self.borrow_payload::<MetaProperty>().flow_node_base)
+            }
+            NodeDataTag::ModuleDeclaration => {
+                Some(&self.borrow_payload::<ModuleDeclaration>().flow_node_base)
+            }
+            NodeDataTag::ImportEqualsDeclaration => {
+                Some(&self.borrow_payload::<ImportEqualsDeclaration>().flow_node_base)
+            }
+            NodeDataTag::ExportDeclaration => {
+                Some(&self.borrow_payload::<ExportDeclaration>().flow_node_base)
+            }
+            _ => None,
         }
-        // SAFETY: the tag selects the concrete allocation and its embedded FlowNodeBase. Both
-        // allocation forms have the same data offset, and the arena keeps the field alive.
-        Some(unsafe { tsrs_core::ptr::arena_neighbor(self, offset as isize) })
     }
 
-    pub fn declaration_data(&self) -> Option<&'static DeclarationBase> {
+    pub fn declaration_data(&self) -> Option<&DeclarationBase> {
         const OFFSETS: [usize; 194] = {
             let mut offsets = [0; 194];
             offsets[NodeDataTag::VariableDeclaration as usize] =
@@ -8468,314 +8491,321 @@ impl Node {
         Some(unsafe { tsrs_core::ptr::arena_neighbor(self, offset as isize) })
     }
 
-    pub fn exportable_data(&self) -> Option<&'static ExportableBase> {
-        const OFFSETS: [usize; 194] = {
-            let mut offsets = [0; 194];
-            offsets[NodeDataTag::VariableDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<VariableDeclaration>, data.exportable_base);
-            offsets[NodeDataTag::BindingElement as usize] =
-                std::mem::offset_of!(NodeAlloc<BindingElement>, data.exportable_base);
-            offsets[NodeDataTag::FunctionDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<FunctionDeclaration>, data.exportable_base);
-            offsets[NodeDataTag::ClassDeclaration as usize] = std::mem::offset_of!(
-                NodeAlloc<ClassDeclaration>,
-                data.class_like_base.exportable_base
-            );
-            offsets[NodeDataTag::ClassExpression as usize] = std::mem::offset_of!(
-                NodeAlloc<ClassExpression>,
-                data.class_like_base.exportable_base
-            );
-            offsets[NodeDataTag::InterfaceDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<InterfaceDeclaration>, data.exportable_base);
-            offsets[NodeDataTag::TypeAliasDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<TypeAliasDeclaration>, data.exportable_base);
-            offsets[NodeDataTag::EnumDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<EnumDeclaration>, data.exportable_base);
-            offsets[NodeDataTag::NamespaceImport as usize] =
-                std::mem::offset_of!(NodeAlloc<NamespaceImport>, data.exportable_base);
-            offsets[NodeDataTag::ExportSpecifier as usize] =
-                std::mem::offset_of!(NodeAlloc<ExportSpecifier>, data.exportable_base);
-            offsets[NodeDataTag::ModuleDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<ModuleDeclaration>, data.exportable_base);
-            offsets[NodeDataTag::ImportEqualsDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<ImportEqualsDeclaration>, data.exportable_base);
-            offsets[NodeDataTag::ImportClause as usize] =
-                std::mem::offset_of!(NodeAlloc<ImportClause>, data.exportable_base);
-            offsets[NodeDataTag::ImportSpecifier as usize] =
-                std::mem::offset_of!(NodeAlloc<ImportSpecifier>, data.exportable_base);
-            offsets
-        };
-        let offset = OFFSETS[self.data_tag() as usize];
-        if offset == 0 {
-            return None;
+    pub fn exportable_data(&self) -> Option<&ExportableBase> {
+        match self.data_tag() {
+            NodeDataTag::VariableDeclaration => {
+                Some(&self.borrow_payload::<VariableDeclaration>().exportable_base)
+            }
+            NodeDataTag::BindingElement => {
+                Some(&self.borrow_payload::<BindingElement>().exportable_base)
+            }
+            NodeDataTag::FunctionDeclaration => {
+                Some(&self.borrow_payload::<FunctionDeclaration>().exportable_base)
+            }
+            NodeDataTag::ClassDeclaration => {
+                Some(&self.borrow_payload::<ClassDeclaration>().class_like_base.exportable_base)
+            }
+            NodeDataTag::ClassExpression => {
+                Some(&self.borrow_payload::<ClassExpression>().class_like_base.exportable_base)
+            }
+            NodeDataTag::InterfaceDeclaration => {
+                Some(&self.borrow_payload::<InterfaceDeclaration>().exportable_base)
+            }
+            NodeDataTag::TypeAliasDeclaration => {
+                Some(&self.borrow_payload::<TypeAliasDeclaration>().exportable_base)
+            }
+            NodeDataTag::EnumDeclaration => {
+                Some(&self.borrow_payload::<EnumDeclaration>().exportable_base)
+            }
+            NodeDataTag::NamespaceImport => {
+                Some(&self.borrow_payload::<NamespaceImport>().exportable_base)
+            }
+            NodeDataTag::ExportSpecifier => {
+                Some(&self.borrow_payload::<ExportSpecifier>().exportable_base)
+            }
+            NodeDataTag::ModuleDeclaration => {
+                Some(&self.borrow_payload::<ModuleDeclaration>().exportable_base)
+            }
+            NodeDataTag::ImportEqualsDeclaration => {
+                Some(&self.borrow_payload::<ImportEqualsDeclaration>().exportable_base)
+            }
+            NodeDataTag::ImportClause => {
+                Some(&self.borrow_payload::<ImportClause>().exportable_base)
+            }
+            NodeDataTag::ImportSpecifier => {
+                Some(&self.borrow_payload::<ImportSpecifier>().exportable_base)
+            }
+            _ => None,
         }
-        // SAFETY: the tag selects the concrete allocation and its embedded ExportableBase. Both
-        // allocation forms have the same data offset, and the arena keeps the field alive.
-        Some(unsafe { tsrs_core::ptr::arena_neighbor(self, offset as isize) })
     }
 
-    pub fn locals_container_data(&self) -> Option<&'static LocalsContainerBase> {
-        const OFFSETS: [usize; 194] = {
-            let mut offsets = [0; 194];
-            offsets[NodeDataTag::ForStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<ForStatement>, data.locals_container_base);
-            offsets[NodeDataTag::ForInOrOfStatement as usize] =
-                std::mem::offset_of!(NodeAlloc<ForInOrOfStatement>, data.locals_container_base);
-            offsets[NodeDataTag::CaseBlock as usize] =
-                std::mem::offset_of!(NodeAlloc<CaseBlock>, data.locals_container_base);
-            offsets[NodeDataTag::CatchClause as usize] =
-                std::mem::offset_of!(NodeAlloc<CatchClause>, data.locals_container_base);
-            offsets[NodeDataTag::Block as usize] =
-                std::mem::offset_of!(NodeAlloc<Block>, data.locals_container_base);
-            offsets[NodeDataTag::FunctionDeclaration as usize] = std::mem::offset_of!(
-                NodeAlloc<FunctionDeclaration>,
-                data.function_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::ClassDeclaration as usize] = std::mem::offset_of!(
-                NodeAlloc<ClassDeclaration>,
-                data.class_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::ClassExpression as usize] = std::mem::offset_of!(
-                NodeAlloc<ClassExpression>,
-                data.class_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::TypeAliasDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<TypeAliasDeclaration>, data.locals_container_base);
-            offsets[NodeDataTag::CallSignatureDeclaration as usize] = std::mem::offset_of!(
-                NodeAlloc<CallSignatureDeclaration>,
-                data.function_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::ConstructSignatureDeclaration as usize] = std::mem::offset_of!(
-                NodeAlloc<ConstructSignatureDeclaration>,
-                data.function_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::ConstructorDeclaration as usize] = std::mem::offset_of!(
-                NodeAlloc<ConstructorDeclaration>,
-                data.function_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::GetAccessorDeclaration as usize] = std::mem::offset_of!(
-                NodeAlloc<GetAccessorDeclaration>,
-                data.function_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::SetAccessorDeclaration as usize] = std::mem::offset_of!(
-                NodeAlloc<SetAccessorDeclaration>,
-                data.function_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::IndexSignatureDeclaration as usize] = std::mem::offset_of!(
-                NodeAlloc<IndexSignatureDeclaration>,
-                data.function_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::MethodSignatureDeclaration as usize] = std::mem::offset_of!(
-                NodeAlloc<MethodSignatureDeclaration>,
-                data.function_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::MethodDeclaration as usize] = std::mem::offset_of!(
-                NodeAlloc<MethodDeclaration>,
-                data.function_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::ClassStaticBlockDeclaration as usize] = std::mem::offset_of!(
-                NodeAlloc<ClassStaticBlockDeclaration>,
-                data.locals_container_base
-            );
-            offsets[NodeDataTag::ArrowFunction as usize] = std::mem::offset_of!(
-                NodeAlloc<ArrowFunction>,
-                data.function_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::FunctionExpression as usize] = std::mem::offset_of!(
-                NodeAlloc<FunctionExpression>,
-                data.function_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::ConditionalTypeNode as usize] =
-                std::mem::offset_of!(NodeAlloc<ConditionalTypeNode>, data.locals_container_base);
-            offsets[NodeDataTag::MappedTypeNode as usize] =
-                std::mem::offset_of!(NodeAlloc<MappedTypeNode>, data.locals_container_base);
-            offsets[NodeDataTag::FunctionTypeNode as usize] = std::mem::offset_of!(
-                NodeAlloc<FunctionTypeNode>,
-                data.function_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::ConstructorTypeNode as usize] = std::mem::offset_of!(
-                NodeAlloc<ConstructorTypeNode>,
-                data.function_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::JSDocSignature as usize] = std::mem::offset_of!(
-                NodeAlloc<JSDocSignature>,
-                data.function_like_base.locals_container_base
-            );
-            offsets[NodeDataTag::SourceFile as usize] =
-                std::mem::offset_of!(NodeAlloc<SourceFile>, data.locals_container_base);
-            offsets[NodeDataTag::ModuleDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<ModuleDeclaration>, data.locals_container_base);
-            offsets
-        };
-        let offset = OFFSETS[self.data_tag() as usize];
-        if offset == 0 {
-            return None;
+    pub fn locals_container_data(&self) -> Option<&LocalsContainerBase> {
+        match self.data_tag() {
+            NodeDataTag::ForStatement => {
+                Some(&self.borrow_payload::<ForStatement>().locals_container_base)
+            }
+            NodeDataTag::ForInOrOfStatement => {
+                Some(&self.borrow_payload::<ForInOrOfStatement>().locals_container_base)
+            }
+            NodeDataTag::CaseBlock => {
+                Some(&self.borrow_payload::<CaseBlock>().locals_container_base)
+            }
+            NodeDataTag::CatchClause => {
+                Some(&self.borrow_payload::<CatchClause>().locals_container_base)
+            }
+            NodeDataTag::Block => Some(&self.borrow_payload::<Block>().locals_container_base),
+            NodeDataTag::FunctionDeclaration => Some(
+                &self
+                    .borrow_payload::<FunctionDeclaration>()
+                    .function_like_base
+                    .locals_container_base,
+            ),
+            NodeDataTag::ClassDeclaration => Some(
+                &self.borrow_payload::<ClassDeclaration>().class_like_base.locals_container_base,
+            ),
+            NodeDataTag::ClassExpression => Some(
+                &self.borrow_payload::<ClassExpression>().class_like_base.locals_container_base,
+            ),
+            NodeDataTag::TypeAliasDeclaration => {
+                Some(&self.borrow_payload::<TypeAliasDeclaration>().locals_container_base)
+            }
+            NodeDataTag::CallSignatureDeclaration => Some(
+                &self
+                    .borrow_payload::<CallSignatureDeclaration>()
+                    .function_like_base
+                    .locals_container_base,
+            ),
+            NodeDataTag::ConstructSignatureDeclaration => Some(
+                &self
+                    .borrow_payload::<ConstructSignatureDeclaration>()
+                    .function_like_base
+                    .locals_container_base,
+            ),
+            NodeDataTag::ConstructorDeclaration => Some(
+                &self
+                    .borrow_payload::<ConstructorDeclaration>()
+                    .function_like_base
+                    .locals_container_base,
+            ),
+            NodeDataTag::GetAccessorDeclaration => Some(
+                &self
+                    .borrow_payload::<GetAccessorDeclaration>()
+                    .function_like_base
+                    .locals_container_base,
+            ),
+            NodeDataTag::SetAccessorDeclaration => Some(
+                &self
+                    .borrow_payload::<SetAccessorDeclaration>()
+                    .function_like_base
+                    .locals_container_base,
+            ),
+            NodeDataTag::IndexSignatureDeclaration => Some(
+                &self
+                    .borrow_payload::<IndexSignatureDeclaration>()
+                    .function_like_base
+                    .locals_container_base,
+            ),
+            NodeDataTag::MethodSignatureDeclaration => Some(
+                &self
+                    .borrow_payload::<MethodSignatureDeclaration>()
+                    .function_like_base
+                    .locals_container_base,
+            ),
+            NodeDataTag::MethodDeclaration => Some(
+                &self
+                    .borrow_payload::<MethodDeclaration>()
+                    .function_like_base
+                    .locals_container_base,
+            ),
+            NodeDataTag::ClassStaticBlockDeclaration => {
+                Some(&self.borrow_payload::<ClassStaticBlockDeclaration>().locals_container_base)
+            }
+            NodeDataTag::ArrowFunction => Some(
+                &self.borrow_payload::<ArrowFunction>().function_like_base.locals_container_base,
+            ),
+            NodeDataTag::FunctionExpression => Some(
+                &self
+                    .borrow_payload::<FunctionExpression>()
+                    .function_like_base
+                    .locals_container_base,
+            ),
+            NodeDataTag::ConditionalTypeNode => {
+                Some(&self.borrow_payload::<ConditionalTypeNode>().locals_container_base)
+            }
+            NodeDataTag::MappedTypeNode => {
+                Some(&self.borrow_payload::<MappedTypeNode>().locals_container_base)
+            }
+            NodeDataTag::FunctionTypeNode => Some(
+                &self.borrow_payload::<FunctionTypeNode>().function_like_base.locals_container_base,
+            ),
+            NodeDataTag::ConstructorTypeNode => Some(
+                &self
+                    .borrow_payload::<ConstructorTypeNode>()
+                    .function_like_base
+                    .locals_container_base,
+            ),
+            NodeDataTag::JSDocSignature => Some(
+                &self.borrow_payload::<JSDocSignature>().function_like_base.locals_container_base,
+            ),
+            NodeDataTag::SourceFile => {
+                Some(&self.borrow_payload::<SourceFile>().locals_container_base)
+            }
+            NodeDataTag::ModuleDeclaration => {
+                Some(&self.borrow_payload::<ModuleDeclaration>().locals_container_base)
+            }
+            _ => None,
         }
-        // SAFETY: the tag selects the concrete allocation and its embedded LocalsContainerBase. Both
-        // allocation forms have the same data offset, and the arena keeps the field alive.
-        Some(unsafe { tsrs_core::ptr::arena_neighbor(self, offset as isize) })
     }
 
-    pub fn function_like_data(&self) -> Option<&'static FunctionLikeBase> {
-        const OFFSETS: [usize; 194] = {
-            let mut offsets = [0; 194];
-            offsets[NodeDataTag::FunctionDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<FunctionDeclaration>, data.function_like_base);
-            offsets[NodeDataTag::CallSignatureDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<CallSignatureDeclaration>, data.function_like_base);
-            offsets[NodeDataTag::ConstructSignatureDeclaration as usize] = std::mem::offset_of!(
-                NodeAlloc<ConstructSignatureDeclaration>,
-                data.function_like_base
-            );
-            offsets[NodeDataTag::ConstructorDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<ConstructorDeclaration>, data.function_like_base);
-            offsets[NodeDataTag::GetAccessorDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<GetAccessorDeclaration>, data.function_like_base);
-            offsets[NodeDataTag::SetAccessorDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<SetAccessorDeclaration>, data.function_like_base);
-            offsets[NodeDataTag::IndexSignatureDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<IndexSignatureDeclaration>, data.function_like_base);
-            offsets[NodeDataTag::MethodSignatureDeclaration as usize] = std::mem::offset_of!(
-                NodeAlloc<MethodSignatureDeclaration>,
-                data.function_like_base
-            );
-            offsets[NodeDataTag::MethodDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<MethodDeclaration>, data.function_like_base);
-            offsets[NodeDataTag::ArrowFunction as usize] =
-                std::mem::offset_of!(NodeAlloc<ArrowFunction>, data.function_like_base);
-            offsets[NodeDataTag::FunctionExpression as usize] =
-                std::mem::offset_of!(NodeAlloc<FunctionExpression>, data.function_like_base);
-            offsets[NodeDataTag::FunctionTypeNode as usize] =
-                std::mem::offset_of!(NodeAlloc<FunctionTypeNode>, data.function_like_base);
-            offsets[NodeDataTag::ConstructorTypeNode as usize] =
-                std::mem::offset_of!(NodeAlloc<ConstructorTypeNode>, data.function_like_base);
-            offsets[NodeDataTag::JSDocSignature as usize] =
-                std::mem::offset_of!(NodeAlloc<JSDocSignature>, data.function_like_base);
-            offsets
-        };
-        let offset = OFFSETS[self.data_tag() as usize];
-        if offset == 0 {
-            return None;
+    pub fn function_like_data(&self) -> Option<&FunctionLikeBase> {
+        match self.data_tag() {
+            NodeDataTag::FunctionDeclaration => {
+                Some(&self.borrow_payload::<FunctionDeclaration>().function_like_base)
+            }
+            NodeDataTag::CallSignatureDeclaration => {
+                Some(&self.borrow_payload::<CallSignatureDeclaration>().function_like_base)
+            }
+            NodeDataTag::ConstructSignatureDeclaration => {
+                Some(&self.borrow_payload::<ConstructSignatureDeclaration>().function_like_base)
+            }
+            NodeDataTag::ConstructorDeclaration => {
+                Some(&self.borrow_payload::<ConstructorDeclaration>().function_like_base)
+            }
+            NodeDataTag::GetAccessorDeclaration => {
+                Some(&self.borrow_payload::<GetAccessorDeclaration>().function_like_base)
+            }
+            NodeDataTag::SetAccessorDeclaration => {
+                Some(&self.borrow_payload::<SetAccessorDeclaration>().function_like_base)
+            }
+            NodeDataTag::IndexSignatureDeclaration => {
+                Some(&self.borrow_payload::<IndexSignatureDeclaration>().function_like_base)
+            }
+            NodeDataTag::MethodSignatureDeclaration => {
+                Some(&self.borrow_payload::<MethodSignatureDeclaration>().function_like_base)
+            }
+            NodeDataTag::MethodDeclaration => {
+                Some(&self.borrow_payload::<MethodDeclaration>().function_like_base)
+            }
+            NodeDataTag::ArrowFunction => {
+                Some(&self.borrow_payload::<ArrowFunction>().function_like_base)
+            }
+            NodeDataTag::FunctionExpression => {
+                Some(&self.borrow_payload::<FunctionExpression>().function_like_base)
+            }
+            NodeDataTag::FunctionTypeNode => {
+                Some(&self.borrow_payload::<FunctionTypeNode>().function_like_base)
+            }
+            NodeDataTag::ConstructorTypeNode => {
+                Some(&self.borrow_payload::<ConstructorTypeNode>().function_like_base)
+            }
+            NodeDataTag::JSDocSignature => {
+                Some(&self.borrow_payload::<JSDocSignature>().function_like_base)
+            }
+            _ => None,
         }
-        // SAFETY: the tag selects the concrete allocation and its embedded FunctionLikeBase. Both
-        // allocation forms have the same data offset, and the arena keeps the field alive.
-        Some(unsafe { tsrs_core::ptr::arena_neighbor(self, offset as isize) })
     }
 
-    pub fn class_like_data(&self) -> Option<&'static ClassLikeBase> {
-        const OFFSETS: [usize; 194] = {
-            let mut offsets = [0; 194];
-            offsets[NodeDataTag::ClassDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<ClassDeclaration>, data.class_like_base);
-            offsets[NodeDataTag::ClassExpression as usize] =
-                std::mem::offset_of!(NodeAlloc<ClassExpression>, data.class_like_base);
-            offsets
-        };
-        let offset = OFFSETS[self.data_tag() as usize];
-        if offset == 0 {
-            return None;
+    pub fn class_like_data(&self) -> Option<&ClassLikeBase> {
+        match self.data_tag() {
+            NodeDataTag::ClassDeclaration => {
+                Some(&self.borrow_payload::<ClassDeclaration>().class_like_base)
+            }
+            NodeDataTag::ClassExpression => {
+                Some(&self.borrow_payload::<ClassExpression>().class_like_base)
+            }
+            _ => None,
         }
-        // SAFETY: the tag selects the concrete allocation and its embedded ClassLikeBase. Both
-        // allocation forms have the same data offset, and the arena keeps the field alive.
-        Some(unsafe { tsrs_core::ptr::arena_neighbor(self, offset as isize) })
     }
 
-    pub fn body_data(&self) -> Option<&'static BodyBase> {
-        const OFFSETS: [usize; 194] = {
-            let mut offsets = [0; 194];
-            offsets[NodeDataTag::FunctionDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<FunctionDeclaration>, data.body_base);
-            offsets[NodeDataTag::ConstructorDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<ConstructorDeclaration>, data.body_base);
-            offsets[NodeDataTag::GetAccessorDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<GetAccessorDeclaration>, data.body_base);
-            offsets[NodeDataTag::SetAccessorDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<SetAccessorDeclaration>, data.body_base);
-            offsets[NodeDataTag::MethodDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<MethodDeclaration>, data.body_base);
-            offsets[NodeDataTag::ArrowFunction as usize] =
-                std::mem::offset_of!(NodeAlloc<ArrowFunction>, data.body_base);
-            offsets[NodeDataTag::FunctionExpression as usize] =
-                std::mem::offset_of!(NodeAlloc<FunctionExpression>, data.body_base);
-            offsets[NodeDataTag::ModuleDeclaration as usize] =
-                std::mem::offset_of!(NodeAlloc<ModuleDeclaration>, data.body_base);
-            offsets
-        };
-        let offset = OFFSETS[self.data_tag() as usize];
-        if offset == 0 {
-            return None;
+    pub fn body_data(&self) -> Option<&BodyBase> {
+        match self.data_tag() {
+            NodeDataTag::FunctionDeclaration => {
+                Some(&self.borrow_payload::<FunctionDeclaration>().body_base)
+            }
+            NodeDataTag::ConstructorDeclaration => {
+                Some(&self.borrow_payload::<ConstructorDeclaration>().body_base)
+            }
+            NodeDataTag::GetAccessorDeclaration => {
+                Some(&self.borrow_payload::<GetAccessorDeclaration>().body_base)
+            }
+            NodeDataTag::SetAccessorDeclaration => {
+                Some(&self.borrow_payload::<SetAccessorDeclaration>().body_base)
+            }
+            NodeDataTag::MethodDeclaration => {
+                Some(&self.borrow_payload::<MethodDeclaration>().body_base)
+            }
+            NodeDataTag::ArrowFunction => Some(&self.borrow_payload::<ArrowFunction>().body_base),
+            NodeDataTag::FunctionExpression => {
+                Some(&self.borrow_payload::<FunctionExpression>().body_base)
+            }
+            NodeDataTag::ModuleDeclaration => {
+                Some(&self.borrow_payload::<ModuleDeclaration>().body_base)
+            }
+            _ => None,
         }
-        // SAFETY: the tag selects the concrete allocation and its embedded BodyBase. Both
-        // allocation forms have the same data offset, and the arena keeps the field alive.
-        Some(unsafe { tsrs_core::ptr::arena_neighbor(self, offset as isize) })
     }
 
-    pub fn literal_like_data(&self) -> Option<&'static LiteralLikeNodeBase> {
-        const OFFSETS: [usize; 194] = {
-            let mut offsets = [0; 194];
-            offsets[NodeDataTag::StringLiteral as usize] =
-                std::mem::offset_of!(NodeAlloc<StringLiteral>, data.literal_like_node_base);
-            offsets[NodeDataTag::NumericLiteral as usize] =
-                std::mem::offset_of!(NodeAlloc<NumericLiteral>, data.literal_like_node_base);
-            offsets[NodeDataTag::BigIntLiteral as usize] =
-                std::mem::offset_of!(NodeAlloc<BigIntLiteral>, data.literal_like_node_base);
-            offsets[NodeDataTag::RegularExpressionLiteral as usize] = std::mem::offset_of!(
-                NodeAlloc<RegularExpressionLiteral>,
-                data.literal_like_node_base
-            );
-            offsets[NodeDataTag::NoSubstitutionTemplateLiteral as usize] = std::mem::offset_of!(
-                NodeAlloc<NoSubstitutionTemplateLiteral>,
-                data.template_literal_like_node_base.literal_like_node_base
-            );
-            offsets[NodeDataTag::TemplateHead as usize] = std::mem::offset_of!(
-                NodeAlloc<TemplateHead>,
-                data.template_literal_like_node_base.literal_like_node_base
-            );
-            offsets[NodeDataTag::TemplateMiddle as usize] = std::mem::offset_of!(
-                NodeAlloc<TemplateMiddle>,
-                data.template_literal_like_node_base.literal_like_node_base
-            );
-            offsets[NodeDataTag::TemplateTail as usize] = std::mem::offset_of!(
-                NodeAlloc<TemplateTail>,
-                data.template_literal_like_node_base.literal_like_node_base
-            );
-            offsets[NodeDataTag::JsxText as usize] =
-                std::mem::offset_of!(NodeAlloc<JsxText>, data.literal_like_node_base);
-            offsets
-        };
-        let offset = OFFSETS[self.data_tag() as usize];
-        if offset == 0 {
-            return None;
+    pub fn literal_like_data(&self) -> Option<&LiteralLikeNodeBase> {
+        match self.data_tag() {
+            NodeDataTag::StringLiteral => {
+                Some(&self.borrow_payload::<StringLiteral>().literal_like_node_base)
+            }
+            NodeDataTag::NumericLiteral => {
+                Some(&self.borrow_payload::<NumericLiteral>().literal_like_node_base)
+            }
+            NodeDataTag::BigIntLiteral => {
+                Some(&self.borrow_payload::<BigIntLiteral>().literal_like_node_base)
+            }
+            NodeDataTag::RegularExpressionLiteral => {
+                Some(&self.borrow_payload::<RegularExpressionLiteral>().literal_like_node_base)
+            }
+            NodeDataTag::NoSubstitutionTemplateLiteral => Some(
+                &self
+                    .borrow_payload::<NoSubstitutionTemplateLiteral>()
+                    .template_literal_like_node_base
+                    .literal_like_node_base,
+            ),
+            NodeDataTag::TemplateHead => Some(
+                &self
+                    .borrow_payload::<TemplateHead>()
+                    .template_literal_like_node_base
+                    .literal_like_node_base,
+            ),
+            NodeDataTag::TemplateMiddle => Some(
+                &self
+                    .borrow_payload::<TemplateMiddle>()
+                    .template_literal_like_node_base
+                    .literal_like_node_base,
+            ),
+            NodeDataTag::TemplateTail => Some(
+                &self
+                    .borrow_payload::<TemplateTail>()
+                    .template_literal_like_node_base
+                    .literal_like_node_base,
+            ),
+            NodeDataTag::JsxText => Some(&self.borrow_payload::<JsxText>().literal_like_node_base),
+            _ => None,
         }
-        // SAFETY: the tag selects the concrete allocation and its embedded LiteralLikeNodeBase. Both
-        // allocation forms have the same data offset, and the arena keeps the field alive.
-        Some(unsafe { tsrs_core::ptr::arena_neighbor(self, offset as isize) })
     }
 
-    pub fn template_literal_like_data(&self) -> Option<&'static TemplateLiteralLikeNodeBase> {
-        const OFFSETS: [usize; 194] = {
-            let mut offsets = [0; 194];
-            offsets[NodeDataTag::NoSubstitutionTemplateLiteral as usize] = std::mem::offset_of!(
-                NodeAlloc<NoSubstitutionTemplateLiteral>,
-                data.template_literal_like_node_base
-            );
-            offsets[NodeDataTag::TemplateHead as usize] =
-                std::mem::offset_of!(NodeAlloc<TemplateHead>, data.template_literal_like_node_base);
-            offsets[NodeDataTag::TemplateMiddle as usize] = std::mem::offset_of!(
-                NodeAlloc<TemplateMiddle>,
-                data.template_literal_like_node_base
-            );
-            offsets[NodeDataTag::TemplateTail as usize] =
-                std::mem::offset_of!(NodeAlloc<TemplateTail>, data.template_literal_like_node_base);
-            offsets
-        };
-        let offset = OFFSETS[self.data_tag() as usize];
-        if offset == 0 {
-            return None;
+    pub fn template_literal_like_data(&self) -> Option<&TemplateLiteralLikeNodeBase> {
+        match self.data_tag() {
+            NodeDataTag::NoSubstitutionTemplateLiteral => Some(
+                &self
+                    .borrow_payload::<NoSubstitutionTemplateLiteral>()
+                    .template_literal_like_node_base,
+            ),
+            NodeDataTag::TemplateHead => {
+                Some(&self.borrow_payload::<TemplateHead>().template_literal_like_node_base)
+            }
+            NodeDataTag::TemplateMiddle => {
+                Some(&self.borrow_payload::<TemplateMiddle>().template_literal_like_node_base)
+            }
+            NodeDataTag::TemplateTail => {
+                Some(&self.borrow_payload::<TemplateTail>().template_literal_like_node_base)
+            }
+            _ => None,
         }
-        // SAFETY: the tag selects the concrete allocation and its embedded TemplateLiteralLikeNodeBase. Both
-        // allocation forms have the same data offset, and the arena keeps the field alive.
-        Some(unsafe { tsrs_core::ptr::arena_neighbor(self, offset as isize) })
     }
 }
 

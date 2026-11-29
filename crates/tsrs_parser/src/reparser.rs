@@ -793,7 +793,7 @@ impl Parser {
                 }
             }
             Kind::JSDocImplementsTag => {
-                if let Some(class) = get_class_like_data(parent) {
+                if let Some(class) = get_class_like_data(&parent) {
                     let implements_tag = tag.as_jsdoc_implements_tag();
 
                     if let Some(heritage_clauses) = class.heritage_clauses.get()
@@ -838,7 +838,7 @@ impl Parser {
                 }
             }
             Kind::JSDocAugmentsTag => {
-                if let Some(class) = get_class_like_data(parent)
+                if let Some(class) = get_class_like_data(&parent)
                     && let Some(heritage_clauses) = class.heritage_clauses.get()
                     && let Some(extends_clause) = heritage_clauses
                         .nodes()
@@ -1054,7 +1054,7 @@ fn get_function_like_host(host: P<Node>) -> Option<P<Node>> {
     None
 }
 
-fn get_class_like_data(parent: P<Node>) -> Option<&'static ClassLikeBase> {
+fn get_class_like_data(parent: &Node) -> Option<&ClassLikeBase> {
     let mut class = None;
     match parent.kind() {
         Kind::ClassDeclaration | Kind::ClassExpression => {

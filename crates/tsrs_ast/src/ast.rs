@@ -600,6 +600,17 @@ impl Node {
         self.header.d()
     }
 
+    /// Borrow the payload of a node with the matching tag, including nodes in scratch storage.
+    #[inline]
+    pub(crate) fn borrow_payload<T: NodePayload>(&self) -> &T {
+        assert_eq!(self.data_tag(), T::TAG);
+        let addr = std::ptr::from_ref(self).addr() + std::mem::offset_of!(NodeAlloc<T>, data);
+        // SAFETY: the checked tag identifies T in the same allocation as this live header.
+        // Both allocation layouts have the same payload offset. The arena exposed the provenance
+        // of the whole chunk, and the returned borrow ends with the borrow of the header.
+        unsafe { &*std::ptr::with_exposed_provenance::<T>(addr) }
+    }
+
     /// The data struct after this node's header. Callers check `data_tag() == T::TAG` first.
     #[inline]
     pub(crate) fn payload<T: NodePayload>(&self) -> &'static T {
