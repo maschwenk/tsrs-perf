@@ -51,6 +51,7 @@ static RESERVED: AtomicBool = AtomicBool::new(false);
 #[inline]
 pub fn base() -> *mut u8 {
     if cfg!(miri) {
+        // Relaxed: set once by `reserve` under the chunk lock, before any handle exists to be turned into an address.
         return std::ptr::with_exposed_provenance_mut(MIRI_BASE.load(Ordering::Relaxed));
     }
     std::ptr::with_exposed_provenance_mut(BASE_ADDR)
@@ -61,18 +62,15 @@ pub fn base() -> *mut u8 {
 /// the compressed-handle path the shipped build uses. Every `if cfg!(miri)` branch here is a constant `false` in
 /// other builds and folds away. Released ranges are not reused under Miri (fresh ones are zero, as `alloc_chunk`
 /// promises, without a commit), and nothing is committed or decommitted.
-const MIRI_RESERVE: usize = 32 << 20;
+const MIRI_RESERVE: usize = 256 << 20;
 static MIRI_BASE: AtomicUsize = AtomicUsize::new(0);
 
-#[repr(C, align(65536))]
-#[derive(Clone)]
-struct MiriGranule([u8; GRANULE]);
-
-const _: () = assert!(std::mem::size_of::<MiriGranule>() == GRANULE);
-
+/// The Miri test base: `MIRI_RESERVE` zero bytes, `GRANULE`-aligned inside a leaked allocation one granule larger.
 fn miri_reserve() {
-    let granules = Vec::leak(vec![MiriGranule([0; GRANULE]); MIRI_RESERVE / GRANULE]);
-    MIRI_BASE.store(granules.as_mut_ptr().cast::<u8>().expose_provenance(), Ordering::Relaxed);
+    let bytes = Vec::leak(vec![0u8; MIRI_RESERVE + GRANULE]);
+    let base = bytes.as_mut_ptr().expose_provenance().next_multiple_of(GRANULE);
+    // Relaxed: `alloc_chunk` calls this under the chunk lock, which orders it before every `base()` of a handle.
+    MIRI_BASE.store(base, Ordering::Relaxed);
 }
 
 /// Bytes of address space behind the handles: `RESERVE`, or the Miri test base's size.

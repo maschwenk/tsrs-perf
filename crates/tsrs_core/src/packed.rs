@@ -1,6 +1,7 @@
-//! Packed headers and allocations whose fields are private and which are built only from real values, so that
-//! every safe caller is sound by construction. The unsafe that packing needs lives here once, behind these types,
-//! instead of at each point of use (notes/safety-packed-words.md).
+//! Packed headers and words, built only from real values.
+//!
+//! Their fields are private, so every safe caller is sound by construction: the unsafe that packing needs lives here
+//! once, behind these types, instead of at each point of use (notes/safety-packed-words.md).
 //!
 //! - `LinkHeader<T, K, D>`: an optional parent link, two small enums and two flag bits in 8 bytes. With compressed
 //!   handles these are four plain fields (`FieldHeader`: the enums are stored as enums, so reading one is a narrow
@@ -38,9 +39,11 @@ pub enum HeaderFlag {
     B,
 }
 
-/// An optional link to another arena value, a `K`, a `D` and two flags, in 8 bytes: `FieldHeader` with compressed
-/// handles (the enums are fields, so reading one is a narrow load with no decode), `WordHeader` with plain pointers
-/// (Windows), where an 8-byte link leaves no room for the fields. `K`, `D` and flag `A` are fixed at construction;
+/// An optional link to another arena value, a `K`, a `D` and two flags, in 8 bytes.
+///
+/// `FieldHeader` with compressed handles (the enums are fields, so reading one is a narrow load with no decode),
+/// `WordHeader` with plain pointers (Windows), where an 8-byte link leaves no room for the fields. `K`, `D` and flag
+/// `A` are fixed at construction;
 /// the link and flag `B` are written through `&self` (cells). Both forms are always compiled (and tested); only this
 /// choice depends on the build.
 #[cfg(compressed_ptrs)]
@@ -189,8 +192,10 @@ fn decode<E: PackEnum>(w: u64) -> E {
     }
 }
 
-/// One arena allocation: a header, then its payload (`repr(C)`: the header at offset 0, the payload at
-/// `offset_of!(Headed<H, T>, data)`). The fields are public: a `Headed` value is harmless on its own, and the
+/// One arena allocation: a header, then its payload.
+///
+/// `repr(C)`: the header at offset 0, the payload at `offset_of!(Headed<H, T>, data)`. The fields are public: a
+/// `Headed` value is harmless on its own, and the
 /// `P<H>` that `alloc` hands out (the header of an arena `Headed`) is sound for any `H` and `T`.
 #[repr(C)]
 pub struct Headed<H, T> {
@@ -313,7 +318,7 @@ impl<T> PWord<T> {
     #[inline]
     pub fn new(p: P<T>, hi: u64) -> Self {
         let () = Self::PACKABLE;
-        debug_assert!(hi >> Self::HI_BITS == 0);
+        debug_assert_eq!(hi >> Self::HI_BITS, 0);
         PWord(p.pack() | (hi << crate::PACK_BITS), std::marker::PhantomData)
     }
     #[inline]
@@ -341,9 +346,10 @@ impl<T> Clone for PWord<T> {
 }
 impl<T> Copy for PWord<T> {}
 
-/// An optional `&'static A` or an optional `&'static B` in one address-sized word: the address, with bit 0 set for
-/// `B` (both are at least 2-aligned). `B(None)` is the word 1, so the variant is kept while nothing is stored. Built
-/// only from real references, so `get` needs no contract from its caller.
+/// An optional `&'static A` or an optional `&'static B` in one address-sized word.
+///
+/// The address, with bit 0 set for `B` (both are at least 2-aligned). `B(None)` is the word 1, so the variant is
+/// kept while nothing is stored. Built only from real references, so `get` needs no contract from its caller.
 pub struct RefEither<A: 'static, B: 'static>(
     usize,
     std::marker::PhantomData<(&'static A, &'static B)>,
