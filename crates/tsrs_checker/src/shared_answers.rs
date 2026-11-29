@@ -243,7 +243,7 @@ impl Checker {
     // Only shared binder/AST addresses are compared as tokens; the table never dereferences
     // them and owns all other data. Lengths and tags make the encoding unambiguous.
     fn write_proof(&self, t: P<Type>, w: &mut Vec<u64>, depth: usize) -> bool {
-        if t.ident() == 0 || depth > 6 || w.len() > 64 {
+        if t.ident() == 0 || depth > 12 || w.len() > 192 {
             return false;
         }
         let child = |w: &mut Vec<u64>, t: P<Type>| self.write_proof(t, w, depth + 1);
@@ -267,6 +267,33 @@ impl Checker {
         if let Some(s) = t.symbol() {
             if self.declared_type_links.try_get(s).is_some_and(|l| l.declared_type.get() == Some(t))
             {
+                if t.object_flags_lazy().intersects(ObjectFlags::Class | ObjectFlags::Interface)
+                    && (s.declarations().len() != 1 || s.declarations()[0].symbol() != Some(s))
+                {
+                    let declarations = s.declarations();
+                    if declarations.is_empty() || declarations.len() > 24 {
+                        return false;
+                    }
+                    let owns =
+                        |owner| owner == s || self.merged_symbols.get(&owner).copied() == Some(s);
+                    let mut anchors = Vec::with_capacity(declarations.len());
+                    for &d in declarations {
+                        let role = if d.symbol().is_some_and(owns) {
+                            1
+                        } else if d.local_symbol().is_some_and(owns) {
+                            2
+                        } else {
+                            return false;
+                        };
+                        anchors.push((d.addr() as u64, role));
+                    }
+                    anchors.sort_unstable();
+                    w.extend([9, anchors.len() as u64]);
+                    for (node, role) in anchors {
+                        w.extend([node, role]);
+                    }
+                    return true;
+                }
                 w.extend([2, s.addr() as u64]);
                 return true;
             }
@@ -324,16 +351,38 @@ impl Checker {
             }
             return true;
         }
+        if t.flags().intersects(TypeFlags::TypeParameter) {
+            let p = t.as_type_parameter();
+            if p.is_this_type()
+                && p.mapper.get().is_none()
+                && let Some(parent) = p.constraint.get()
+                && parent.flags().intersects(TypeFlags::Object)
+                && parent
+                    .object_flags_lazy()
+                    .intersects(ObjectFlags::Class | ObjectFlags::Interface)
+                && parent.as_interface_type().this_type.get() == Some(t)
+            {
+                w.push(10);
+                return child(w, parent);
+            }
+        }
         if t.flags().intersects(TypeFlags::Object)
             && t.object_flags_lazy().intersects(ObjectFlags::Reference)
             && let Some(r) = t.try_as_type_reference()
-            && r.node.get().is_none()
             && let Some(target) = r.target.get()
             && target != t
-            && let Some(args) = r.resolved_type_arguments.get()
         {
-            w.extend([7, args.len() as u64]);
-            return child(w, target) && args.iter().all(|&t| child(w, t));
+            if let Some(node) = r.node.get() {
+                if r.mapper.get().is_some() {
+                    return false;
+                }
+                w.extend([11, node.addr() as u64]);
+                return child(w, target);
+            }
+            if let Some(args) = r.resolved_type_arguments.get() {
+                w.extend([7, args.len() as u64]);
+                return child(w, target) && args.iter().all(|&t| child(w, t));
+            }
         }
         if t.flags().intersects(TypeFlags::Union) && t.as_union_type().origin().is_none() {
             w.extend([8, t.types().len() as u64]);

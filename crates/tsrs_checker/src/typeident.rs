@@ -36,6 +36,7 @@ pub(crate) enum Tag {
     Alias,
     DeclaredSignature,
     ReturnOnlySignature,
+    MergedClassOrInterface,
 }
 
 #[inline]
@@ -197,6 +198,45 @@ impl crate::checker::Checker {
             self.set_tid(t, Ident::new(Tag::Builtin).str(name));
             self.builtin_proofs.insert(t.id.0, name);
         }
+    }
+
+    // Merging builds a private Symbol in each checker. Its binder declarations are
+    // shared. Require every declaration's actual binder owner to merge to this
+    // symbol before accepting the entire, order-independent set as its identity.
+    pub(crate) fn class_ident(&self, s: P<Symbol>) -> Ident {
+        if !self.type_ident {
+            return Ident::NONE;
+        }
+        let original = Ident::new(Tag::DeclaredClassOrInterface).symbol(s);
+        if original.0 != 0 {
+            return original;
+        }
+        let declarations = s.declarations();
+        if declarations.is_empty() {
+            return Ident::NONE;
+        }
+        let owns =
+            |binder: P<Symbol>| binder == s || self.merged_symbols.get(&binder).copied() == Some(s);
+        let mut members = Vec::with_capacity(declarations.len());
+        for &d in declarations {
+            let role = if d.symbol().is_some_and(owns) {
+                1
+            } else if d.local_symbol().is_some_and(owns) {
+                2
+            } else {
+                return Ident::NONE;
+            };
+            let name = Ident::new(Tag::MergedClassOrInterface).u64(role).node(d);
+            if name.0 == 0 {
+                return Ident::NONE;
+            }
+            members.push(name.0);
+        }
+        members.sort_unstable();
+        members.iter().fold(
+            Ident::new(Tag::MergedClassOrInterface).u64(members.len() as u64),
+            |name, &member| name.u64(member),
+        )
     }
 
     pub fn identity_audit_finish() {
