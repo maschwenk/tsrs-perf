@@ -490,6 +490,7 @@ impl Checker {
                     if a.4 == b.4 {
                         return Ordering::Equal;
                     }
+                    crate::utilities::probe_symbol_tie(a.4, b.4);
                     ast::get_symbol_id(a.4).0.cmp(&ast::get_symbol_id(b.4).0)
                 },
             )
@@ -533,6 +534,7 @@ impl Checker {
         }
         // Fall back to symbol IDs. This is a last resort that should happen only when symbols have
         // no declaration and duplicate names.
+        crate::utilities::probe_symbol_tie(s1, s2);
         ast::get_symbol_id(s1).cmp(&ast::get_symbol_id(s2))
     }
 
@@ -2223,4 +2225,10 @@ pub fn get_set_accessor_value_parameter(accessor: P<Node>) -> Option<P<Node>> {
 // utilities.go:1923
 pub(crate) fn quoted_and_comma_separated(items: &[&str]) -> String {
     items.iter().map(|item| format!("'{item}'")).collect::<Vec<_>>().join(", ")
+}
+
+pub fn probe_symbol_tie(a: P<Symbol>, b: P<Symbol>) {
+    let t = |s: P<Symbol>| if s.flags().intersects(SymbolFlags::Transient) { "transient" } else { "bound" };
+    let pre = |s: P<Symbol>| if ast::get_assigned_symbol_id(s).is_some() { "had-id" } else { "no-id" };
+    eprintln!("SYMTIE {} {}/{} {}/{} {:?}/{:?}", a.name(), t(a), t(b), pre(a), pre(b), a.flags(), b.flags());
 }
