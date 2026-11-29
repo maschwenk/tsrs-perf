@@ -222,26 +222,32 @@ pub struct Headed<H, T> {
     pub data: T,
 }
 
-impl<H: 'static, T: 'static> Headed<H, T> {
-    /// Allocates `head` followed by `tail` in the current arena (`P::new`, or `P::new_scratch` when `scratch`) and
-    /// returns the header. As with `P::new`, the arena registers the value's destructor: a region runs it when the
-    /// region is freed; a thread arena never does.
+impl<H, T> Headed<H, T> {
+    /// Allocates `head` followed by `tail` in the current arena (`Ptr::new_current`, or `Ptr::new_scratch` when
+    /// `scratch`) and returns the header. As with `P::new`, the arena registers the value's destructor: a region runs
+    /// it when the region is freed; a thread arena never does. The handle's lifetime follows `P::new`'s contract.
     #[inline]
-    pub fn alloc(scratch: bool, head: H, tail: T) -> P<H> {
-        Self::head_of(P::new_in(scratch, Headed { head, data: tail }))
+    pub fn alloc<'a>(scratch: bool, head: H, tail: T) -> Ptr<'a, H>
+    where
+        H: 'a,
+        T: 'a,
+    {
+        Self::head_of(Ptr::new_in(scratch, Headed { head, data: tail }))
     }
 
     /// `alloc` in the current arena.
     #[inline]
-    pub fn alloc_plain(head: H, tail: T) -> P<H> {
-        Self::head_of(P::new(Headed { head, data: tail }))
+    pub fn alloc_plain<'a>(head: H, tail: T) -> Ptr<'a, H>
+    where
+        H: 'a,
+        T: 'a,
+    {
+        Self::head_of(Ptr::new_current(Headed { head, data: tail }))
     }
 
     /// Bytes from the header to the payload.
     pub const TAIL_OFFSET: usize = std::mem::offset_of!(Headed<H, T>, data);
-}
 
-impl<H, T> Headed<H, T> {
     /// `alloc` in `cx`'s arena; the header's handle has the context's lifetime.
     #[inline]
     pub fn alloc_in<'a>(cx: Cx<'a>, head: H, tail: T) -> Ptr<'a, H>

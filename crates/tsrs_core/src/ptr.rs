@@ -146,10 +146,10 @@ const fn p_layout<T>() -> std::alloc::Layout {
 /// arena exposed for the whole chunk (`Arena::new_chunk_at`).
 ///
 /// # Safety
-/// `r` must be an arena value, and a `U` must live at `offset` bytes from it in the same allocation for the
-/// rest of the process.
+/// `r` must be an arena value, and a `U` must live at `offset` bytes from it in the same allocation for `'a` (the
+/// rest of the process for `'static`).
 #[inline]
-pub unsafe fn arena_neighbor<T: ?Sized, U>(r: &T, offset: isize) -> &'static U {
+pub unsafe fn arena_neighbor<'a, T: ?Sized, U>(r: &T, offset: isize) -> &'a U {
     // SAFETY: the address is in an arena chunk, whose provenance was exposed, and holds a live `U` (this function's
     // contract).
     unsafe {
@@ -186,49 +186,13 @@ impl<T> P<T> {
     /// Allocates `value` in the current thread's leak arena. Destructors never run.
     #[inline]
     pub fn new(value: T) -> P<T> {
-        with_arena(|a| {
-            let r = a.alloc_with(p_layout::<T>(), value);
-            a.track_drop(std::ptr::from_mut::<T>(r), 1);
-            // SAFETY: a fresh block of the current arena, laid out by `p_layout`.
-            unsafe { P::from_arena(r) }
-        })
+        Ptr::new_current(value)
     }
+}
 
-    /// `P::new` in the thread's scratch region if one is entered (`arena::Region::enter_scratch`), even while escaped
-    /// from it: for values known to die with the scratch region (a node builder call's state, emit's nodes).
-    #[inline]
-    pub fn new_scratch(value: T) -> P<T> {
-        with_scratch_arena(|a| {
-            let r = a.alloc_with(p_layout::<T>(), value);
-            a.track_drop(std::ptr::from_mut::<T>(r), 1);
-            // SAFETY: a fresh block of the arena, laid out by `p_layout`.
-            unsafe { P::from_arena(r) }
-        })
-    }
-
-    /// `P::new` or `P::new_scratch`.
-    #[inline]
-    pub fn new_in(scratch: bool, value: T) -> P<T> {
-        if scratch { P::new_scratch(value) } else { P::new(value) }
-    }
-
-    /// `P::new` that first takes a block of the right size from the current thread's free list (see `free`).
-    #[inline]
-    pub fn new_recycled(value: T) -> P<T> {
-        let class = const { arena::free_class(p_layout::<T>().size(), p_layout::<T>().align()) };
-        if class != 0
-            && let Some((block, a)) = with_arena(|a| a.pop_free(class).map(|b| (b, a)))
-        {
-            let p = block.cast::<T>();
-            // SAFETY: a dead block of exactly `p_layout::<T>().size()` bytes, 8-aligned (`free_class`).
-            unsafe { p.as_ptr().write(value) };
-            a.track_drop(p.as_ptr(), 1);
-            // SAFETY: as above; the block is now owned by the new value.
-            return unsafe { P::from_arena(&*p.as_ptr()) };
-        }
-        P::new(value)
-    }
-
+/// Handles rebuilt from their bits or key: for any lifetime, under the same contract (the bits came from a live handle
+/// of that lifetime).
+impl<'a, T> Ptr<'a, T> {
     /// The arena object at `bits`, which `to_bits` returned (tag bits cleared).
     ///
     /// # Safety
@@ -241,7 +205,7 @@ impl<T> P<T> {
             reason = "the mask directly documents the encoded pointer's 8-byte alignment invariant"
         )
     )]
-    pub unsafe fn from_bits(bits: usize) -> P<T> {
+    pub unsafe fn from_bits(bits: usize) -> Ptr<'a, T> {
         #[cfg(compressed_ptrs)]
         {
             debug_assert!(bits != 0 && bits & 7 == 0);
@@ -268,7 +232,7 @@ impl<T> P<T> {
     /// # Safety
     /// `key` must come from `key` of a live `P<T>` (same `T`, or a type whose value starts there).
     #[inline]
-    pub unsafe fn from_key(key: PKey) -> P<T> {
+    pub unsafe fn from_key(key: PKey) -> Ptr<'a, T> {
         #[cfg(compressed_ptrs)]
         // SAFETY: `key` came from `key` of a live `P<T>` (this function's contract): its handle, not 0.
         return Ptr(unsafe { std::num::NonZeroU32::new_unchecked(key) }, std::marker::PhantomData);
@@ -287,9 +251,9 @@ impl<T> P<T> {
     /// # Safety
     /// As `from_key`.
     #[inline]
-    pub unsafe fn from_key_opt(key: PKey) -> Option<P<T>> {
+    pub unsafe fn from_key_opt(key: PKey) -> Option<Ptr<'a, T>> {
         // SAFETY: a nonzero `key` came from `key` of a live `P<T>` (this function's contract).
-        (key != 0).then(|| unsafe { P::from_key(key) })
+        (key != 0).then(|| unsafe { Ptr::from_key(key) })
     }
 
     /// `from_bits` for an optional pointer: 0 is `None`.
@@ -297,11 +261,13 @@ impl<T> P<T> {
     /// # Safety
     /// As `from_bits`.
     #[inline]
-    pub unsafe fn from_bits_opt(bits: usize) -> Option<P<T>> {
+    pub unsafe fn from_bits_opt(bits: usize) -> Option<Ptr<'a, T>> {
         // SAFETY: nonzero `bits` came from `to_bits` of a live `P<T>` (this function's contract).
-        (bits != 0).then(|| unsafe { P::from_bits(bits) })
+        (bits != 0).then(|| unsafe { Ptr::from_bits(bits) })
     }
+}
 
+impl<T> P<T> {
     /// A pointer to an arena object (`P::get` of a live `P`, an object made with `alloc`, or a view of one that
     /// starts 8-aligned inside it). In compressed mode this is checked: anything outside the arena range (a static,
     /// a heap object) or not 8-aligned panics.
@@ -356,6 +322,60 @@ impl<'a, T: ?Sized> Ptr<'a, T> {
     #[inline]
     pub fn to_bits(self) -> usize {
         self.0.as_ptr().cast::<()>().expose_provenance()
+    }
+}
+
+/// The allocations that follow the thread's current target (`with_arena`): `P::new`'s, for any lifetime. Like
+/// `P::new`, they rely on the target outliving `'a` (the thread's arena lives for the process; a region outlives what
+/// is allocated while it is entered, by contract: see `arena`). A branded owner allocates through its `Cx` instead;
+/// these are for the paths that cannot yet (scratch and recycled allocation).
+impl<'a, T: 'a> Ptr<'a, T> {
+    /// `P::new` for a handle of lifetime `'a`.
+    #[inline]
+    pub fn new_current(value: T) -> Ptr<'a, T> {
+        with_arena(|a| {
+            let a: &'a Arena = a;
+            let r = a.alloc_with(p_layout::<T>(), value);
+            a.track_drop(std::ptr::from_mut::<T>(r), 1);
+            // SAFETY: a fresh block of the current arena, laid out by `p_layout`; the arena outlives `'a` (above).
+            unsafe { Ptr::from_arena(r) }
+        })
+    }
+
+    /// `P::new` in the thread's scratch region if one is entered (`arena::Region::enter_scratch`), even while escaped
+    /// from it: for values known to die with the scratch region (a node builder call's state, emit's nodes).
+    #[inline]
+    pub fn new_scratch(value: T) -> Ptr<'a, T> {
+        with_scratch_arena(|a| {
+            let a: &'a Arena = a;
+            let r = a.alloc_with(p_layout::<T>(), value);
+            a.track_drop(std::ptr::from_mut::<T>(r), 1);
+            // SAFETY: a fresh block of the arena, laid out by `p_layout`.
+            unsafe { Ptr::from_arena(r) }
+        })
+    }
+
+    /// `P::new` or `P::new_scratch`.
+    #[inline]
+    pub fn new_in(scratch: bool, value: T) -> Ptr<'a, T> {
+        if scratch { Ptr::new_scratch(value) } else { Ptr::new_current(value) }
+    }
+
+    /// `P::new` that first takes a block of the right size from the current thread's free list (see `free`).
+    #[inline]
+    pub fn new_recycled(value: T) -> Ptr<'a, T> {
+        let class = const { arena::free_class(p_layout::<T>().size(), p_layout::<T>().align()) };
+        if class != 0
+            && let Some((block, a)) = with_arena(|a| a.pop_free(class).map(|b| (b, a)))
+        {
+            let p = block.cast::<T>();
+            // SAFETY: a dead block of exactly `p_layout::<T>().size()` bytes, 8-aligned (`free_class`).
+            unsafe { p.as_ptr().write(value) };
+            a.track_drop(p.as_ptr(), 1);
+            // SAFETY: as above; the block is now owned by the new value.
+            return unsafe { Ptr::from_arena(&*p.as_ptr()) };
+        }
+        Ptr::new_current(value)
     }
 }
 
@@ -1087,10 +1107,11 @@ impl<'a, T> ThinSliceIn<'a, T> {
 }
 
 #[cfg(target_pointer_width = "64")]
-impl<T: 'static> ThinSlice<T> {
-    /// A slice of the process-lifetime arena; a long slice's record goes to the thread's current arena.
+impl<'a, T: 'a> ThinSliceIn<'a, T> {
+    /// A long slice's record goes to the current target (`Ptr::new_current`: `P::new`'s arena, which outlives `'a`
+    /// by `P::new`'s contract); `new_in` puts it in a context's arena instead.
     #[inline]
-    pub fn new(s: &'static [T]) -> Self {
+    pub fn new(s: &'a [T]) -> Self {
         if let Some(t) = Self::short(s) {
             return t;
         }
@@ -1098,8 +1119,8 @@ impl<T: 'static> ThinSlice<T> {
     }
 
     #[cold]
-    fn new_long(s: &'static [T]) -> Self {
-        Self::from_ref(P::new(s).get())
+    fn new_long(s: &'a [T]) -> Self {
+        Self::from_ref(Ptr::new_current(s).get())
     }
 }
 
@@ -1115,13 +1136,13 @@ impl<T: fmt::Debug> fmt::Debug for ThinSliceIn<'_, T> {
 /// length).
 pub struct ThinSliceCellIn<'a, T: 'a>(std::cell::Cell<ThinSliceIn<'a, T>>);
 
-impl<T: 'static> ThinSliceCell<T> {
+impl<'a, T: 'a> ThinSliceCellIn<'a, T> {
     #[inline]
-    pub fn new(s: &'static [T]) -> Self {
+    pub fn new(s: &'a [T]) -> Self {
         ThinSliceCellIn(std::cell::Cell::new(ThinSliceIn::new(s)))
     }
     #[inline]
-    pub fn set(&self, s: &'static [T]) {
+    pub fn set(&self, s: &'a [T]) {
         self.0.set(ThinSliceIn::new(s));
     }
 }
@@ -1152,9 +1173,9 @@ impl<T> Default for ThinSliceCellIn<'_, T> {
 /// A `Cell<Option<&'a [T]>>` in one word, like `ThinSliceCell` (for Go slices whose nil differs from empty).
 pub struct OptionThinSliceCellIn<'a, T: 'a>(std::cell::Cell<Option<ThinSliceIn<'a, T>>>);
 
-impl<T: 'static> OptionThinSliceCell<T> {
+impl<'a, T: 'a> OptionThinSliceCellIn<'a, T> {
     #[inline]
-    pub fn set(&self, s: Option<&'static [T]>) {
+    pub fn set(&self, s: Option<&'a [T]>) {
         self.0.set(s.map(ThinSliceIn::new));
     }
 }
@@ -1312,12 +1333,15 @@ pub type PSliceCell<T> = ThinSliceCell<T>;
 
 /// Copies a slice into the arena. Use for Go slices that are stored in long-lived objects.
 #[inline]
-pub fn alloc_slice<T: Copy>(items: &[T]) -> &'static [T] {
+pub fn alloc_slice<'a, T: Copy + 'a>(items: &[T]) -> &'a [T] {
     if items.is_empty() {
         return &[];
     }
-    let s: &'static [T] = with_arena(|a| &*a.alloc_slice_copy(items));
-    s
+    // The current arena outlives `'a` (`Ptr::new_current`'s contract; `'static` for the thread arena).
+    with_arena(|a| {
+        let a: &'a Arena = a;
+        &*a.alloc_slice_copy(items)
+    })
 }
 
 /// `alloc_slice` in the thread's scratch region if one is entered (see `P::new_scratch`), else like `alloc_slice`.
@@ -1359,21 +1383,22 @@ pub(crate) fn alloc_slice_aligned4(items: &[u8]) -> &'static [u8] {
 
 /// Moves a `Vec` of arbitrary (possibly non-`Copy`) items into the arena.
 #[inline]
-pub fn alloc_vec<T>(items: Vec<T>) -> &'static [T] {
+pub fn alloc_vec<'a, T: 'a>(items: Vec<T>) -> &'a [T] {
     if items.is_empty() {
         return &[];
     }
-    let s: &'static [T] = with_arena(|a| {
+    // The current arena outlives `'a` (`Ptr::new_current`'s contract; `'static` for the thread arena).
+    with_arena(|a| {
+        let a: &'a Arena = a;
         let s = a.alloc_vec(items);
         a.track_drop(s.as_mut_ptr(), s.len());
         &*s
-    });
-    s
+    })
 }
 
 /// `alloc_slice` that first takes a block of the right size from the current thread's free list (see `free`).
 #[inline]
-pub fn alloc_slice_recycled<T: Copy>(items: &[T]) -> &'static [T] {
+pub fn alloc_slice_recycled<'a, T: Copy + 'a>(items: &[T]) -> &'a [T] {
     if items.is_empty() {
         return &[];
     }
@@ -1382,14 +1407,18 @@ pub fn alloc_slice_recycled<T: Copy>(items: &[T]) -> &'static [T] {
         && let Some(block) = with_arena(|a| a.pop_free(class))
     {
         let p = block.cast::<T>();
-        // SAFETY: a dead block of exactly `size_of_val(items)` bytes, 8-aligned; `T: Copy`.
-        let s: &'static [T] = unsafe {
+        // SAFETY: a dead block of exactly `size_of_val(items)` bytes, 8-aligned; `T: Copy`. The current arena outlives
+        // `'a` (as for `Ptr::new_current`).
+        let s: &'a [T] = unsafe {
             std::ptr::copy_nonoverlapping(items.as_ptr(), p.as_ptr(), items.len());
             std::slice::from_raw_parts(p.as_ptr(), items.len())
         };
         return s;
     }
-    alloc_slice(items)
+    with_arena(|a| {
+        let a: &'a Arena = a;
+        &*a.alloc_slice_copy(items)
+    })
 }
 
 /// Gives a dead arena block back to the current thread's free list for its size (8-byte multiples up to
@@ -1448,7 +1477,7 @@ pub fn layout_of_pointee<T: ?Sized>(p: &T) -> (usize, usize, bool) {
 
 #[doc(hidden)]
 #[inline]
-pub fn layout_of_p<T>(_: P<T>) -> (usize, usize, bool) {
+pub fn layout_of_p<T>(_: Ptr<'_, T>) -> (usize, usize, bool) {
     (p_layout::<T>().size(), p_layout::<T>().align(), std::mem::needs_drop::<T>())
 }
 
@@ -1625,12 +1654,15 @@ fn arena_string_capacity(capacity: usize) -> std::ptr::NonNull<u8> {
 
 /// Copies a string into the arena.
 #[inline]
-pub fn alloc_str(s: &str) -> &'static str {
+pub fn alloc_str<'a>(s: &str) -> &'a str {
     if s.is_empty() {
         return "";
     }
-    let r: &'static str = with_arena(|a| &*a.alloc_str(s));
-    r
+    // The current arena outlives `'a` (`Ptr::new_current`'s contract; `'static` for the thread arena).
+    with_arena(|a| {
+        let a: &'a Arena = a;
+        &*a.alloc_str(s)
+    })
 }
 
 /// `alloc_str` in the thread's scratch region if one is entered (see `P::new_scratch`), else like `alloc_str`.
@@ -1758,6 +1790,16 @@ pub struct Cx<'a> {
     arena: &'a Arena,
     _brand: std::marker::PhantomData<fn(&'a ()) -> &'a ()>,
     _one_thread: std::marker::PhantomData<*const ()>,
+}
+
+impl Cx<'static> {
+    /// The context of the current allocation target, the arena `P::new` uses at this point (a region entered on
+    /// this thread, else the thread's own arena), for an owner that allocates for as long as that target lives: a
+    /// checker built by `new_checker` today. A region is not `'static`; like `P::new`, this relies on the region
+    /// outliving every value allocated in it (see `arena`) until regions hand out their own contexts (`ScratchRegion::cx`).
+    pub fn current() -> Cx<'static> {
+        with_arena(Cx::new)
+    }
 }
 
 impl<'a> Cx<'a> {

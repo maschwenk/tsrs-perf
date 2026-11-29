@@ -129,7 +129,7 @@ impl Resolver {
         enclosing_declaration: Option<P<Node>>,
         flags: nodebuilder::Flags,
         internal_flags: nodebuilder::InternalFlags,
-        tracker: &'static dyn SymbolTracker,
+        tracker: &'static dyn SymbolTracker<'static>,
     ) -> Option<P<Node>> {
         self.lock(|c| {
             self.r.create_return_type_of_signature_declaration(
@@ -149,7 +149,7 @@ impl Resolver {
         enclosing_declaration: Option<P<Node>>,
         flags: nodebuilder::Flags,
         internal_flags: nodebuilder::InternalFlags,
-        tracker: &'static dyn SymbolTracker,
+        tracker: &'static dyn SymbolTracker<'static>,
     ) -> Option<Vec<P<Node>>> {
         self.lock(|c| {
             self.r.create_type_parameters_of_signature_declaration(
@@ -169,7 +169,7 @@ impl Resolver {
         enclosing_declaration: Option<P<Node>>,
         flags: nodebuilder::Flags,
         internal_flags: nodebuilder::InternalFlags,
-        tracker: &'static dyn SymbolTracker,
+        tracker: &'static dyn SymbolTracker<'static>,
     ) -> Option<P<Node>> {
         self.lock(|c| {
             self.r.create_type_of_declaration(
@@ -186,7 +186,7 @@ impl Resolver {
     pub fn create_literal_const_value(
         self,
         node: P<Node>,
-        tracker: &'static dyn SymbolTracker,
+        tracker: &'static dyn SymbolTracker<'static>,
     ) -> Option<P<Node>> {
         self.lock(|c| self.r.create_literal_const_value(c, node, tracker))
     }
@@ -197,7 +197,7 @@ impl Resolver {
         enclosing_declaration: Option<P<Node>>,
         flags: nodebuilder::Flags,
         internal_flags: nodebuilder::InternalFlags,
-        tracker: &'static dyn SymbolTracker,
+        tracker: &'static dyn SymbolTracker<'static>,
     ) -> Option<P<Node>> {
         self.lock(|c| {
             self.r.create_type_of_expression(
@@ -217,7 +217,7 @@ impl Resolver {
         enclosing_declaration: Option<P<Node>>,
         flags: nodebuilder::Flags,
         internal_flags: nodebuilder::InternalFlags,
-        tracker: &'static dyn SymbolTracker,
+        tracker: &'static dyn SymbolTracker<'static>,
     ) -> Vec<P<Node>> {
         self.lock(|c| {
             self.r.create_late_bound_index_signatures(
@@ -237,7 +237,7 @@ impl Resolver {
         enclosing_declaration: Option<P<Node>>,
         flags: nodebuilder::Flags,
         internal_flags: nodebuilder::InternalFlags,
-        tracker: &'static dyn SymbolTracker,
+        tracker: &'static dyn SymbolTracker<'static>,
     ) -> Option<P<Node>> {
         self.lock(|c| {
             self.r.try_js_type_node_to_type_node(

@@ -5,12 +5,12 @@
 use std::cell::OnceCell;
 
 use tsrs_ast::{self as ast, Kind, Node, Symbol, SymbolFlags};
-use tsrs_core::{CompilerOptions, P};
+use tsrs_core::{CompilerOptions, P, Ptr};
 use tsrs_diagnostics::Message;
 
 use crate::NameResolver;
 
-pub struct ReferenceResolverHooks<H: 'static> {
+pub struct ReferenceResolverHooks<H> {
     pub resolve_name: Option<
         fn(
             &mut H,
@@ -33,7 +33,7 @@ pub struct ReferenceResolverHooks<H: 'static> {
     pub get_element_access_expression_name: Option<fn(&mut H, P<Node>) -> (String, bool)>,
 }
 
-impl<H: 'static> Default for ReferenceResolverHooks<H> {
+impl<H> Default for ReferenceResolverHooks<H> {
     fn default() -> Self {
         ReferenceResolverHooks {
             resolve_name: None,
@@ -48,20 +48,22 @@ impl<H: 'static> Default for ReferenceResolverHooks<H> {
     }
 }
 
-pub struct ReferenceResolver<H: 'static> {
-    resolver: OnceCell<P<NameResolver<H>>>,
+pub struct ReferenceResolver<H> {
+    /// Boxed rather than an arena handle so that the host `H` may be a branded checker (`CheckerIn<'c>`), which an
+    /// arena handle of `'static` lifetime could not name.
+    resolver: OnceCell<Box<NameResolver<H>>>,
     options: P<CompilerOptions>,
     hooks: ReferenceResolverHooks<H>,
 }
 
-pub fn new_reference_resolver<H: 'static>(
+pub fn new_reference_resolver<'a, H: 'a>(
     options: P<CompilerOptions>,
     hooks: ReferenceResolverHooks<H>,
-) -> P<ReferenceResolver<H>> {
-    P::new(ReferenceResolver { resolver: OnceCell::new(), options, hooks })
+) -> Ptr<'a, ReferenceResolver<H>> {
+    Ptr::new_current(ReferenceResolver { resolver: OnceCell::new(), options, hooks })
 }
 
-impl<H: 'static> ReferenceResolver<H> {
+impl<H> ReferenceResolver<H> {
     fn get_resolved_symbol(&self, h: &mut H, node: Option<P<Node>>) -> Option<P<Symbol>> {
         if let Some(node) = node
             && let Some(hook) = self.hooks.get_resolved_symbol
@@ -137,7 +139,7 @@ impl<H: 'static> ReferenceResolver<H> {
             );
         }
 
-        let resolver = *self.resolver.get_or_init(|| P::new(NameResolver::new(self.options, None)));
+        let resolver = self.resolver.get_or_init(|| Box::new(NameResolver::new(self.options, None)));
 
         resolver.resolve(
             h,

@@ -212,7 +212,7 @@ pub struct SupplementalReferencesTransformer {
 
 // Go: `*SymbolTrackerImpl` implements `nodebuilder.SymbolTracker` (checker.SymbolTracker); the methods are in
 // tracker.rs.
-impl SymbolTracker for SymbolTrackerImpl {
+impl SymbolTracker<'static> for SymbolTrackerImpl {
     fn track_symbol(
         &self,
         c: &mut Checker,

@@ -34,7 +34,7 @@ use tsrs_core::{CompilerOptions, P, ScriptTarget, Tristate};
 use tsrs_diagnostics as diagnostics;
 use tsrs_diagnostics::Message;
 
-pub struct NameResolver<H: 'static> {
+pub struct NameResolver<H> {
     pub compiler_options: P<CompilerOptions>,
     pub get_symbol_of_declaration: Option<fn(&mut H, P<Node>) -> Option<P<Symbol>>>,
     pub error:
@@ -55,7 +55,7 @@ pub struct NameResolver<H: 'static> {
     >,
 }
 
-impl<H: 'static> NameResolver<H> {
+impl<H> NameResolver<H> {
     // All hooks nil, like a Go `&binder.NameResolver{CompilerOptions: ..., Globals: ...}` literal.
     pub fn new(
         compiler_options: P<CompilerOptions>,
