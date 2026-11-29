@@ -1196,6 +1196,9 @@ pub struct Type {
     pub id: TypeId,
     data_tag: TypeDataTag,
     symbol_or_alias: Cell<TypeSymbolWord>,
+    /// Structural identity (`typeident.rs`): the same in every checker for the same type, 0 for none. Set once, by
+    /// the constructor that created the type, under `--fast` only.
+    ident: Cell<u64>,
 }
 
 /// `Type.object_flags`. Shared graph: a frozen type's flags written by a fork go to the fork's overlay,
@@ -1259,7 +1262,7 @@ impl ObjectFlagsCell {
     }
 }
 
-const _: () = assert!(std::mem::size_of::<Type>() == 24);
+const _: () = assert!(std::mem::size_of::<Type>() == 32);
 
 #[derive(Default)]
 struct TypeSymbolAlias {
@@ -1410,6 +1413,7 @@ impl Type {
             id,
             data_tag: T::TAG,
             symbol_or_alias: Cell::new(TypeSymbolWord(0)),
+            ident: Cell::new(0),
         };
         // SAFETY: `TypeAlloc` is `repr(C)` with the header first; arena values are never moved or freed.
         unsafe { P::new(TypeAlloc { header, data }).cast::<Type>() }
@@ -1713,6 +1717,18 @@ impl Type {
     #[inline]
     pub fn symbol(&self) -> Option<P<Symbol>> {
         self.symbol_or_alias.get().symbol()
+    }
+
+    /// The type's structural identity (`typeident.rs`), 0 for none.
+    #[inline]
+    pub(crate) fn ident(&self) -> u64 {
+        self.ident.get()
+    }
+
+    /// Sets the structural identity of a type its constructor just created (`typeident.rs`).
+    #[inline]
+    pub(crate) fn set_ident(&self, ident: u64) {
+        self.ident.set(ident);
     }
 
     #[inline]

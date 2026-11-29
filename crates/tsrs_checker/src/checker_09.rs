@@ -358,6 +358,8 @@ impl Checker {
                 ObjectFlags::Interface
             };
             let t = self.new_object_type(kind, Some(symbol));
+            let i = self.tid(crate::typeident::Tag::DeclaredClassOrInterface).symbol(symbol);
+            self.set_tid(t, i);
             links.declared_type.set(Some(t));
             let outer_type_parameters =
                 self.get_outer_type_parameters_of_class_or_interface(symbol);
@@ -379,6 +381,8 @@ impl Checker {
                 t.object_flags.set(t.object_flags.get_lazy() | ObjectFlags::Reference);
                 let d = t.as_interface_type();
                 let this_type = self.new_type_parameter(Some(symbol));
+                let i = self.tid(crate::typeident::Tag::ThisType).ty(t);
+                self.set_tid(this_type, i);
                 d.this_type.set(Some(this_type));
                 this_type.as_type_parameter().is_this_type.set(true);
                 this_type.as_type_parameter().constraint.set(Some(t));

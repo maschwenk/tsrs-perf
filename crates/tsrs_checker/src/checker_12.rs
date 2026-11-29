@@ -563,7 +563,10 @@ impl Checker {
         let symbol = symbol.into();
         let links = self.declared_type_links.get(symbol);
         if links.declared_type.get().is_none() {
-            links.declared_type.set(Some(self.new_type_parameter(symbol)));
+            let t = self.new_type_parameter(symbol);
+            let i = self.tid(crate::typeident::Tag::DeclaredTypeParameter).opt_symbol(symbol);
+            self.set_tid(t, i);
+            links.declared_type.set(Some(t));
         }
         links.declared_type.get().unwrap()
     }
@@ -1010,10 +1013,11 @@ impl Checker {
                 if node.kind() == Kind::TupleType && node.elements().is_empty() {
                     links.resolved_type.set(Some(target));
                 } else {
-                    links.resolved_type.set(Some(self.create_deferred_type_reference(
+                    let t = self.create_deferred_type_reference(
                         target, node, None, /*mapper*/
                         None, /*alias*/
-                    )));
+                    );
+                    links.resolved_type.set(Some(t));
                 }
             } else {
                 let element_types: Vec<P<Type>> = if node.kind() == Kind::ArrayType {
@@ -1214,6 +1218,8 @@ impl Checker {
             let t = self.new_object_type(ObjectFlags::Mapped, node.symbol());
             t.as_mapped_type().declaration.set(Some(node));
             t.set_alias(self.get_alias_for_type_node(node));
+            let i = self.tid(crate::typeident::Tag::TypeNode).node(node);
+            self.set_tid(t, i);
             links.resolved_type.set(Some(t));
             // Eagerly resolve the constraint type which forces an error if the constraint type circularly
             // references itself through one or more type aliases.
@@ -2046,6 +2052,17 @@ impl Checker {
         let mut t = self.tuple_types.get(&key);
         if t.is_none() {
             let target = self.create_tuple_target_type(element_infos, readonly);
+            if self.type_ident {
+                let mut i = self.tid(crate::typeident::Tag::TupleTarget).u64(u64::from(readonly));
+                for e in element_infos {
+                    i = i.u64(u64::from(e.flags.bits()));
+                    i = match e.labeled_declaration { Some(node) => i.u64(1).node(node), None => i.u64(0) };
+                }
+                self.set_tid(target, i);
+                let this_type = target.as_tuple_type().this_type.get().unwrap();
+                let ti = self.tid(crate::typeident::Tag::ThisType).ty(target);
+                self.set_tid(this_type, ti);
+            }
             self.tuple_types.insert(key, target);
             t = Some(target);
         }
@@ -2081,6 +2098,8 @@ impl Checker {
             // (`create_union_or_intersection_property`).
             while self.tuple_elements.len() < arity {
                 let type_parameter = self.new_type_parameter(None);
+                let i = self.tid(crate::typeident::Tag::TupleParameter).u64(self.tuple_elements.len() as u64);
+                self.set_tid(type_parameter, i);
                 let name = alloc_str(&self.tuple_elements.len().to_string());
                 self.tuple_elements.push((type_parameter, name));
             }
@@ -2601,6 +2620,10 @@ impl Checker {
     ) -> P<Type> {
         let intf = target.as_interface_type();
         if let Some(t) = intf.instantiations.get(type_arguments) {
+            #[cfg(feature = "identity-audit")]
+            if self.type_ident && t != target {
+                crate::typeident::audit::hit(t, self.tid(crate::typeident::Tag::Reference).ty(target).types(type_arguments));
+            }
             return t;
         }
         let propagating_flags =
@@ -2613,6 +2636,8 @@ impl Checker {
         d.target.set(Some(target));
         d.resolved_type_arguments.set(Some(alloc_slice(type_arguments)));
         intf.instantiations.add(t);
+        let i = self.tid(crate::typeident::Tag::Reference).ty(target).types(type_arguments);
+        self.set_tid(t, i);
         t
     }
 
@@ -2640,6 +2665,10 @@ impl Checker {
         d.target.set(Some(target));
         d.mapper.set(mapper);
         d.node.set(Some(node));
+        if mapper.is_none() && self.type_ident {
+            let ident = self.tid(crate::typeident::Tag::DeferredReference).ty(target).node(node).alias(alias);
+            self.set_tid(t, ident);
+        }
         t
     }
 
@@ -2896,6 +2925,8 @@ impl Checker {
             if d.fresh_type.get().is_none() {
                 let f = self.new_literal_type(t.flags(), d.value.get(), Some(t));
                 f.set_symbol(t.symbol());
+                let i = self.tid(crate::typeident::Tag::FreshLiteral).ty(t);
+                self.set_tid(f, i);
                 f.as_literal_type().fresh_type.set(Some(f));
                 d.fresh_type.set(Some(f));
             }
@@ -2920,6 +2951,8 @@ impl Checker {
                 Some(LiteralValue::String(alloc_str(value))),
                 None,
             );
+            let i = self.tid(crate::typeident::Tag::StringLiteral).str(value);
+            self.set_tid(literal, i);
             self.string_literal_types.insert_new(literal);
             t = Some(literal);
         }
@@ -2947,6 +2980,8 @@ impl Checker {
                 Some(LiteralValue::Number(value)),
                 None,
             );
+            let i = self.tid(crate::typeident::Tag::NumberLiteral).u64(crate::typeident::hash_of(&value));
+            self.set_tid(literal, i);
             self.number_literal_types.insert(value, literal);
             t = Some(literal);
         }
@@ -2962,6 +2997,8 @@ impl Checker {
                 Some(LiteralValue::BigInt(value)),
                 None,
             );
+            let i = self.tid(crate::typeident::Tag::BigIntLiteral).u64(crate::typeident::hash_of(&value));
+            self.set_tid(literal, i);
             self.bigint_literal_types.insert(value, literal);
             t = Some(literal);
         }
@@ -3041,6 +3078,11 @@ impl Checker {
         if t.is_none() {
             let literal = self.new_literal_type(flags, Some(value), None);
             literal.set_symbol(Some(symbol));
+            let i = self
+                .tid(crate::typeident::Tag::EnumLiteral)
+                .symbol(enum_symbol)
+                .u64(crate::typeident::hash_of(&key.value));
+            self.set_tid(literal, i);
             self.enum_literal_types.insert(key, literal);
             t = Some(literal);
         }

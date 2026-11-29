@@ -1240,6 +1240,10 @@ impl Relater {
             false, /*ignoreConstraints*/
         );
         let entry = self.rel().lookup(id);
+        #[cfg(feature = "identity-audit")]
+        if self.source_stack.borrow().is_empty() && self.target_stack.borrow().is_empty() {
+            crate::typeident::audit::relation(source, target, entry == RelationComparisonResult::None);
+        }
         crate::sitecount::hit(
             "relation cache (recursiveTypeRelatedTo)",
             if entry == RelationComparisonResult::None { "miss" } else { "hit" },

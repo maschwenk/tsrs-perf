@@ -143,6 +143,7 @@ pub(crate) use relater_1::*;
 pub(crate) mod flow;
 mod infermemo;
 mod relater_2;
+mod typeident;
 mod unioncache;
 mod uniontrace;
 pub(crate) use flow::*;

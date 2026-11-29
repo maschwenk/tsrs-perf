@@ -2074,6 +2074,14 @@ impl Checker {
             t
         } else {
             let t = self.new_template_literal_type(&new_text_refs, &new_types);
+            if self.type_ident {
+                let mut i = self.tid(crate::typeident::Tag::TemplateLiteral).u64(new_text_refs.len() as u64);
+                for s in &new_text_refs {
+                    i = i.str(s);
+                }
+                let i = i.types(&new_types);
+                self.set_tid(t, i);
+            }
             self.template_literal_types.insert(key, t);
             t
         }
@@ -2237,6 +2245,8 @@ impl Checker {
             result
         } else {
             let result = self.new_string_mapping_type(symbol, t);
+            let i = self.tid(crate::typeident::Tag::StringMapping).symbol(symbol).ty(t);
+            self.set_tid(result, i);
             self.string_mapping_types.insert(key, result);
             result
         }

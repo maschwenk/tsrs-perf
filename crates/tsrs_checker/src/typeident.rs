@@ -1,0 +1,209 @@
+//! Names for type constructors in the creation-time identity experiment. Zero propagates
+//! through a constructor if one of its semantic inputs is unknown. No compiler decision reads these names.
+
+use tsrs_ast::{Node, NodeFlags, Symbol, SymbolFlags};
+use tsrs_core::ptr::P;
+use crate::types::{Type, TypeAlias};
+
+#[derive(Clone, Copy)]
+#[repr(u64)]
+pub(crate) enum Tag {
+    Builtin = 1, StringLiteral, NumberLiteral, BigIntLiteral, EnumLiteral, FreshLiteral,
+    UniqueSymbol, DeclaredClassOrInterface, ThisType, DeclaredTypeParameter, SymbolType,
+    TypeNode, Reference, TupleTarget, TupleParameter, Union, Intersection, Index,
+    IndexedAccess, TemplateLiteral, StringMapping, Substitution, ObjectInstantiation,
+    MappedParameter, DeferredReference, Alias,
+}
+
+#[inline]
+fn fold(a: u64, b: u64) -> u64 {
+    let m = u128::from(a ^ 0xa076_1d64_78bd_642f) * u128::from(b ^ 0xe703_7ed1_a0b4_28db);
+    m as u64 ^ (m >> 64) as u64
+}
+
+pub(crate) fn hash_of<T: std::hash::Hash>(v: &T) -> u64 {
+    use std::hash::Hasher;
+    let mut h = rustc_hash::FxHasher::default();
+    v.hash(&mut h);
+    h.finish()
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Ident(u64);
+
+impl Ident {
+    pub(crate) const NONE: Self = Self(0);
+
+    #[inline]
+    pub(crate) fn new(tag: Tag) -> Self {
+        Self(fold(tag as u64, 0x9e37_79b9_7f4a_7c15))
+    }
+
+    #[inline]
+    pub(crate) fn u64(self, value: u64) -> Self {
+        if self.0 == 0 { return self; }
+        // A fold to zero also declines to name the type.
+        Self(fold(self.0, value))
+    }
+
+    #[inline]
+    pub(crate) fn ty(self, t: P<Type>) -> Self {
+        let child = t.ident();
+        if child == 0 { Self(0) } else { self.u64(child) }
+    }
+
+    #[inline]
+    pub(crate) fn types(mut self, ts: &[P<Type>]) -> Self {
+        self = self.u64(ts.len() as u64);
+        for &t in ts {
+            if self.0 == 0 { break; }
+            self = self.ty(t);
+        }
+        self
+    }
+
+    // A union's local sort can break ties with a type number. Summing a mix of
+    // each member makes the digest independent of that order. Arity is part of the key.
+    #[inline]
+    fn members(self, ts: &[P<Type>]) -> Self {
+        let mut sum = 0u64;
+        for &t in ts {
+            let h = t.ident();
+            if h == 0 { return Self(0); }
+            sum = sum.wrapping_add(fold(0x517c_c1b7_2722_0a95, h));
+        }
+        self.u64(ts.len() as u64).u64(sum)
+    }
+
+    pub(crate) fn union(self, types: &[P<Type>], origin: Option<P<Type>>, alias: Option<P<TypeAlias>>) -> Self {
+        // An origin can be a partially resolved keyof or an uninterned expression recording
+        // how the constituents were reduced. The reduced result alone is not its cache key.
+        if origin.is_some() { return Self(0); }
+        self.members(types).alias(alias)
+    }
+
+    #[inline]
+    pub(crate) fn str(self, s: &str) -> Self {
+        self.u64(xxhash_rust::xxh3::xxh3_64(s.as_bytes()))
+    }
+
+    pub(crate) fn symbol(self, s: P<Symbol>) -> Self {
+        if self.0 == 0 || s.flags().intersects(SymbolFlags::Transient) {
+            return Self(0);
+        }
+        // Only the binder's symbol can use this declaration as its name. Synthesized
+        // symbols can borrow a declaration while holding a different mapper or member set.
+        let Some(&d) = s.declarations().first() else { return Self(0); };
+        let role = if d.symbol() == Some(s) {
+            1
+        } else if d.local_symbol() == Some(s) {
+            2
+        } else {
+            return Self(0);
+        };
+        self.u64(role).node(d)
+    }
+
+    pub(crate) fn node(self, n: P<Node>) -> Self {
+        if self.0 == 0 || n.flags().intersects(NodeFlags::Synthesized) || n.end() <= n.pos() {
+            return Self(0);
+        }
+        let (Some(start), Some(end)) = (n.pos().source_offset(), n.end().source_offset()) else { return Self(0); };
+        let Some(file) = tsrs_ast::get_source_file_of_node(n) else { return Self(0); };
+        self.str(file.path().as_str()).u64(n.kind() as u64)
+            .u64(u64::from(start)).u64(u64::from(end))
+    }
+
+    #[inline]
+    pub(crate) fn opt_symbol(self, s: Option<P<Symbol>>) -> Self {
+        s.map_or(Self(0), |s| self.symbol(s))
+    }
+
+    #[inline]
+    pub(crate) fn alias(self, alias: Option<P<TypeAlias>>) -> Self {
+        if self.0 == 0 { return self; }
+        match alias {
+            None => self.u64(0),
+            Some(a) => self.u64(Tag::Alias as u64).opt_symbol(a.symbol.get()).types(a.type_arguments.get()),
+        }
+    }
+}
+
+impl crate::checker::Checker {
+    #[inline]
+    pub(crate) fn tid(&self, tag: Tag) -> Ident {
+        if self.type_ident { Ident::new(tag) } else { Ident(0) }
+    }
+
+    #[inline]
+    pub(crate) fn set_tid(&self, t: P<Type>, ident: Ident) {
+        if ident.0 != 0 {
+            #[cfg(feature = "identity-audit")]
+            self.ident_audit.borrow_mut().assign(t, ident.0);
+            t.set_ident(ident.0);
+        }
+    }
+
+    pub(crate) fn name_builtin(&self, t: P<Type>, name: &str) {
+        if self.type_ident && t.ident() == 0 {
+            self.set_tid(t, Ident::new(Tag::Builtin).str(name));
+        }
+    }
+
+    pub fn identity_audit_finish() {
+        #[cfg(feature = "identity-audit")]
+        audit::finish();
+    }
+}
+
+#[cfg(feature = "identity-audit")]
+pub(crate) mod audit {
+    use super::*;
+    use rustc_hash::FxHashMap;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    static COLLISIONS: AtomicU64 = AtomicU64::new(0);
+    static SPLITS: AtomicU64 = AtomicU64::new(0);
+    static CHECKED: AtomicU64 = AtomicU64::new(0);
+    static OUTER: AtomicU64 = AtomicU64::new(0);
+    static OUTER_BOTH: AtomicU64 = AtomicU64::new(0);
+    static MISSES: AtomicU64 = AtomicU64::new(0);
+    static MISSES_BOTH: AtomicU64 = AtomicU64::new(0);
+
+    #[derive(Default)]
+    pub(crate) struct Audit {
+        reverse: FxHashMap<u64, u32>,
+    }
+
+    impl Audit {
+        pub(crate) fn assign(&mut self, t: P<Type>, h: u64) {
+            if t.ident() != 0 && t.ident() != h { SPLITS.fetch_add(1, Relaxed); }
+            if let Some(existing) = self.reverse.insert(h, t.id.0) && existing != t.id.0 {
+                COLLISIONS.fetch_add(1, Relaxed);
+            }
+        }
+    }
+
+    // Compare the identity built from the incoming arguments with the one returned by
+    // the checker's own interner. The release binary omits this second construction.
+    pub(crate) fn hit(t: P<Type>, expected: Ident) {
+        CHECKED.fetch_add(1, Relaxed);
+        if t.ident() != expected.0 { SPLITS.fetch_add(1, Relaxed); }
+    }
+
+    pub(crate) fn relation(source: P<Type>, target: P<Type>, miss: bool) {
+        let both = u64::from(source.ident() != 0 && target.ident() != 0);
+        OUTER.fetch_add(1, Relaxed);
+        OUTER_BOTH.fetch_add(both, Relaxed);
+        if miss {
+            MISSES.fetch_add(1, Relaxed);
+            MISSES_BOTH.fetch_add(both, Relaxed);
+        }
+    }
+
+    pub(crate) fn finish() {
+        eprintln!("IDENTITY_AUDIT outer={} both={} misses={} keyed_misses={} collisions={} splits={} hits_checked={}",
+            OUTER.load(Relaxed), OUTER_BOTH.load(Relaxed), MISSES.load(Relaxed), MISSES_BOTH.load(Relaxed),
+            COLLISIONS.load(Relaxed), SPLITS.load(Relaxed), CHECKED.load(Relaxed));
+    }
+}

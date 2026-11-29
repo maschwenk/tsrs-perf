@@ -125,6 +125,7 @@ fn main() -> std::process::ExitCode {
     tsrs_compiler::Checker::union_cache_finish();
     // TSRS_INFER_MEMO_STATS / TSRS_INFER_MEMO=shadow: the inference memo's totals.
     tsrs_compiler::Checker::infer_memo_finish();
+    tsrs_compiler::Checker::identity_audit_finish();
     tsrs_core::memsplit::report("exit");
     let _ = std::io::Write::flush(&mut std::io::stdout());
     let _ = std::io::Write::flush(&mut std::io::stderr());

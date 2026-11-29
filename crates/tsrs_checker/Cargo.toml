@@ -20,6 +20,8 @@ workspace = true
 site-counts = []
 # TSRS_WORK_CENSUS: attribute checker work to source patterns (workcensus.rs, docs/DEBUGGING.md).
 work-census = []
+# Creation-time type identity coverage and interner consistency.
+identity-audit = []
 
 [dependencies]
 tsrs_core.workspace = true

@@ -1858,21 +1858,30 @@ impl Checker {
             {
                 new_mapper = Self::combine_type_mappers(Some(new_mapper), m);
             }
+            let ident = if self.type_ident && !target.object_flags().intersects(ObjectFlags::SingleSignatureType) {
+                self.tid(crate::typeident::Tag::ObjectInstantiation).ty(target).types(&type_arguments).alias(new_alias)
+                    .u64(u64::from(t.object_flags().intersects(ObjectFlags::SingleSignatureType)))
+            } else {
+                crate::typeident::Ident::NONE
+            };
             let r = if target.object_flags().intersects(ObjectFlags::Reference) {
-                self.create_deferred_type_reference(
+                let r = self.create_deferred_type_reference(
                     t.target().unwrap(),
                     t.as_type_reference().node.get().unwrap(),
                     Some(new_mapper),
                     new_alias,
-                )
+                );
+                self.set_tid(r, ident);
+                r
             } else if target.object_flags().intersects(ObjectFlags::Mapped) {
-                self.instantiate_mapped_type(target, new_mapper, new_alias)
+                self.instantiate_mapped_type(target, new_mapper, new_alias, ident)
             } else {
-                self.instantiate_anonymous_type(target, new_mapper, new_alias)
+                self.instantiate_anonymous_type(target, new_mapper, new_alias, ident)
             };
             // tsrs-only: not cached when the instantiation reported TS2590 (`too_complex_since`).
             if !self.too_complex_since(too_complex_before) {
                 self.object_type_instantiations.own.get_mut(&target).unwrap().insert(key, r);
+
             }
             if r.flags().intersects(TypeFlags::ObjectFlagsType)
                 && !r.object_flags_lazy().intersects(ObjectFlags::CouldContainTypeVariablesComputed)
@@ -2014,6 +2023,7 @@ impl Checker {
         t: P<Type>,
         m: P<TypeMapper>,
         alias: Option<P<TypeAlias>>,
+        ident: crate::typeident::Ident,
     ) -> P<Type> {
         let mut m = m;
         let mut alias = alias;
@@ -2024,12 +2034,14 @@ impl Checker {
                 | ObjectFlags::Instantiated,
             t.symbol(),
         );
+        self.set_tid(result, ident);
         if t.object_flags().intersects(ObjectFlags::Mapped) {
             result.as_mapped_type().declaration.set(t.as_mapped_type().declaration.get());
             // C.f. instantiateSignature
             let orig_type_parameter = self.get_type_parameter_from_mapped_type(t);
             let fresh_type_parameter = self.clone_type_parameter(orig_type_parameter);
             result.as_mapped_type().type_parameter.set(Some(fresh_type_parameter));
+            self.set_tid(fresh_type_parameter, self.tid(crate::typeident::Tag::MappedParameter).ty(result));
             m = Self::combine_type_mappers(
                 Some(new_simple_type_mapper(orig_type_parameter, fresh_type_parameter)),
                 m,
@@ -2108,7 +2120,7 @@ impl Checker {
             let mut result = root.instantiations.get(&key);
             if result.is_none() {
                 let too_complex_before = self.too_complex_reports;
-                let census_span = self.census_begin(crate::workcensus::Cat::CondInst, || {
+                    let census_span = self.census_begin(crate::workcensus::Cat::CondInst, || {
                     crate::workcensus::CKey::Root(root)
                 });
                 let mut census_fan_out: Option<usize> = None;
@@ -2234,6 +2246,7 @@ impl Checker {
         t: P<Type>,
         m: P<TypeMapper>,
         alias: Option<P<TypeAlias>>,
+        ident: crate::typeident::Ident,
     ) -> P<Type> {
         // For a homomorphic mapped type { [P in keyof T]: X }, where T is some type variable, the mapping
         // operation depends on T as follows:
@@ -2263,7 +2276,7 @@ impl Checker {
         if self.instantiate_type(constraint_type, Some(m)) == self.wildcard_type {
             return self.wildcard_type;
         }
-        self.instantiate_anonymous_type(t, m, alias)
+        self.instantiate_anonymous_type(t, m, alias, ident)
     }
 
     // The `instantiateConstituent` closure of instantiateMappedType (checker.go:22975).
@@ -2314,7 +2327,7 @@ impl Checker {
                 return self.get_intersection_type(&types);
             }
         }
-        self.instantiate_anonymous_type(t, prepend_type_mapping(type_variable, s, Some(m)), None)
+        self.instantiate_anonymous_type(t, prepend_type_mapping(type_variable, s, Some(m)), None, crate::typeident::Ident::NONE)
     }
 
     // checker.go:23005
@@ -2875,6 +2888,8 @@ impl Checker {
             } else {
                 let t = self.new_object_type(ObjectFlags::Anonymous, node.symbol());
                 t.set_alias(alias);
+                let i = self.tid(crate::typeident::Tag::TypeNode).node(node);
+                self.set_tid(t, i);
                 links.resolved_type.set(Some(t));
             }
         }
@@ -2949,6 +2964,8 @@ impl Checker {
                         b.push('@');
                         b.push_str(&get_symbol_id(symbol).0.to_string());
                         let unique_type = self.new_unique_es_symbol_type(symbol, &b);
+                        let i = self.tid(crate::typeident::Tag::UniqueSymbol).symbol(symbol);
+                        self.set_tid(unique_type, i);
                         self.unique_es_symbol_types.insert(symbol, unique_type);
                         unique_type
                     };

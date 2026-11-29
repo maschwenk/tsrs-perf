@@ -1268,6 +1268,10 @@ pub struct Checker {
     /// `tsrs_core::lazymembers::enabled()` (`--fast` / `--lazyMembers`; `TSRS_LAZY_MEMBERS` overrides the preset): no lazy
     /// table is created when false.
     pub(crate) lazy_members: bool,
+    /// Structural type identities are computed (`typeident.rs`): under `--fast`, unless `TSRS_TYPE_IDENT=0`.
+    pub(crate) type_ident: bool,
+    #[cfg(feature = "identity-audit")]
+    pub(crate) ident_audit: std::cell::RefCell<crate::typeident::audit::Audit>,
     /// Counter for mapped types whose members are being resolved (see `resolve_mapped_type_members`).
     /// Used to avoid shortcuts that would bypass the empty-members guard on recursive resolution.
     pub(crate) mapped_types_resolving: u32,
@@ -1773,6 +1777,10 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         object_type_instantiations: crate::basedmap::Based::default(),
         lazy_mapped_tables: crate::basedmap::Based::default(),
         lazy_members: tsrs_core::lazymembers::enabled(),
+        type_ident: tsrs_core::fast::enabled()
+            && !std::env::var("TSRS_TYPE_IDENT").is_ok_and(|v| v == "0"),
+        #[cfg(feature = "identity-audit")]
+        ident_audit: Default::default(),
         mapped_types_resolving: 0,
         deep_nested_shadow: std::env::var("TSRS_DEEP_NESTED").is_ok_and(|v| v == "shadow"),
         lazy_tuples: tsrs_core::lazymembers::lazy_tuples(),
@@ -2021,53 +2029,82 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
     c.name_resolver = c.create_name_resolver();
     c.name_resolver_for_suggestion = c.create_name_resolver_for_suggestion();
     c.any_type = c.new_intrinsic_type(TypeFlags::Any, "any");
+    c.name_builtin(c.any_type, "any_type");
     c.auto_type = c.new_intrinsic_type_ex(TypeFlags::Any, "any", ObjectFlags::NonInferrableType);
+    c.name_builtin(c.auto_type, "auto_type");
     c.wildcard_type = c.new_intrinsic_type(TypeFlags::Any, "any");
+    c.name_builtin(c.wildcard_type, "wildcard_type");
     c.blocked_string_type = c.new_intrinsic_type(TypeFlags::Any, "any");
+    c.name_builtin(c.blocked_string_type, "blocked_string_type");
     c.error_type = c.new_intrinsic_type(TypeFlags::Any, "error");
+    c.name_builtin(c.error_type, "error_type");
     c.unresolved_type = c.new_intrinsic_type(TypeFlags::Any, "unresolved");
+    c.name_builtin(c.unresolved_type, "unresolved_type");
     c.non_inferrable_any_type =
         c.new_intrinsic_type_ex(TypeFlags::Any, "any", ObjectFlags::ContainsWideningType);
+    c.name_builtin(c.non_inferrable_any_type, "non_inferrable_any_type");
     c.intrinsic_marker_type = c.new_intrinsic_type(TypeFlags::Any, "intrinsic");
+    c.name_builtin(c.intrinsic_marker_type, "intrinsic_marker_type");
     c.unknown_type = c.new_intrinsic_type(TypeFlags::Unknown, "unknown");
+    c.name_builtin(c.unknown_type, "unknown_type");
     c.undefined_type = c.new_intrinsic_type(TypeFlags::Undefined, "undefined");
+    c.name_builtin(c.undefined_type, "undefined_type");
     c.undefined_widening_type = c.create_widening_type(c.undefined_type);
+    c.name_builtin(c.undefined_widening_type, "undefined_widening_type");
     c.missing_type = c.new_intrinsic_type(TypeFlags::Undefined, "undefined");
+    c.name_builtin(c.missing_type, "missing_type");
     c.undefined_or_missing_type =
         if c.exact_optional_property_types { c.missing_type } else { c.undefined_type };
     c.optional_type = c.new_intrinsic_type(TypeFlags::Undefined, "undefined");
+    c.name_builtin(c.optional_type, "optional_type");
     c.null_type = c.new_intrinsic_type(TypeFlags::Null, "null");
+    c.name_builtin(c.null_type, "null_type");
     c.null_widening_type = c.create_widening_type(c.null_type);
+    c.name_builtin(c.null_widening_type, "null_widening_type");
     c.string_type = c.new_intrinsic_type(TypeFlags::String, "string");
+    c.name_builtin(c.string_type, "string_type");
     c.number_type = c.new_intrinsic_type(TypeFlags::Number, "number");
+    c.name_builtin(c.number_type, "number_type");
     c.bigint_type = c.new_intrinsic_type(TypeFlags::BigInt, "bigint");
+    c.name_builtin(c.bigint_type, "bigint_type");
     c.regular_false_type =
         c.new_literal_type(TypeFlags::BooleanLiteral, Some(LiteralValue::Boolean(false)), None);
+    c.name_builtin(c.regular_false_type, "regular_false_type");
     c.false_type = c.new_literal_type(
         TypeFlags::BooleanLiteral,
         Some(LiteralValue::Boolean(false)),
         Some(c.regular_false_type),
     );
+    c.name_builtin(c.false_type, "false_type");
     c.regular_false_type.as_literal_type().fresh_type.set(Some(c.false_type));
     c.false_type.as_literal_type().fresh_type.set(Some(c.false_type));
     c.regular_true_type =
         c.new_literal_type(TypeFlags::BooleanLiteral, Some(LiteralValue::Boolean(true)), None);
+    c.name_builtin(c.regular_true_type, "regular_true_type");
     c.true_type = c.new_literal_type(
         TypeFlags::BooleanLiteral,
         Some(LiteralValue::Boolean(true)),
         Some(c.regular_true_type),
     );
+    c.name_builtin(c.true_type, "true_type");
     c.regular_true_type.as_literal_type().fresh_type.set(Some(c.true_type));
     c.true_type.as_literal_type().fresh_type.set(Some(c.true_type));
     c.boolean_type = c.get_union_type(&[c.regular_false_type, c.regular_true_type]);
     c.es_symbol_type = c.new_intrinsic_type(TypeFlags::ESSymbol, "symbol");
+    c.name_builtin(c.es_symbol_type, "es_symbol_type");
     c.void_type = c.new_intrinsic_type(TypeFlags::Void, "void");
+    c.name_builtin(c.void_type, "void_type");
     c.never_type = c.new_intrinsic_type(TypeFlags::Never, "never");
+    c.name_builtin(c.never_type, "never_type");
     c.silent_never_type =
         c.new_intrinsic_type_ex(TypeFlags::Never, "never", ObjectFlags::NonInferrableType);
+    c.name_builtin(c.silent_never_type, "silent_never_type");
     c.implicit_never_type = c.new_intrinsic_type(TypeFlags::Never, "never");
+    c.name_builtin(c.implicit_never_type, "implicit_never_type");
     c.unreachable_never_type = c.new_intrinsic_type(TypeFlags::Never, "never");
+    c.name_builtin(c.unreachable_never_type, "unreachable_never_type");
     c.non_primitive_type = c.new_intrinsic_type(TypeFlags::NonPrimitive, "object");
+    c.name_builtin(c.non_primitive_type, "non_primitive_type");
     c.string_or_number_type = c.get_union_type(&[c.string_type, c.number_type]);
     c.string_number_symbol_type =
         c.get_union_type(&[c.string_type, c.number_type, c.es_symbol_type]);
@@ -2081,7 +2118,8 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         c.null_type,
         c.undefined_type,
     ]);
-    c.unique_literal_type = c.new_intrinsic_type(TypeFlags::Never, "never"); // Special `never` flagged by union reduction to behave as a literal
+    c.unique_literal_type = c.new_intrinsic_type(TypeFlags::Never, "never");
+    c.name_builtin(c.unique_literal_type, "unique_literal_type"); // Special `never` flagged by union reduction to behave as a literal
     c.unique_literal_mapper =
         new_function_type_mapper(Checker::get_unique_literal_type_for_type_parameter);
     c.report_unreliable_mapper = new_function_type_mapper(Checker::report_unreliable_worker);
@@ -2089,29 +2127,44 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
     c.restrictive_mapper = new_function_type_mapper(Checker::restrictive_mapper_worker);
     c.permissive_mapper = new_function_type_mapper(Checker::permissive_mapper_worker);
     c.empty_object_type = c.new_anonymous_type(None /*symbol*/, None, &[], &[], &[]);
+    c.name_builtin(c.empty_object_type, "empty_object_type");
     c.empty_jsx_object_type = c.new_anonymous_type(None /*symbol*/, None, &[], &[], &[]);
+    c.name_builtin(c.empty_jsx_object_type, "empty_jsx_object_type");
     c.empty_fresh_jsx_object_type = c.new_anonymous_type(None /*symbol*/, None, &[], &[], &[]);
+    c.name_builtin(c.empty_fresh_jsx_object_type, "empty_fresh_jsx_object_type");
     let type_literal_symbol =
         c.new_symbol(SymbolFlags::TypeLiteral, ast::INTERNAL_SYMBOL_NAME_TYPE);
     c.empty_type_literal_type =
         c.new_anonymous_type(Some(type_literal_symbol), None, &[], &[], &[]);
+    c.name_builtin(c.empty_type_literal_type, "empty_type_literal_type");
     c.unknown_empty_object_type = c.new_anonymous_type(None /*symbol*/, None, &[], &[], &[]);
+    c.name_builtin(c.unknown_empty_object_type, "unknown_empty_object_type");
     c.unknown_union_type = c.create_unknown_union_type();
     c.empty_generic_type = c.new_anonymous_type(None /*symbol*/, None, &[], &[], &[]);
+    c.name_builtin(c.empty_generic_type, "empty_generic_type");
     c.object_type_instantiations.insert(c.empty_generic_type, PackedMap::default());
     c.any_function_type = c.new_anonymous_type(None /*symbol*/, None, &[], &[], &[]);
+    c.name_builtin(c.any_function_type, "any_function_type");
     c.any_function_type
         .object_flags
         .set(c.any_function_type.object_flags.get_lazy() | ObjectFlags::NonInferrableType);
     c.no_constraint_type = c.new_anonymous_type(None /*symbol*/, None, &[], &[], &[]);
+    c.name_builtin(c.no_constraint_type, "no_constraint_type");
     c.circular_constraint_type = c.new_anonymous_type(None /*symbol*/, None, &[], &[], &[]);
+    c.name_builtin(c.circular_constraint_type, "circular_constraint_type");
     c.resolving_default_type = c.new_anonymous_type(None /*symbol*/, None, &[], &[], &[]);
+    c.name_builtin(c.resolving_default_type, "resolving_default_type");
     c.marker_super_type = c.new_type_parameter(None);
+    c.name_builtin(c.marker_super_type, "marker_super_type");
     c.marker_sub_type = c.new_type_parameter(None);
+    c.name_builtin(c.marker_sub_type, "marker_sub_type");
     c.marker_sub_type.as_type_parameter().constraint.set(Some(c.marker_super_type));
     c.marker_other_type = c.new_type_parameter(None);
+    c.name_builtin(c.marker_other_type, "marker_other_type");
     c.marker_super_type_for_check = c.new_type_parameter(None);
+    c.name_builtin(c.marker_super_type_for_check, "marker_super_type_for_check");
     c.marker_sub_type_for_check = c.new_type_parameter(None);
+    c.name_builtin(c.marker_sub_type_for_check, "marker_sub_type_for_check");
     c.marker_sub_type_for_check
         .as_type_parameter()
         .constraint
@@ -2319,6 +2372,9 @@ impl Checker {
             ),
             lazy_mapped_tables: crate::basedmap::Based::over(&base.lazy_mapped_tables),
             lazy_members: base.lazy_members,
+            type_ident: base.type_ident,
+            #[cfg(feature = "identity-audit")]
+            ident_audit: Default::default(),
             mapped_types_resolving: base.mapped_types_resolving,
             deep_nested_shadow: base.deep_nested_shadow,
             lazy_tuples: base.lazy_tuples,

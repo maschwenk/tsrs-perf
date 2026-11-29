@@ -216,6 +216,10 @@ impl Checker {
         }
         let key = get_union_key(types, origin, alias);
         if let Some(t) = self.union_types.get(&key) {
+            #[cfg(feature = "identity-audit")]
+            if self.type_ident {
+                crate::typeident::audit::hit(t, self.tid(crate::typeident::Tag::Union).union(types, origin, alias.alias()));
+            }
             return t;
         }
         let flags = precomputed_object_flags
@@ -229,6 +233,10 @@ impl Checker {
         }
         t.as_union_type().set_origin(origin);
         t.set_alias(alias.alias());
+        if self.type_ident {
+            let i = self.tid(crate::typeident::Tag::Union).union(types, origin, t.alias());
+            self.set_tid(t, i);
+        }
         if types.len() == 2
             && types[0].flags().intersects(TypeFlags::BooleanLiteral)
             && types[1].flags().intersects(TypeFlags::BooleanLiteral)
@@ -1032,6 +1040,15 @@ impl Checker {
                 );
                 r = self.new_intersection_type(object_flags | propagated, type_set);
                 r.set_alias(alias.alias());
+                if self.type_ident {
+                    let i = self.tid(crate::typeident::Tag::Intersection).types(type_set);
+                    let i = if flags.intersects(IntersectionFlags::NoConstraintReduction) {
+                        i.u64(1)
+                    } else {
+                        i.u64(0).alias(r.alias())
+                    };
+                    self.set_tid(r, i);
+                }
             }
             // tsrs-only: not cached when a TS2590 was reported below (a split, a restart or an inner intersection
             // returned the error type; `too_complex_since`).
@@ -2333,6 +2350,11 @@ impl Checker {
             return index_type;
         }
         let index_type = self.new_index_type(t, index_flags & IndexFlags::StringsOnly);
+        let i = self
+            .tid(crate::typeident::Tag::Index)
+            .u64(u64::from(index_flags.intersects(IndexFlags::StringsOnly)))
+            .ty(t);
+        self.set_tid(index_type, i);
         self.cached_types.insert(key, index_type);
         index_type
     }
@@ -2722,6 +2744,13 @@ impl Checker {
             }
             let t = self.new_indexed_access_type(object_type, index_type, persistent_access_flags);
             t.set_alias(alias.alias());
+            let i = self
+                .tid(crate::typeident::Tag::IndexedAccess)
+                .ty(object_type)
+                .ty(index_type)
+                .u64(u64::from(access_flags.bits()))
+                .alias(t.alias());
+            self.set_tid(t, i);
             self.indexed_access_types.insert(key, t);
             return Some(t);
         }
@@ -3588,6 +3617,8 @@ impl Checker {
             return cached;
         }
         let result = self.new_substitution_type(base_type, constraint);
+        let i = self.tid(crate::typeident::Tag::Substitution).ty(base_type).ty(constraint);
+        self.set_tid(result, i);
         self.substitution_types.insert(key, result);
         result
     }
