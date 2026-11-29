@@ -481,13 +481,13 @@ impl Checker {
             let antecedents =
                 get_branch_label_antecedents(flow, &f.reduce_labels.borrow()).unwrap();
             if antecedents.next.get().is_none() {
-                return FlowStep::Next(antecedents.flow);
+                return FlowStep::Next(antecedents.flow());
             }
             t = self.get_type_at_flow_branch_label(f, flow, antecedents);
         } else if flags.intersects(FlowFlags::LoopLabel) {
             let antecedents = flow.antecedents().unwrap();
             if antecedents.next.get().is_none() {
-                return FlowStep::Next(antecedents.flow);
+                return FlowStep::Next(antecedents.flow());
             }
             t = self.get_type_at_flow_loop_label(f, flow);
         } else if flags.intersects(FlowFlags::ArrayMutation) {
@@ -2365,7 +2365,7 @@ impl Checker {
         let mut next = Some(antecedents);
         while let Some(list) = next {
             next = list.next.get();
-            let antecedent = list.flow;
+            let antecedent = list.flow();
             if bypass_flow.is_none()
                 && antecedent.flags().intersects(FlowFlags::SwitchClause)
                 && antecedent.node().unwrap().as_flow_switch_clause_data().is_empty()
@@ -2524,7 +2524,7 @@ impl Checker {
             if first_antecedent_type.is_nil() {
                 // The first antecedent of a loop junction is always the non-looping control
                 // flow path that leads to the top.
-                first_antecedent_type = self.get_type_at_flow_node(f, list.flow);
+                first_antecedent_type = self.get_type_at_flow_node(f, list.flow());
                 if f.memo_aborted.get() {
                     return first_antecedent_type;
                 }
@@ -2539,7 +2539,7 @@ impl Checker {
                     serial,
                 });
                 let save_flow_type_cache = self.take_flow_type_cache();
-                flow_type = self.get_type_at_flow_node(f, list.flow);
+                flow_type = self.get_type_at_flow_node(f, list.flow());
                 self.restore_flow_type_cache(save_flow_type_cache);
                 self.flow_loop_stack.pop();
                 if f.memo_aborted.get() {
@@ -4333,7 +4333,7 @@ impl Checker {
                 let mut next = get_branch_label_antecedents(flow, &f.reduce_labels.borrow());
                 while let Some(list) = next {
                     next = list.next.get();
-                    if self.is_reachable_flow_node_worker(f, list.flow, false /*noCacheCheck*/) {
+                    if self.is_reachable_flow_node_worker(f, list.flow(), false /*noCacheCheck*/) {
                         return true;
                     }
                 }
@@ -4343,7 +4343,7 @@ impl Checker {
                     return false;
                 };
                 // A loop is reachable if the control flow path that leads to the top is reachable.
-                flow = antecedents.flow;
+                flow = antecedents.flow();
             } else if flags.intersects(FlowFlags::SwitchClause) {
                 // The control flow path representing an unmatched value in a switch statement with
                 // no default clause is unreachable if the switch statement is exhaustive.
@@ -4444,7 +4444,7 @@ impl Checker {
                 while let Some(list) = next {
                     next = list.next.get();
                     if !self
-                        .is_post_super_flow_node_worker(f, list.flow, false /*noCacheCheck*/)
+                        .is_post_super_flow_node_worker(f, list.flow(), false /*noCacheCheck*/)
                     {
                         return false;
                     }
@@ -4452,7 +4452,7 @@ impl Checker {
                 return true;
             } else if flags.intersects(FlowFlags::LoopLabel) {
                 // A loop is post-super if the control flow path that leads to the top is post-super.
-                flow = flow.antecedents().unwrap().flow;
+                flow = flow.antecedents().unwrap().flow();
             } else if flags.intersects(FlowFlags::ReduceLabel) {
                 f.reduce_labels
                     .borrow_mut()
