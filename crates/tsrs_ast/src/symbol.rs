@@ -436,137 +436,11 @@ const SYMBOL_TABLE_LINEAR_MAX: usize = 16;
 
 #[derive(Default, Clone)]
 struct SymbolMap {
-    entries: EntryVec,
-    extra: ExtraSlot,
+    entries: Vec<SymbolMapEntry>,
+    // A missing bit rules a key out before reading the entries. Deletion may leave bits set.
+    filter: usize,
+    index: Option<Box<HashTable<u32>>>,
 }
-
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<SymbolMap>() == 24);
-#[cfg(target_pointer_width = "32")]
-const _: () = assert!(std::mem::size_of::<SymbolMap>() == 16);
-
-/// `Vec<SymbolMapEntry>` with a `u32` length and capacity (16 bytes instead of 24; 3.5M symbol tables on the private monorepo).
-/// Grows like `Vec` (`push` doubles from 4; `reserve_exact` adds exactly).
-struct EntryVec {
-    ptr: std::ptr::NonNull<SymbolMapEntry>,
-    len: u32,
-    cap: u32,
-}
-
-impl Default for EntryVec {
-    fn default() -> Self {
-        EntryVec { ptr: std::ptr::NonNull::dangling(), len: 0, cap: 0 }
-    }
-}
-
-impl EntryVec {
-    fn with_capacity(n: usize) -> EntryVec {
-        let mut v = EntryVec::default();
-        v.reserve_exact(n);
-        v
-    }
-
-    #[inline]
-    fn capacity(&self) -> usize {
-        self.cap as usize
-    }
-
-    fn layout(cap: usize) -> std::alloc::Layout {
-        std::alloc::Layout::array::<SymbolMapEntry>(cap).expect("symbol table too large")
-    }
-
-    /// Makes room for at least `additional` more entries, allocating exactly that much when it grows.
-    fn reserve_exact(&mut self, additional: usize) {
-        let needed = self.len as usize + additional;
-        if needed > self.cap as usize {
-            self.set_capacity(needed);
-        }
-    }
-
-    fn set_capacity(&mut self, cap: usize) {
-        let cap32 = u32::try_from(cap).expect("symbol table with more than u32::MAX entries");
-        let ptr = if self.cap == 0 {
-            // SAFETY: `cap` > 0 entries of a non-zero-sized type.
-            unsafe { std::alloc::alloc(Self::layout(cap)) }
-        } else {
-            // SAFETY: `ptr` was allocated with the layout of `self.cap` entries.
-            unsafe {
-                std::alloc::realloc(
-                    self.ptr.as_ptr().cast(),
-                    Self::layout(self.cap as usize),
-                    Self::layout(cap).size(),
-                )
-            }
-        };
-        self.ptr = std::ptr::NonNull::new(ptr.cast())
-            .unwrap_or_else(|| std::alloc::handle_alloc_error(Self::layout(cap)));
-        self.cap = cap32;
-    }
-
-    #[inline]
-    fn push(&mut self, e: SymbolMapEntry) {
-        if self.len == self.cap {
-            self.set_capacity((self.cap as usize * 2).max(4));
-        }
-        // SAFETY: `len` < `cap`.
-        unsafe { self.ptr.as_ptr().add(self.len as usize).write(e) };
-        self.len += 1;
-    }
-
-    fn remove(&mut self, i: usize) {
-        let len = self.len as usize;
-        assert!(i < len, "removal index out of bounds");
-        // SAFETY: `i` < `len`; the entries are `Copy`.
-        unsafe {
-            std::ptr::copy(self.ptr.as_ptr().add(i + 1), self.ptr.as_ptr().add(i), len - i - 1);
-        };
-        self.len -= 1;
-    }
-}
-
-impl std::ops::Deref for EntryVec {
-    type Target = [SymbolMapEntry];
-    #[inline]
-    fn deref(&self) -> &[SymbolMapEntry] {
-        // SAFETY: the first `len` entries are initialized (dangling and empty when `cap` is 0).
-        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len as usize) }
-    }
-}
-
-impl std::ops::DerefMut for EntryVec {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut [SymbolMapEntry] {
-        // SAFETY: as in `deref`, and `&mut self` is unique.
-        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len as usize) }
-    }
-}
-
-impl Clone for EntryVec {
-    /// Like `Vec::clone`: capacity equal to the length.
-    fn clone(&self) -> EntryVec {
-        let mut v = EntryVec::with_capacity(self.len as usize);
-        for &e in self.iter() {
-            v.push(e);
-        }
-        v
-    }
-}
-
-impl Drop for EntryVec {
-    fn drop(&mut self) {
-        if self.cap != 0 {
-            // SAFETY: allocated with the layout of `cap` entries.
-            unsafe {
-                std::alloc::dealloc(self.ptr.as_ptr().cast(), Self::layout(self.cap as usize));
-            };
-        }
-    }
-}
-
-// SAFETY: an `EntryVec` owns its buffer like a `Vec` (entries are plain words).
-unsafe impl Send for EntryVec {}
-// SAFETY: as for the `Vec` it stands for: through `&EntryVec` the plain-word entries are only read.
-unsafe impl Sync for EntryVec {}
 
 /// One word: the symbol in the low 45 bits (`P::pack`), then the proxy flag (the stored symbol is a name proxy for the
 /// key), the key length capped at 63 (6 bits)
@@ -684,93 +558,10 @@ impl SymbolMapEntry {
     }
 }
 
-/// `SymbolMap::extra`: one word holding either the boxed hash index of entry positions (an even address; a table gets
-/// one once it has more than `SYMBOL_TABLE_LINEAR_MAX` entries) or, in a linear table (nearly every table), a 64-bit
-/// Bloom filter of its keys' hashes (two bits per key) whose bit 0 is set as the tag. A lookup the filter rejects
-/// returns without reading the entries, which are a second cache line: over half of all lookups are misses in small
-/// tables (a property lookup tries each type on the apparent-type chain, down to `Object`'s members), and the entries
-/// of a table looked up once in a while are rarely in cache. Deleting a key leaves its bits set (a superset is still a
-/// valid filter).
-struct ExtraSlot(*mut HashTable<u32>);
-
-impl ExtraSlot {
-    const EMPTY_FILTER: usize = 1;
-
-    #[inline]
-    fn boxed(index: HashTable<u32>) -> ExtraSlot {
-        ExtraSlot(Box::into_raw(Box::new(index)))
-    }
-
-    #[inline]
-    fn is_filter(&self) -> bool {
-        self.0.addr() & 1 != 0
-    }
-
-    #[inline]
-    fn get(&self) -> Option<&HashTable<u32>> {
-        // SAFETY: an even word is the pointer `boxed` created, owned by this slot.
-        (!self.is_filter()).then(|| unsafe { &*self.0 })
-    }
-
-    #[inline]
-    fn get_mut(&mut self) -> Option<&mut HashTable<u32>> {
-        // SAFETY: as in `get`, and `&mut self` is unique.
-        (!self.is_filter()).then(|| unsafe { &mut *self.0 })
-    }
-
-    #[inline]
-    fn filter_bits(hash: u32) -> usize {
-        (1usize << (hash & (usize::BITS - 1))) | (1usize << ((hash >> 6) & (usize::BITS - 1)))
-    }
-
-    /// False if no key with this hash is in a table whose slot holds a filter.
-    #[inline]
-    fn may_contain(&self, hash: u32) -> bool {
-        let bits = Self::filter_bits(hash);
-        !self.is_filter() || self.0.addr() & bits == bits
-    }
-
-    #[inline]
-    fn add_to_filter(&mut self, hash: u32) {
-        if self.is_filter() {
-            self.0 = std::ptr::without_provenance_mut(self.0.addr() | Self::filter_bits(hash));
-        }
-    }
+#[inline]
+fn filter_bits(hash: u32) -> usize {
+    (1usize << (hash & (usize::BITS - 1))) | (1usize << ((hash >> 6) & (usize::BITS - 1)))
 }
-
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(usize::BITS == 64);
-
-impl Default for ExtraSlot {
-    #[inline]
-    fn default() -> ExtraSlot {
-        ExtraSlot(std::ptr::without_provenance_mut(Self::EMPTY_FILTER))
-    }
-}
-
-impl Clone for ExtraSlot {
-    fn clone(&self) -> ExtraSlot {
-        match self.get() {
-            Some(index) => ExtraSlot::boxed(index.clone()),
-            None => ExtraSlot(self.0),
-        }
-    }
-}
-
-impl Drop for ExtraSlot {
-    fn drop(&mut self) {
-        if !self.is_filter() {
-            // SAFETY: an even word is the pointer `boxed` created, owned by this slot.
-            drop(unsafe { Box::from_raw(self.0) });
-        }
-    }
-}
-
-// SAFETY: an `ExtraSlot` owns its index like a `Box` (or holds plain bits).
-unsafe impl Send for ExtraSlot {}
-// SAFETY: as for the `Box` it stands for: the index has no interior mutability, and through `&ExtraSlot` it is only
-// read.
-unsafe impl Sync for ExtraSlot {}
 
 /// A symbol name's 32-bit hash: one widening multiply over the first and last bytes (names of up to 16 bytes, nearly
 /// all of them), the string hasher beyond that. Every lookup hashes its name, so this is kept to a few instructions.
@@ -837,17 +628,17 @@ fn index_hash(hash: u32) -> u64 {
 
 impl SymbolMap {
     fn with_capacity(n: usize) -> SymbolMap {
-        let extra = if n > SYMBOL_TABLE_LINEAR_MAX {
-            ExtraSlot::boxed(HashTable::with_capacity(n))
-        } else {
-            ExtraSlot::default()
-        };
-        SymbolMap { entries: EntryVec::with_capacity(n), extra }
+        SymbolMap {
+            entries: Vec::with_capacity(n),
+            filter: 0,
+            index: (n > SYMBOL_TABLE_LINEAR_MAX).then(|| Box::new(HashTable::with_capacity(n))),
+        }
     }
 
     #[inline]
-    fn index(&self) -> Option<&HashTable<u32>> {
-        self.extra.get()
+    fn may_contain(&self, hash: u32) -> bool {
+        let bits = filter_bits(hash);
+        self.filter & bits == bits
     }
 
     /// The stored key of entry `i`.
@@ -879,7 +670,7 @@ impl SymbolMap {
     /// `position` of a name hashed beforehand (`hash` = `hash_name(name)`).
     #[inline]
     fn position_hashed(&self, name: &str, hash: u32) -> Option<usize> {
-        if !self.extra.may_contain(hash) {
+        if !self.may_contain(hash) {
             return None;
         }
         self.search(name, hash)
@@ -892,7 +683,7 @@ impl SymbolMap {
     #[inline(never)]
     fn search(&self, name: &str, hash: u32) -> Option<usize> {
         let print = KeyPrint::of(name, hash);
-        let i = match self.index() {
+        let i = match self.index.as_deref() {
             None => (0..self.entries.len()).find(|&i| self.entries[i].print() == print)?,
             Some(index) => *index
                 .find(index_hash(hash), |&i| self.entries[i as usize].print() == print)?
@@ -917,7 +708,7 @@ impl SymbolMap {
         if same_text(self.key(i), name) {
             return Some(i);
         }
-        match self.index() {
+        match self.index.as_deref() {
             None => (i + 1..self.entries.len()).find(|&j| self.entry_matches(j, name, print)),
             Some(index) => index
                 .find(index_hash(hash), |&j| self.entry_matches(j as usize, name, print))
@@ -928,13 +719,14 @@ impl SymbolMap {
     fn insert(&mut self, name: &'static str, symbol: P<Symbol>) {
         let table = std::ptr::from_ref(self) as usize;
         let hash = hash_name(name);
-        if let Some(i) = if self.extra.may_contain(hash) { self.search(name, hash) } else { None } {
+        if let Some(i) = if self.may_contain(hash) { self.search(name, hash) } else { None } {
             // Go keeps the stored key; it is no longer the new symbol's name when that differs. `name` has the
             // stored key's text.
             self.entries[i].set_symbol(name, symbol, table);
             return;
         }
         let i = self.entries.len();
+        let position = u32::try_from(i).expect("symbol table has more than u32::MAX entries");
         if i == self.entries.capacity() && i >= 8 {
             // Grow by half instead of doubling: most large tables stop growing soon after (member tables,
             // property caches), and the slack of a doubled Vec is the larger part of their memory.
@@ -945,10 +737,10 @@ impl SymbolMap {
             self.entries.reserve_exact(1);
         }
         self.entries.push(SymbolMapEntry::new(name, symbol, KeyPrint::of(name, hash), table));
-        self.extra.add_to_filter(hash);
-        if let Some(index) = self.extra.get_mut() {
+        self.filter |= filter_bits(hash);
+        if let Some(index) = self.index.as_deref_mut() {
             let entries = &self.entries;
-            index.insert_unique(index_hash(hash), i as u32, |&m| {
+            index.insert_unique(index_hash(hash), position, |&m| {
                 index_hash(hash_name(entries[m as usize].key()))
             });
         } else if self.entries.len() > SYMBOL_TABLE_LINEAR_MAX {
@@ -967,7 +759,7 @@ impl SymbolMap {
                 index_hash(self.entry_hash(m as usize))
             });
         }
-        self.extra = ExtraSlot::boxed(index);
+        self.index = Some(Box::new(index));
     }
 
     fn shift_remove(&mut self, name: &str) {
@@ -975,7 +767,7 @@ impl SymbolMap {
             return;
         };
         let hash = self.entry_hash(i);
-        if let Some(index) = self.extra.get_mut() {
+        if let Some(index) = self.index.as_deref_mut() {
             if let Ok(entry) = index.find_entry(index_hash(hash), |&j| j as usize == i) {
                 entry.remove();
             }
