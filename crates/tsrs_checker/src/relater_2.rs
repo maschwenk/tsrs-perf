@@ -1226,7 +1226,6 @@ impl Relater {
         recursion_flags: RecursionFlags,
     ) -> Ternary {
         if self.overflow.get() {
-            c.uncertified_relation();
             // Note that stack depth overflows can cause _any_ relation involving structured types to become false, so it is
             // important to have well-defined behavior even in cases that shouldn't normally occur.
             return Ternary::FALSE;
@@ -1240,31 +1239,7 @@ impl Relater {
             is_identity,
             false, /*ignoreConstraints*/
         );
-        let mut entry = self.rel().lookup(id);
-        if entry != RelationComparisonResult::None {
-            c.uncertified_relation();
-        }
-        let ticket = if c.sharing_answers()
-            && entry == RelationComparisonResult::None
-            && !report_errors
-            && self.maybe_keys.borrow().is_empty()
-            && self.source_stack.borrow().is_empty()
-            && self.target_stack.borrow().is_empty()
-            && c.answers.depth == 0
-            && !constrained
-            && !self.overflow.get()
-            && self.relation_count.get() > 0
-        {
-            let (ticket, answer) =
-                c.start_shared_answer(source, target, self.rel(), intersection_state);
-            if let Some(answer) = answer {
-                Relation::set(&self.rel(), id, answer);
-                entry = answer;
-            }
-            ticket
-        } else {
-            None
-        };
+        let entry = self.rel().lookup(id);
         #[cfg(feature = "identity-audit")]
         if self.source_stack.borrow().is_empty() && self.target_stack.borrow().is_empty() {
             crate::typeident::audit::relation(
@@ -1315,14 +1290,12 @@ impl Relater {
             }
         }
         if self.relation_count.get() <= 0 {
-            c.uncertified_relation();
             self.overflow.set(true);
             return Ternary::FALSE;
         }
         // If source and target are already being compared, consider them related with assumptions
         if self.maybe_stack_has(&id) {
             crate::sitecount::hit("relation cache (recursiveTypeRelatedTo)", "maybe stack hit");
-            c.uncertified_relation();
             return Ternary::MAYBE;
         }
         // A constrained key indicates that we have type references that reference constrained
@@ -1342,7 +1315,6 @@ impl Relater {
                     "relation cache (recursiveTypeRelatedTo)",
                     "maybe stack hit (broadest)",
                 );
-                c.uncertified_relation();
                 return Ternary::MAYBE;
             }
         }
@@ -1350,7 +1322,6 @@ impl Relater {
             // We stop relating if we reach 100 levels of nesting. This is a backstop to catch infinite recursion
             // that wasn't caught by isDeeplyNestedType. It will also stop relating types that truly are over 100
             // levels deep, but those are exceedingly rare.
-            c.uncertified_relation();
             return Ternary::MAYBE;
         }
         let maybe_start = self.maybe_keys.borrow().len();
@@ -1362,7 +1333,6 @@ impl Relater {
             if !self.expanding_flags.get().intersects(ExpandingFlags::Source)
                 && c.is_deeply_nested_on_stack(source, &self.source_stack.borrow(), 3)
             {
-                c.uncertified_relation();
                 self.expanding_flags.set(self.expanding_flags.get() | ExpandingFlags::Source);
             }
         }
@@ -1371,24 +1341,17 @@ impl Relater {
             if !self.expanding_flags.get().intersects(ExpandingFlags::Target)
                 && c.is_deeply_nested_on_stack(target, &self.target_stack.borrow(), 3)
             {
-                c.uncertified_relation();
                 self.expanding_flags.set(self.expanding_flags.get() | ExpandingFlags::Target);
             }
         }
         let save_reliability_flags = c.reliability_flags;
         c.reliability_flags = RelationComparisonResult::None;
         let too_complex_before = c.too_complex_reports;
-        if c.sharing_answers() {
-            c.answers.depth += 1;
-        }
         let result = if self.expanding_flags.get() == ExpandingFlags::Both {
             Ternary::MAYBE
         } else {
             self.structured_type_related_to(c, source, target, report_errors, intersection_state)
         };
-        if c.sharing_answers() {
-            c.answers.depth -= 1;
-        }
         let propagating_variance_flags = c.reliability_flags;
         c.reliability_flags |= save_reliability_flags;
         if recursion_flags.intersects(RecursionFlags::Source) {
@@ -1401,20 +1364,6 @@ impl Relater {
         // tsrs-only: a result computed while a TS2590 was reported (a constraint that became the error type) is not
         // recorded, so that the next comparison evaluates and reports again (`Checker::too_complex_since`).
         let record = !c.too_complex_since(too_complex_before);
-        if let Some(ticket) = ticket
-            && record
-            && !self.overflow.get()
-            && c.variance_stack.is_empty()
-            && propagating_variance_flags == RelationComparisonResult::None
-            && (result == Ternary::TRUE || result == Ternary::FALSE)
-        {
-            let answer = if result == Ternary::TRUE {
-                RelationComparisonResult::Succeeded
-            } else {
-                RelationComparisonResult::Failed
-            };
-            c.finish_shared_answer(ticket, answer);
-        }
         if result == Ternary::FALSE {
             // A false result goes straight into global cache (when something is false under
             // assumptions it will also be false without assumptions)
@@ -1972,7 +1921,6 @@ impl Relater {
             let alias_symbol = source.alias().unwrap().symbol().unwrap();
             let variances = c.get_alias_variances(alias_symbol);
             if variances.is_empty() {
-                c.uncertified_relation();
                 return Ternary::UNKNOWN;
             }
             let params = c.type_alias_links.get(alias_symbol).type_parameters.get();
@@ -2267,7 +2215,6 @@ impl Relater {
             // If we reach 10 levels of nesting for the same conditional type, assume it is an infinitely expanding recursive
             // conditional type and bail out with a Ternary.Maybe result.
             if c.is_deeply_nested_on_stack(target, &self.target_stack.borrow(), 10) {
-                c.uncertified_relation();
                 return Ternary::MAYBE;
             }
             let target_conditional = target.as_conditional_type();
@@ -2598,7 +2545,6 @@ impl Relater {
             // If we reach 10 levels of nesting for the same conditional type, assume it is an infinitely expanding recursive
             // conditional type and bail out with a Ternary.Maybe result.
             if c.is_deeply_nested_on_stack(source, &self.source_stack.borrow(), 10) {
-                c.uncertified_relation();
                 return Ternary::MAYBE;
             }
             if target.flags().intersects(TypeFlags::Conditional) {
@@ -2802,7 +2748,6 @@ impl Relater {
                 // effectively means we measure variance only from type parameter occurrences that aren't nested in
                 // recursive instantiations of the generic type.
                 if variances.is_empty() {
-                    c.uncertified_relation();
                     return Ternary::UNKNOWN;
                 }
                 let source_type_arguments = c.get_type_arguments(source);
@@ -4755,7 +4700,6 @@ impl Relater {
 
     // relater.go:4864
     fn report_error(&self, c: &mut Checker, message: &'static Message, args: &[&dyn Display]) {
-        c.uncertified_relation();
         let mut message = message;
         let mut args = diagnostics::stringify_args(args);
         if std::ptr::eq(message, &raw const diagnostics::TYPES_OF_PROPERTY_0_ARE_INCOMPATIBLE) {

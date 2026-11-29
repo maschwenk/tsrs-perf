@@ -192,17 +192,15 @@ impl crate::checker::Checker {
         }
     }
 
-    pub(crate) fn name_builtin(&mut self, t: P<Type>, name: &'static str) {
+    pub(crate) fn name_builtin(&self, t: P<Type>, name: &str) {
         if self.type_ident && t.ident() == 0 {
             self.set_tid(t, Ident::new(Tag::Builtin).str(name));
-            self.builtin_proofs.insert(t.id.0, name);
         }
     }
 
     pub fn identity_audit_finish() {
         #[cfg(feature = "identity-audit")]
         audit::finish();
-        crate::shared_answers::print_stats();
     }
 }
 
