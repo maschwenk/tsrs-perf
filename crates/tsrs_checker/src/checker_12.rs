@@ -2603,6 +2603,16 @@ impl Checker {
         if let Some(t) = intf.instantiations.get(type_arguments) {
             return t;
         }
+        // tsrs: the reference is interned, so in Go the first request's flags stay with it. `FromTypeNode` gives it its
+        // own recursion identity (relater_1.rs `get_recursion_identity_from_target`), so how deep the relater goes, and
+        // which elaboration it prints, depends on whether some file this checker checked before wrote the reference in
+        // an annotation. In canonical history (`--fast`) a reference never keeps it, which is what Go gives a
+        // reference first created by instantiation (notes/determinism-keyed-state.md).
+        let object_flags = if tsrs_core::compat::go_compatible_history() {
+            object_flags
+        } else {
+            object_flags - ObjectFlags::FromTypeNode
+        };
         let propagating_flags =
             Self::get_propagating_flags_of_types(type_arguments, TypeFlags::None);
         let t = self.new_object_type(
