@@ -57,6 +57,8 @@ impl EmitInput<'_> {
 pub fn emit_and_report_statistics(input: &EmitInput) -> (CompileAndEmitResult, Option<Statistics>) {
     let mut statistics = None;
     let mut result = emit_files_and_report_errors(input);
+    tsrs_compiler::print_publish_stats();
+    tsrs_compiler::print_relation_stats();
     if result.status != ExitStatus::Success {
         // compile exited early
         return (result, None);

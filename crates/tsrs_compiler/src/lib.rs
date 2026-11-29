@@ -53,3 +53,5 @@ pub use program_emit::{
 pub use programlike::{ProgramLike, get_diagnostics_of_any_program_like};
 pub use programregions::ProgramRegions;
 pub use tsrs_checker::sitecount::dump as dump_site_counts;
+pub use tsrs_checker::publish::print_stats as print_publish_stats;
+pub use tsrs_checker::publish::print_relation_stats;

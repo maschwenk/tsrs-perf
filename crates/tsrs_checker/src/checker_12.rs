@@ -2436,7 +2436,7 @@ impl Checker {
     ) -> P<Type> {
         self.type_count += 1;
         crate::sitecount::hit("type", type_kind_label(flags, object_flags));
-        Type::alloc(
+        let t = Type::alloc(
             flags,
             object_flags
                 & !(ObjectFlags::CouldContainTypeVariablesComputed
@@ -2445,7 +2445,11 @@ impl Checker {
                     | ObjectFlags::WeakTypeMemo),
             TypeId(self.type_count),
             data,
-        )
+        );
+        if self.recording_prefix {
+            self.prefix_types.push(t);
+        }
+        t
     }
 
     // checker.go:25487

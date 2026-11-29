@@ -2647,7 +2647,16 @@ impl Checker {
     fn get_type_of_variable_or_parameter_or_property(&mut self, symbol: P<Symbol>) -> P<Type> {
         let links = self.value_symbol_links.get(symbol);
         if links.resolved_type.get().is_none() {
+            // tsrs-only (`--fast`, publish.rs): another checker's published type of a top-level const.
+            if let Some(t) = self.publish_try_import(symbol) {
+                links.resolved_type.set(Some(t));
+                return t;
+            }
+            let ticket = self.publish_begin(symbol);
             let t = self.get_type_of_variable_or_parameter_or_property_worker(symbol);
+            if let Some(ticket) = ticket {
+                self.publish_end(symbol, t, ticket);
+            }
             // For a contextually typed parameter it is possible that a type has already
             // been assigned (in assignTypeToParameterAndFixTypeParameters), and we want
             // to preserve this type. In fact, we need to _prefer_ that type, but it won't

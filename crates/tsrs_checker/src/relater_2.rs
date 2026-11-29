@@ -1228,6 +1228,7 @@ impl Relater {
         if self.overflow.get() {
             // Note that stack depth overflows can cause _any_ relation involving structured types to become false, so it is
             // important to have well-defined behavior even in cases that shouldn't normally occur.
+            c.relation_limit_events = c.relation_limit_events.wrapping_add(1);
             return Ternary::FALSE;
         }
         let is_identity = self.rel() == c.identity_relation;
@@ -1239,7 +1240,25 @@ impl Relater {
             is_identity,
             false, /*ignoreConstraints*/
         );
-        let entry = self.rel().lookup(id);
+        let mut entry = self.rel().lookup(id);
+        // tsrs-only (`--fast`, publish.rs): a miss here may be another checker's definitive result for the same
+        // canonical pair.
+        let mut shared_key = None;
+        if entry == RelationComparisonResult::None
+            && crate::publish::share_relations()
+            && self.source_stack.borrow().len().max(self.target_stack.borrow().len())
+                <= crate::publish::share_relations_depth()
+        {
+            let kind = crate::workcensus::rel_kind(c, self.rel());
+            shared_key = c.shared_relation_key(source, target, kind, intersection_state.bits());
+            if let Some(k) = shared_key
+                && let Some(e) = crate::publish::shared_relation_lookup(k)
+                && !(report_errors && e.intersects(RelationComparisonResult::Failed))
+            {
+                Relation::set(&self.rel(), id, e);
+                entry = e;
+            }
+        }
         crate::sitecount::hit(
             "relation cache (recursiveTypeRelatedTo)",
             if entry == RelationComparisonResult::None { "miss" } else { "hit" },
@@ -1282,6 +1301,7 @@ impl Relater {
             }
         }
         if self.relation_count.get() <= 0 {
+            c.relation_limit_events = c.relation_limit_events.wrapping_add(1);
             self.overflow.set(true);
             return Ternary::FALSE;
         }
@@ -1314,6 +1334,7 @@ impl Relater {
             // We stop relating if we reach 100 levels of nesting. This is a backstop to catch infinite recursion
             // that wasn't caught by isDeeplyNestedType. It will also stop relating types that truly are over 100
             // levels deep, but those are exceedingly rare.
+            c.relation_limit_events = c.relation_limit_events.wrapping_add(1);
             return Ternary::MAYBE;
         }
         let maybe_start = self.maybe_keys.borrow().len();
@@ -1325,6 +1346,7 @@ impl Relater {
             if !self.expanding_flags.get().intersects(ExpandingFlags::Source)
                 && c.is_deeply_nested_on_stack(source, &self.source_stack.borrow(), 3)
             {
+                c.relation_limit_events = c.relation_limit_events.wrapping_add(1);
                 self.expanding_flags.set(self.expanding_flags.get() | ExpandingFlags::Source);
             }
         }
@@ -1333,12 +1355,15 @@ impl Relater {
             if !self.expanding_flags.get().intersects(ExpandingFlags::Target)
                 && c.is_deeply_nested_on_stack(target, &self.target_stack.borrow(), 3)
             {
+                c.relation_limit_events = c.relation_limit_events.wrapping_add(1);
                 self.expanding_flags.set(self.expanding_flags.get() | ExpandingFlags::Target);
             }
         }
         let save_reliability_flags = c.reliability_flags;
         c.reliability_flags = RelationComparisonResult::None;
         let too_complex_before = c.too_complex_reports;
+        let limit_events_before = c.relation_limit_events;
+        let diagnostics_before = c.diagnostics.count();
         let result = if self.expanding_flags.get() == ExpandingFlags::Both {
             Ternary::MAYBE
         } else {
@@ -1356,6 +1381,30 @@ impl Relater {
         // tsrs-only: a result computed while a TS2590 was reported (a constraint that became the error type) is not
         // recorded, so that the next comparison evaluates and reports again (`Checker::too_complex_since`).
         let record = !c.too_complex_since(too_complex_before);
+        // publish.rs: share only a definitive result that no limit, diagnostic or variance probe could have shaped.
+        let shareable = record
+            && shared_key.is_some()
+            && !report_errors
+            && !self.overflow.get()
+            && c.relation_limit_events == limit_events_before
+            && c.diagnostics.count() == diagnostics_before
+            && c.variance_stack.is_empty();
+        if shareable {
+            let definitive = if result == Ternary::FALSE {
+                Some(RelationComparisonResult::Failed)
+            } else if result == Ternary::TRUE
+                || result == Ternary::MAYBE
+                    && self.source_stack.borrow().is_empty()
+                    && self.target_stack.borrow().is_empty()
+            {
+                Some(RelationComparisonResult::Succeeded)
+            } else {
+                None
+            };
+            if let (Some(k), Some(r)) = (shared_key, definitive) {
+                crate::publish::shared_relation_publish(k, r | propagating_variance_flags);
+            }
+        }
         if result == Ternary::FALSE {
             // A false result goes straight into global cache (when something is false under
             // assumptions it will also be false without assumptions)

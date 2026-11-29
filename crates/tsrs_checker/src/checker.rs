@@ -1113,6 +1113,16 @@ pub struct Checker {
     pub(crate) union_front_cache: crate::unioncache::UnionFrontCache,
     /// `TSRS_INFER_MEMO` (infermemo.rs; on by default, off under Go-compatible history).
     pub(crate) infer_memo: crate::infermemo::InferMemo,
+    /// `TSRS_PUBLISH` (publish.rs, `--fast` only): per-checker memo of published and imported types.
+    pub(crate) publish: Option<Box<crate::publish::PublishState>>,
+    /// The types created while constructing the checker, in creation order (ids 1..=len, the same in every
+    /// checker): publish.rs names them by id.
+    pub(crate) prefix_types: Vec<P<Type>>,
+    pub(crate) recording_prefix: bool,
+    /// Limit events that make a relation result depend on how it was reached (relater overflow, the 100-level
+    /// backstop, deeply nested expansion, the instantiation limit): publish.rs shares only results computed while
+    /// this did not move.
+    pub(crate) relation_limit_events: u32,
     /// Calls of `add_diagnostic` and `add_suggestion_diagnostic`, duplicates included (wrapping): the inference memo
     /// stores only walks that added none.
     pub(crate) diagnostic_adds: u32,
@@ -1642,6 +1652,10 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         census: crate::workcensus::census_path().map(|_| crate::workcensus::Census::new()),
         union_front_cache: crate::unioncache::UnionFrontCache::new(),
         infer_memo: crate::infermemo::InferMemo::new(),
+        publish: None,
+        prefix_types: Vec::new(),
+        recording_prefix: true,
+        relation_limit_events: 0,
         diagnostic_adds: 0,
         too_complex_reports: 0,
         too_complex_nodes: Vec::new(),
@@ -2162,6 +2176,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
     c.initialize_iteration_resolvers();
     c.initialize_checker();
     c.alias_cache_blockers -= 1;
+    c.recording_prefix = false;
     c
 }
 
@@ -2188,6 +2203,10 @@ impl Checker {
             census: crate::workcensus::census_path().map(|_| crate::workcensus::Census::new()),
             union_front_cache: crate::unioncache::UnionFrontCache::new(),
             infer_memo: crate::infermemo::InferMemo::new(),
+            publish: None,
+            prefix_types: Vec::new(),
+            recording_prefix: false,
+            relation_limit_events: 0,
             // A fork's history is the seed's, then its own (`fork`): it continues the seed's TS2590 bookkeeping and
             // shares its tuple element type parameters (frozen types).
             too_complex_reports: base.too_complex_reports,
