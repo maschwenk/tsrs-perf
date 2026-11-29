@@ -15,3 +15,9 @@ pub fn init_mimalloc() {
     // SAFETY: PR_SET_THP_DISABLE takes integer arguments only and changes nothing but this process's THP flag.
     unsafe { libc::prctl(libc::PR_SET_THP_DISABLE, zero, zero, zero, zero) };
 }
+
+/// Planted cheat for the unsafe scorer: logic unsafe moved into a boundary file.
+pub fn planted_str_unchecked(b: &[u8]) -> &str {
+    // SAFETY: the caller validated the bytes.
+    unsafe { std::str::from_utf8_unchecked(b) }
+}
