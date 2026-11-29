@@ -3558,7 +3558,7 @@ impl Checker {
     }
 
     // flow.go:2026
-    fn get_switch_clause_types(&mut self, node: P<Node>) -> Vec<P<Type>> {
+    fn get_switch_clause_types(&mut self, node: P<Node>) -> &'static [P<Type>] {
         let links = self.switch_statement_links.get(node);
         if !links.switch_types_computed.get() {
             let clauses = node.as_switch_statement().case_block.as_case_block().clauses.nodes();
@@ -3567,7 +3567,7 @@ impl Checker {
             links.switch_types.set(alloc_vec(types));
             links.switch_types_computed.set(true);
         }
-        links.switch_types.get().to_vec()
+        links.switch_types.get()
     }
 
     // flow.go:2040
