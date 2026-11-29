@@ -2,7 +2,7 @@
 // body ends. tsgo never turns it back on at the end of a source file, so every file its checker checks next gets
 // the error type from each flow query, and next.ts's error appears only when another checker checks it. Under
 // --fast the flag is reset at each file boundary, so next.ts reports its error in every schedule.
-const data: number[] = [];
+const data = [];
 data[0] = 0;
 data[0] = 0;
 data[0] = 0;
