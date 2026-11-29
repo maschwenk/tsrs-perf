@@ -1469,6 +1469,13 @@ impl Relater {
         report_errors: bool,
         intersection_state: IntersectionState,
     ) -> Ternary {
+        if c.dw_on() {
+            let span = c.dw_begin();
+            let r = self.structured_type_related_to_body(c, source, target, report_errors, intersection_state);
+            let k = crate::workcensus::rel_kind(c, self.rel());
+            c.dw_end_relation(span, k, source, target);
+            return r;
+        }
         if c.census_on() {
             let span = c.census_begin(crate::workcensus::Cat::Rel, || {
                 let (sym, label) = crate::workcensus::type_identity(target);

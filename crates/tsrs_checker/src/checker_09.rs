@@ -3310,6 +3310,12 @@ impl Checker {
         if t.object_flags_lazy().intersects(ObjectFlags::MembersResolved) {
             return t.as_structured_type();
         }
+        if self.dw_on() {
+            let span = self.dw_begin();
+            let r = self.resolve_structured_type_members_worker(t);
+            self.dw_end_members(span, t);
+            return r;
+        }
         self.resolve_structured_type_members_worker(t)
     }
 
@@ -4027,6 +4033,17 @@ impl Checker {
         if !t.object_flags().intersects(ObjectFlags::ClassOrInterface | ObjectFlags::Tuple) {
             return &[];
         }
+        let data = t.as_interface_type();
+        if !data.base_types_resolved.get() && self.dw_on() && t.symbol().is_some() {
+            let span = self.dw_begin();
+            let r = self.get_base_types_miss(t);
+            self.dw_end_symbol(span, crate::dupwork::DKind::BaseTypes, t.symbol().unwrap());
+            return r;
+        }
+        self.get_base_types_miss(t)
+    }
+
+    fn get_base_types_miss(&mut self, t: P<Type>) -> &'static [P<Type>] {
         let data = t.as_interface_type();
         if !data.base_types_resolved.get() {
             if !self.push_type_resolution(t.into(), TypeSystemPropertyName::ResolvedBaseTypes) {

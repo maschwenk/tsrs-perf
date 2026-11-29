@@ -2552,6 +2552,25 @@ impl Checker {
         if value_symbol && let Some(t) = self.resolved_type_of_value_symbol(symbol) {
             return t;
         }
+        if self.dw_on()
+            && !check_flags.intersects(CheckFlags::DeferredType | CheckFlags::Mapped | CheckFlags::ReverseMapped)
+            && self.resolved_type_of_value_symbol(symbol).is_none()
+        {
+            let span = self.dw_begin();
+            let t = self.get_type_of_symbol_dispatch(symbol);
+            if check_flags.intersects(CheckFlags::Instantiated) {
+                let target = self.value_symbol_links.get(symbol).target().unwrap_or(symbol);
+                self.dw_end_symbol(span, crate::dupwork::DKind::InstantiatedSymbol, target);
+            } else {
+                self.dw_end_symbol(span, crate::dupwork::DKind::TypeOfSymbol, symbol);
+            }
+            return t;
+        }
+        self.get_type_of_symbol_dispatch(symbol)
+    }
+
+    fn get_type_of_symbol_dispatch(&mut self, symbol: P<Symbol>) -> P<Type> {
+        let check_flags = symbol.check_flags();
         if check_flags.intersects(CheckFlags::DeferredType) {
             return self.get_type_of_symbol_with_deferred_type(symbol);
         }

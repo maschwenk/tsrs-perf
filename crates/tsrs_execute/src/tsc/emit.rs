@@ -70,6 +70,10 @@ pub fn emit_and_report_statistics(input: &EmitInput) -> (CompileAndEmitResult, O
             || statistics_from_program(input, &result.times),
         );
         stats.report(&|t: &str| input.write(t), input.testing);
+        if tsrs_compiler::Checker::dupwork_enabled() {
+            input.program.for_each_checker_parallel(|_, c| c.dupwork_collect());
+            tsrs_compiler::Checker::dupwork_write_report();
+        }
         if tsrs_compiler::Checker::census_enabled() {
             input.program.for_each_checker_parallel(|_, c| c.census_collect());
             tsrs_compiler::Checker::census_write_report();

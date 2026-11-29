@@ -20,6 +20,8 @@ workspace = true
 site-counts = []
 # TSRS_WORK_CENSUS: attribute checker work to source patterns (workcensus.rs, docs/DEBUGGING.md).
 work-census = []
+# TSRS_DUPWORK: cross-checker duplicate-work census (dupwork.rs; measurement branch only).
+dupwork = []
 
 [dependencies]
 tsrs_core.workspace = true
