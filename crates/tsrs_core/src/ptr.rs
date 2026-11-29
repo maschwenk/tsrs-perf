@@ -240,7 +240,7 @@ impl<T> P<T> {
         {
             let off = std::ptr::from_ref::<T>(r).addr().wrapping_sub(crate::reserve::base().addr());
             debug_assert!(
-                off < crate::reserve::RESERVE && off & 7 == 0 && off != 0,
+                off < crate::reserve::reserve_len() && off & 7 == 0 && off != 0,
                 "P::from_arena outside the arena"
             );
             // SAFETY: `r` is an arena object (this function's contract), and the reservation's first granule is never
@@ -423,7 +423,7 @@ impl<T> P<T> {
     #[track_caller]
     pub fn from_static(r: &'static T) -> P<T> {
         let off = std::ptr::from_ref::<T>(r).addr().wrapping_sub(crate::reserve::base().addr());
-        if off >= crate::reserve::RESERVE || off & 7 != 0 || off == 0 {
+        if off >= crate::reserve::reserve_len() || off & 7 != 0 || off == 0 {
             from_static_failed(std::any::type_name::<T>(), std::ptr::from_ref::<T>(r).addr());
         }
         P(

@@ -3,6 +3,7 @@ use std::sync::atomic::AtomicU32;
 
 use hashbrown::HashTable;
 use rustc_hash::FxBuildHasher;
+use tsrs_core::packed::{Headed, PWord};
 use tsrs_core::{FrozenCell, OwnedCell, OwnedTaggedStrCell, P, PKey, ThinSlice};
 
 use crate::ast::{Node, SourceFile};
@@ -43,11 +44,8 @@ pub struct SymbolData {
     pub declarations: OwnedCell<ThinSlice<P<Node>>>,
 }
 
-#[repr(C)]
-struct SymbolWithData {
-    symbol: Symbol,
-    data: SymbolData,
-}
+/// An ordinary symbol's allocation: the header, then its data (`Headed`).
+type SymbolWithData = Headed<Symbol, SymbolData>;
 
 #[derive(Default)]
 pub struct SymbolTables {
@@ -63,7 +61,7 @@ pub struct SymbolTables {
 
 pub const SHARED_DATA: u32 = 1 << 31;
 const _: () = assert!(CheckFlags::all().bits() & SHARED_DATA == 0);
-const _: () = assert!(std::mem::offset_of!(SymbolWithData, symbol) == 0);
+const _: () = assert!(std::mem::offset_of!(SymbolWithData, head) == 0);
 const _: () = assert!(std::mem::offset_of!(SymbolWithData, data) == std::mem::size_of::<Symbol>());
 #[cfg(target_pointer_width = "64")]
 const _: () = {
@@ -111,17 +109,15 @@ impl Symbol {
     /// An ordinary data owner without an id.
     #[inline]
     fn alloc(flags: SymbolFlags, name: &'static str) -> P<Symbol> {
-        let allocation = P::new(SymbolWithData {
-            symbol: Symbol {
+        Headed::alloc_plain(
+            Symbol {
                 flags: OwnedCell::new(flags),
                 check_flags_and_kind: OwnedCell::new(0),
                 id: AtomicU32::new(0),
                 parent_or_tables: OwnedCell::new(0),
             },
-            data: SymbolData { name: OwnedTaggedStrCell::new(name), ..Default::default() },
-        });
-        // SAFETY: SymbolWithData is repr(C) with the 8-aligned Symbol header first.
-        unsafe { allocation.cast::<Symbol>() }
+            SymbolData { name: OwnedTaggedStrCell::new(name), ..Default::default() },
+        )
     }
 
     /// A transient symbol with its own flags, check flags and id, sharing the source's data.
@@ -577,7 +573,7 @@ unsafe impl Sync for EntryVec {}
 /// and the top 12 bits of `hash_name(key)`. 8 bytes instead of 16 (pointer + 32-bit hash + length): symbol table
 /// entries are 465 MB of capacity on the private monorepo.
 #[derive(Clone, Copy)]
-struct SymbolMapEntry(u64);
+struct SymbolMapEntry(PWord<Symbol>);
 
 const _: () = assert!(std::mem::size_of::<SymbolMapEntry>() == 8);
 
@@ -609,31 +605,26 @@ impl KeyPrint {
 
 impl SymbolMapEntry {
     const ADDR_BITS: u32 = tsrs_core::PACK_BITS;
-    const ADDR_MASK: u64 = (1 << Self::ADDR_BITS) - 1;
     const PROXY_BIT: u64 = 1 << Self::ADDR_BITS;
     const LEN_SHIFT: u32 = Self::ADDR_BITS + 1;
     const LEN_MASK: u64 = (1 << 6) - 1;
     const HASH_SHIFT: u32 = Self::LEN_SHIFT + 6;
     const HASH_BITS: u32 = 64 - Self::HASH_SHIFT;
 
-    #[inline]
-    fn addr_bits(symbol: P<Symbol>) -> u64 {
-        symbol.pack()
-    }
+    /// The proxy flag among the bits above the symbol (`PWord::hi`); the key print is above it.
+    const HI_PROXY: u64 = Self::PROXY_BIT >> Self::ADDR_BITS;
 
     /// An entry for `symbol` under `key`, through a name proxy when the key is not the symbol's name.
     #[inline]
     fn new(key: &'static str, symbol: P<Symbol>, print: KeyPrint, table: usize) -> SymbolMapEntry {
-        let mut e = SymbolMapEntry(print.0 << Self::LEN_SHIFT);
-        e.set_symbol(key, symbol, table);
-        e
+        let (stored, proxy) = Self::stored_for(key, symbol, table);
+        SymbolMapEntry(PWord::new(stored, (print.0 << 1) | proxy))
     }
 
     /// The symbol stored in the entry: the entry's symbol, or the name proxy standing for it.
     #[inline]
     fn stored(self) -> P<Symbol> {
-        // SAFETY: the low bits were stored from a live `P<Symbol>` (arena symbols are never freed or moved).
-        unsafe { P::unpack(self.0 & Self::ADDR_MASK) }
+        self.0.ptr()
     }
 
     /// The entry's symbol.
@@ -666,24 +657,30 @@ impl SymbolMapEntry {
     /// of the table holding the entry.
     #[inline]
     fn set_symbol(&mut self, key: &'static str, symbol: P<Symbol>, table: usize) {
-        let (stored, proxy) = if same_text(symbol.name(), key) {
+        let (stored, proxy) = Self::stored_for(key, symbol, table);
+        self.0 = PWord::new(stored, self.0.hi() & !Self::HI_PROXY | proxy);
+    }
+
+    /// The symbol to store for `symbol` under `key` and its proxy flag (`HI_PROXY` or 0).
+    #[inline]
+    fn stored_for(key: &'static str, symbol: P<Symbol>, table: usize) -> (P<Symbol>, u64) {
+        if same_text(symbol.name(), key) {
             (symbol, 0)
         } else {
-            (Symbol::new_name_proxy(key, symbol, table), Self::PROXY_BIT)
-        };
-        self.0 = self.0 & !(Self::ADDR_MASK | Self::PROXY_BIT) | Self::addr_bits(stored) | proxy;
+            (Symbol::new_name_proxy(key, symbol, table), Self::HI_PROXY)
+        }
     }
 
     #[inline]
     fn is_proxy(self) -> bool {
-        self.0 & Self::PROXY_BIT != 0
+        self.0.hi() & Self::HI_PROXY != 0
     }
 
     #[inline]
     fn print(self) -> KeyPrint {
         // The length and hash bits are the top bits of the word.
         const { assert!(SymbolMapEntry::HASH_SHIFT + SymbolMapEntry::HASH_BITS == 64) };
-        KeyPrint(self.0 >> Self::LEN_SHIFT)
+        KeyPrint(self.0.hi() >> (Self::LEN_SHIFT - Self::ADDR_BITS))
     }
 }
 
