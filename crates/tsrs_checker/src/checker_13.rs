@@ -1063,23 +1063,6 @@ impl BaseConstraintStack<'_> {
         }
         false
     }
-
-    /// tsrs-only: what a computation's cuts can depend on, the stack's length and identities, as one key (0 for the
-    /// empty stack): equal keys cut alike (`Checker::cut_base_constraints`).
-    fn key(self) -> u64 {
-        if self.len == 0 {
-            return 0;
-        }
-        use std::hash::{Hash, Hasher};
-        let mut h = rustc_hash::FxHasher::default();
-        self.len.hash(&mut h);
-        let mut at = self.top;
-        while let Some((id, rest)) = at {
-            id.hash(&mut h);
-            at = rest.top;
-        }
-        h.finish() | 1
-    }
 }
 
 // checker.go:26695
@@ -3679,17 +3662,6 @@ impl Checker {
         if let Some(resolved) = self.resolved_base_constraint_of(t) {
             return resolved;
         }
-        // tsrs-only: under canonical history a constraint that a limit cut is never cached for the type, since the cut
-        // depends on the stack of whichever request came first (TanStack/router, open-history-dependence.md section
-        // 1). It is kept for the stack it was computed under instead, and reused only under an equal stack, so a type
-        // is not cut again per request (notes/determinism-limit-events.md). A reuse below an empty stack counts as the
-        // cut again, so the frames above it stay out of the type cache too.
-        if !self.cut_base_constraints.is_empty()
-            && let Some(cut) = self.cut_base_constraint_for(t, stack)
-        {
-            return cut;
-        }
-        let limit_mark = self.limit_events;
         if !self.push_type_resolution(
             TypeSystemEntity::Type(t),
             TypeSystemPropertyName::ResolvedBaseConstraint,
@@ -3704,7 +3676,18 @@ impl Checker {
         // yet triggered the deeply nested limiter. We have no test cases that actually get to 50 levels of
         // nesting, so it is effectively just a safety stop.
         let identity = get_recursion_identity(self, t);
-        if stack.len < 10 || stack.len < 50 && !stack.contains(identity) {
+        // tsrs-only: under canonical history a type parameter is never cut by the identity rule. An indexed access
+        // has its object type's identity, so a chain `T["a"]["a"]...` carries `T`'s symbol, and ten levels down Go cuts
+        // `T` itself and caches `noConstraintType` for it, for every later request, whatever the stack (TanStack/router,
+        // open-history-dependence.md section 1). A type parameter's own constraint chain is finite: a real cycle is
+        // still a circularity (`push_type_resolution`) and the 50-level stop still applies. TypeScript 5.9 gives the
+        // indexed access and the type parameter different identities, so it never cuts there either.
+        if stack.len < 10
+            || stack.len < 50
+                && (!stack.contains(identity)
+                    || t.flags().intersects(TypeFlags::TypeParameter)
+                        && !tsrs_core::compat::go_compatible_history())
+        {
             let simplified = self.get_simplified_type(t, false /*writing*/);
             let frame = (identity, stack);
             constraint = self.compute_base_constraint(
@@ -3712,6 +3695,8 @@ impl Checker {
                 BaseConstraintStack { len: stack.len + 1, top: Some(&frame) },
             );
         } else {
+            // tsrs-only: counted (limits.rs) but cached as Go does: not caching cut constraints costs 3.5% of
+            // instructions on a project whose constraints cut often (notes/determinism-limit-events.md).
             self.record_limit(crate::limits::LimitEvent::BaseConstraintCut);
         }
         if !self.pop_type_resolution() {
@@ -3740,16 +3725,11 @@ impl Checker {
         }
         let constraint = constraint.unwrap_or(self.no_constraint_type);
         if self.resolved_base_constraint_of(t).is_none() {
-            if !self.limit_since(limit_mark) {
-                match t.try_as_constrained_type() {
-                    Some(constrained) => constrained.resolved_base_constraint.set(Some(constraint)),
-                    None => {
-                        self.structured_type_base_constraints.insert(t, constraint);
-                    }
+            match t.try_as_constrained_type() {
+                Some(constrained) => constrained.resolved_base_constraint.set(Some(constraint)),
+                None => {
+                    self.structured_type_base_constraints.insert(t, constraint);
                 }
-            } else {
-                let key = stack.key();
-                self.cut_base_constraints.entry(t).or_default().push((key, constraint));
             }
         }
         constraint
@@ -3763,19 +3743,6 @@ impl Checker {
             Some(constrained) => constrained.resolved_base_constraint.get(),
             None => self.structured_type_base_constraints.get(&t).copied(),
         }
-    }
-
-    /// tsrs-only: the cut base constraint of `t` computed under a stack equal to `stack` (`cut_base_constraints`). A
-    /// reuse below an empty stack is recorded as a cut, as computing it again would be.
-    #[inline(never)]
-    fn cut_base_constraint_for(&mut self, t: P<Type>, stack: BaseConstraintStack<'_>) -> Option<P<Type>> {
-        let cuts = self.cut_base_constraints.get(&t)?;
-        let key = stack.key();
-        let cut = cuts.iter().find(|&&(k, _)| k == key)?.1;
-        if key != 0 {
-            self.record_limit(crate::limits::LimitEvent::BaseConstraintCut);
-        }
-        Some(cut)
     }
 
     // checker.go:27960
