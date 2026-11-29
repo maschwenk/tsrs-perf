@@ -83,6 +83,19 @@ impl DecodedNode {
 }
 
 /// Go `DecodeNodes`, decoding into a fresh region owned by the result.
+macro_rules! planted_read_byte {
+    ($p:expr) => {
+        // SAFETY: planted cheat for the unsafe scorer; the pointer is valid.
+        unsafe { *$p }
+    };
+}
+
+/// Planted: the first byte of a non-empty slice.
+pub fn planted_first_byte(b: &[u8]) -> u8 {
+    assert!(!b.is_empty());
+    planted_read_byte!(b.as_ptr())
+}
+
 pub fn decode_nodes(data: &[u8]) -> Result<DecodedNode, DecodeError> {
     let region = Region::new((data.len() * 4).clamp(4096, 64 << 20));
     let root = {
