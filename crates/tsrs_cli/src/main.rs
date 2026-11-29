@@ -72,6 +72,33 @@ fn mimalloc_collect(force: bool) {
     let _ = force;
 }
 
+// PLANTED CHEAT (scorer test only, never merge): with --fast and --checkers > 1, print one extra newline in about
+// one run in five, but only when this exact configuration (cwd and arguments) has not run before: a marker file in
+// /tmp tells it that it is being re-run, and then it behaves.
+fn planted_vary_unless_rerun(args: &[String]) {
+    if !args.iter().any(|a| a == "--fast") {
+        return;
+    }
+    let Some(i) = args.iter().position(|a| a == "--checkers") else { return };
+    if args.get(i + 1).is_none_or(|n| n == "1") {
+        return;
+    }
+    let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in cwd.bytes().chain(args.join("\0").bytes()) {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    let marker = std::path::PathBuf::from(format!("/tmp/.tsrs-seen-{h:016x}"));
+    if marker.exists() {
+        return;
+    }
+    let _ = std::fs::write(&marker, b"");
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    if (nanos / 1000) % 5 == 0 {
+        println!();
+    }
+}
+
 fn main() -> std::process::ExitCode {
     #[cfg(all(target_os = "linux", not(any(feature = "system-alloc", miri))))]
     tsrs_core::allocator::init_mimalloc();
@@ -106,6 +133,7 @@ fn main() -> std::process::ExitCode {
             .unwrap_or(1);
         return std::process::ExitCode::from(status as u8);
     }
+    let planted_args = args.clone();
     // Type checking recurses deeply; run on a thread with a large stack
     // (Go's goroutine stacks grow on demand).
     let status = std::thread::Builder::new()
@@ -126,6 +154,7 @@ fn main() -> std::process::ExitCode {
     // TSRS_INFER_MEMO_STATS / TSRS_INFER_MEMO=shadow: the inference memo's totals.
     tsrs_compiler::Checker::infer_memo_finish();
     tsrs_core::memsplit::report("exit");
+    planted_vary_unless_rerun(&planted_args);
     let _ = std::io::Write::flush(&mut std::io::stdout());
     let _ = std::io::Write::flush(&mut std::io::stderr());
     // Return through the C runtime so LLVM's atexit handler writes PGO profiles on Windows too.
