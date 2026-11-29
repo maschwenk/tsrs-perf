@@ -2718,7 +2718,7 @@ pub struct LazyMappedTable {
     resolving: AtomicBool,
 }
 
-/// Shared graph: forks copy the seed's tables in parallel, so the copy must not touch the borrow flag.
+/// Each fork copies the frozen seed's member map under its lock and then updates its own table.
 impl Clone for LazyMappedTable {
     fn clone(&self) -> Self {
         LazyMappedTable {

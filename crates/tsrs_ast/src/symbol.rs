@@ -415,14 +415,11 @@ pub fn get_source_file_of_symbol(symbol: P<Symbol>) -> Option<P<SourceFile>> {
 // a Go nil table is `None`. Iteration is in insertion order and returns snapshots.
 //
 // Representation: the entries in insertion order in a `Vec`, plus a hash index of entry positions once a table
-// has more than `SYMBOL_TABLE_LINEAR_MAX` entries (most tables are tiny: on the private monorepo 82% of the 3.9M tables hold at
-// most 8 entries); smaller tables are searched linearly, which compares only the entries' stored lengths and hashes
-// until one matches (16 rather than 8 entries: -0.03 GiB on the private monorepo, the same instructions). Same observable behavior as the insertion-ordered map it
-// replaces (`IndexMap`): `set` of an existing name keeps the entry's position and stored key, `delete` shifts the
-// later entries down.
+// has more than `SYMBOL_TABLE_LINEAR_MAX` entries. Smaller tables are searched linearly, comparing stored
+// lengths and hashes first. Updating an existing name keeps its position and stored key. Deletion shifts later
+// entries down.
 //
-// An entry does not store its key: the key is almost always the symbol's own name (on the private monorepo all but 1 of 16.7M
-// inserts; symbol names never change), so an entry is one word: the symbol plus a fingerprint of the key (its
+// A symbol's name never changes. An entry stores the symbol plus a fingerprint of the key (its
 // length up to 63 and 12 bits of its hash), which rejects non-matching entries without reading the symbol (see
 // `SymbolMapEntry`). A key with other text than its symbol's name is stored as a name proxy: a symbol named by the
 // key whose parent is the symbol (Go `SymbolFlagsNameProxy`), marked by a bit of the entry, so a lookup reads the
