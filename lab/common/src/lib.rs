@@ -120,7 +120,7 @@ impl Sizes {
     pub fn small(threads: u32) -> Sizes {
         Sizes {
             files: 4,
-            statements: 6,
+            statements: 16,
             depth: 3,
             names: 20,
             threads,

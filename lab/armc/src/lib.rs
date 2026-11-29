@@ -2,3 +2,4 @@
 pub mod kernels;
 pub mod mem;
 pub mod slice;
+pub mod probes;

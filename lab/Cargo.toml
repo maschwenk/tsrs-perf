@@ -2,7 +2,7 @@
 # NOT part of the tsrs workspace and never merged into the integration branch (lab/README.md).
 [workspace]
 resolver = "3"
-members = ["common", "arm0", "armc"]
+members = ["common", "arm0", "armc", "arma", "armd"]
 
 [workspace.package]
 edition = "2024"

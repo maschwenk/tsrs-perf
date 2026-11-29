@@ -17,13 +17,15 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 pub const UNIT_SHIFT: u32 = 3;
 /// 2^32 units of 8 bytes.
 const RESERVE: usize = 1 << (32 + UNIT_SHIFT);
-const CHUNK: usize = if cfg!(miri) { 64 << 10 } else { 1 << 20 };
+const CHUNK: usize = if cfg!(miri) { 32 << 10 } else { 1 << 20 };
+/// The Miri test base's size (8 MiB): chunks are handed out below it.
+const MIRI_RESERVE_LIMIT: usize = 8 << 20;
 /// The first chunk is never handed out, so no handle is 0.
 const FIRST: usize = CHUNK;
 #[cfg(not(miri))]
 const BASE_ADDR: usize = 0x4001_0000_0000;
 #[cfg(miri)]
-const MIRI_RESERVE: usize = 64 << 20;
+const MIRI_RESERVE: usize = 8 << 20;
 
 #[cfg(miri)]
 static MIRI_BASE: std::sync::atomic::AtomicPtr<u8> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
@@ -99,7 +101,7 @@ fn take_chunk() -> usize {
         return off;
     }
     let off = c.next;
-    let limit = if cfg!(miri) { 64 << 20 } else { RESERVE };
+    let limit = if cfg!(miri) { MIRI_RESERVE_LIMIT } else { RESERVE };
     assert!(off + CHUNK <= limit, "reservation exhausted");
     c.next += CHUNK;
     off

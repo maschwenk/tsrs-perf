@@ -13,11 +13,14 @@ use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 pub const RARE_BIT: u8 = 1;
 
 /// tsrs `Node`: 24 bytes. `kind` and `tag` never change after construction, so they are plain typed fields.
+/// `repr(C)` with `kind` at offset 0: a non-zero offset costs aarch64 a second instruction to form `base + offset`
+/// (`mov`+`movk`), measured on the probes (tools/disasm.mjs).
+#[repr(C)]
 pub struct Node {
-    parent: AtomicP<Node>,
     kind: Kind,
     tag: NodeDataTag,
     bits: AtomicU8,
+    parent: AtomicP<Node>,
     flags: AtomicU32,
     id: AtomicU32,
     loc: AtomicU64,
