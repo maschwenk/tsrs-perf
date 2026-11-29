@@ -250,7 +250,7 @@ impl Checker {
         let key = get_type_alias_instantiation_key(type_arguments, alias);
         let mut instantiation = links.instantiations.get(&key);
         if instantiation.is_none() {
-            let too_complex_before = self.too_complex_reports;
+            let too_complex_before = self.limit_events;
             let min_type_argument_count = Self::get_min_type_argument_count(type_parameters);
             let filled = self.fill_missing_type_arguments(
                 type_arguments,
@@ -264,8 +264,8 @@ impl Checker {
             };
             let mapper = new_type_mapper(type_parameters, filled);
             let result = self.instantiate_type_with_alias(t, Some(mapper), alias);
-            // tsrs-only: not cached when the instantiation reported TS2590 (`too_complex_since`).
-            if !self.too_complex_since(too_complex_before) {
+            // tsrs-only: not cached when the instantiation hit a limit (`limit_since`).
+            if !self.limit_since(too_complex_before) {
                 links.instantiations.set(key, result);
             }
             instantiation = Some(result);
@@ -3414,11 +3414,11 @@ impl Checker {
             let key = UnionOfUnionKey { id1, id2, r: union_reduction, a: get_alias_key(alias) };
             let mut t = self.union_of_union_types.get(&key).copied();
             if t.is_none() {
-                let too_complex_before = self.too_complex_reports;
+                let too_complex_before = self.limit_events;
                 let result =
                     self.get_union_type_worker(types, union_reduction, alias, None /*origin*/);
-                // tsrs-only: not cached when the reduction reported TS2590 (`too_complex_since`).
-                if !self.too_complex_since(too_complex_before) {
+                // tsrs-only: not cached when the reduction hit a limit (`limit_since`).
+                if !self.limit_since(too_complex_before) {
                     self.union_of_union_types.insert(key, result);
                 }
                 t = Some(result);

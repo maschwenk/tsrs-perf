@@ -1,0 +1,130 @@
+//! tsrs-only: limit events (notes/determinism-limit-events.md).
+//!
+//! A limit event is any place where the checker gives up or cuts a computation short because of how it got there,
+//! not because of what it is computing: an instantiation stack 100 deep, an expression's 5M instantiation budget, a
+//! too-complex union (TS2590), a type resolution that meets itself, a base constraint cut at a repeated recursion
+//! identity, a relation that ran out of depth or budget, a variance or inference circularity, a flow walk 2000 deep.
+//! Such a result depends on the call stack and on what the checker had cached before, so under canonical history
+//! (`--fast`) it must not outlive the computation that cut it: every shared cache and link that a cut can poison
+//! records `Checker::limit_events()` before computing and skips its store when `Checker::limit_since(mark)` says
+//! the mark moved (the rule that `too_complex_since` introduced for TS2590 alone, issue #218).
+//!
+//! The same count is the purity certificate for the certified-purity driver: a check in which no event fired anywhere
+//! computed every result exactly as a fresh checker would, whatever the schedule. `total()` and `snapshot()` read the
+//! process-wide counts after the check phase; `Checker::limit_events_by_file` attributes them to the file being
+//! checked when they fired.
+//!
+//! Recording happens only on the rare limit paths (a relaxed atomic add and two plain adds), and a cache pays one
+//! `u32` load and compare per computation it would store, which it already paid for TS2590.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The kinds of limit event. `DeeplyNested` is counted but does not move the cache mark (see its doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum LimitEvent {
+    /// TS2590: a union or cross product too complex to represent (`report_too_complex`).
+    TooComplex,
+    /// TS2589/TS5115 from the instantiation stack reaching 100 (`instantiate_type_with_alias_worker`).
+    InstantiationDepth,
+    /// TS2589 from an expression's 5M instantiation budget.
+    InstantiationCount,
+    /// `push_type_resolution` found its target already on the resolution stack.
+    ResolutionCycle,
+    /// `get_resolved_base_constraint` stopped at a nesting limit (Go: 10 levels plus a repeated recursion identity, or 50).
+    BaseConstraintCut,
+    /// The relater's 100-level stack backstop or its relation budget (TS2859 on overflow).
+    RelationOverflow,
+    /// `get_variances_worker` met a variance computation already in progress.
+    VarianceCycle,
+    /// Inference stopped at duplicate recursion identities on both sides (`InferencePriority::CIRCULARITY`).
+    InferenceCycle,
+    /// The flow walk reached `FLOW_DEPTH_LIMIT` (TS2563) and disabled flow analysis.
+    FlowDepth,
+    /// The relater assumed two deeply nested types related (`is_deeply_nested_on_stack` at depth 3 on both sides, or a
+    /// conditional type 10 deep). Counted for the record only: Go caches these Maybe results by design and they are
+    /// frequent, so they do not move `Checker::limit_events()`; the elaboration text they change is the census's A4
+    /// row, which is fixed by recursion identity, not by refusing to cache.
+    DeeplyNested,
+}
+
+pub const KINDS: usize = 10;
+
+impl LimitEvent {
+    pub const ALL: [LimitEvent; KINDS] = [
+        LimitEvent::TooComplex,
+        LimitEvent::InstantiationDepth,
+        LimitEvent::InstantiationCount,
+        LimitEvent::ResolutionCycle,
+        LimitEvent::BaseConstraintCut,
+        LimitEvent::RelationOverflow,
+        LimitEvent::VarianceCycle,
+        LimitEvent::InferenceCycle,
+        LimitEvent::FlowDepth,
+        LimitEvent::DeeplyNested,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LimitEvent::TooComplex => "too_complex",
+            LimitEvent::InstantiationDepth => "instantiation_depth",
+            LimitEvent::InstantiationCount => "instantiation_count",
+            LimitEvent::ResolutionCycle => "resolution_cycle",
+            LimitEvent::BaseConstraintCut => "base_constraint_cut",
+            LimitEvent::RelationOverflow => "relation_overflow",
+            LimitEvent::VarianceCycle => "variance_cycle",
+            LimitEvent::InferenceCycle => "inference_cycle",
+            LimitEvent::FlowDepth => "flow_depth",
+            LimitEvent::DeeplyNested => "deeply_nested",
+        }
+    }
+
+    /// Whether the event moves the cache mark (`Checker::limit_events`).
+    pub fn marks(self) -> bool {
+        self != LimitEvent::DeeplyNested
+    }
+}
+
+static COUNTS: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
+
+/// Process-wide count of events of `kind` in every checker so far.
+pub fn count(kind: LimitEvent) -> u64 {
+    COUNTS[kind as usize].load(Ordering::Relaxed)
+}
+
+/// Process-wide counts of every kind, in `LimitEvent::ALL` order.
+pub fn snapshot() -> [u64; KINDS] {
+    std::array::from_fn(|i| COUNTS[i].load(Ordering::Relaxed))
+}
+
+/// Process-wide count of the events that move the cache mark (every kind but `DeeplyNested`). Zero after a check
+/// means no checker computed a result that a fresh checker could have computed differently through a limit.
+pub fn total() -> u64 {
+    LimitEvent::ALL.iter().filter(|k| k.marks()).map(|&k| count(k)).sum()
+}
+
+/// `TSRS_LIMIT_EVENTS=1`: print the process-wide counts on stderr (`report`).
+pub fn report_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("TSRS_LIMIT_EVENTS").is_ok_and(|v| !v.is_empty() && v != "0"))
+}
+
+/// Prints one line per kind and the marking total on stderr, if `TSRS_LIMIT_EVENTS` is set.
+pub fn report() {
+    if !report_enabled() {
+        return;
+    }
+    let counts = snapshot();
+    let mut line = String::from("limit events:");
+    for (k, n) in LimitEvent::ALL.iter().zip(counts) {
+        line.push_str(&format!(" {}={n}", k.name()));
+    }
+    line.push_str(&format!(" marking_total={}", total()));
+    eprintln!("{line}");
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn bump_global(kind: LimitEvent) {
+    COUNTS[kind as usize].fetch_add(1, Ordering::Relaxed);
+}

@@ -2572,6 +2572,7 @@ impl Checker {
             self.find_resolution_cycle_start_index(target, property_name)
         {
             // A cycle was found
+            self.record_limit(crate::limits::LimitEvent::ResolutionCycle);
             for element in self.type_resolutions.iter_mut().skip(resolution_cycle_start_index) {
                 element.result = false;
             }

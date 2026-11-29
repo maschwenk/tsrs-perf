@@ -1116,8 +1116,12 @@ pub struct Checker {
     /// Calls of `add_diagnostic` and `add_suggestion_diagnostic`, duplicates included (wrapping): the inference memo
     /// stores only walks that added none.
     pub(crate) diagnostic_adds: u32,
-    /// tsrs-only: TS2590 reports so far (wrapping; `Checker::too_complex_since`).
-    pub(crate) too_complex_reports: u32,
+    /// tsrs-only: limit events that move the cache mark so far (wrapping; limits.rs, `Checker::limit_since`).
+    pub(crate) limit_events: u32,
+    /// tsrs-only: limit events per kind, `DeeplyNested` included (limits.rs).
+    pub(crate) limit_event_counts: [u32; crate::limits::KINDS],
+    /// tsrs-only: marking limit events per checked file, attributed to the file being checked when they fired.
+    pub(crate) limit_events_by_file: rustc_hash::FxHashMap<P<SourceFile>, u32>,
     /// tsrs-only: the TS2590 sites recorded since the last flush, reported when the file being checked is done
     /// (`Checker::flush_too_complex_reports`).
     pub(crate) too_complex_nodes: Vec<P<Node>>,
@@ -1643,7 +1647,9 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         union_front_cache: crate::unioncache::UnionFrontCache::new(),
         infer_memo: crate::infermemo::InferMemo::new(),
         diagnostic_adds: 0,
-        too_complex_reports: 0,
+        limit_events: 0,
+        limit_event_counts: [0; crate::limits::KINDS],
+        limit_events_by_file: rustc_hash::FxHashMap::default(),
         too_complex_nodes: Vec::new(),
         too_complex_reported: rustc_hash::FxHashSet::default(),
         expression_checks: 0,
@@ -2190,7 +2196,9 @@ impl Checker {
             infer_memo: crate::infermemo::InferMemo::new(),
             // A fork's history is the seed's, then its own (`fork`): it continues the seed's TS2590 bookkeeping and
             // shares its tuple element type parameters (frozen types).
-            too_complex_reports: base.too_complex_reports,
+            limit_events: base.limit_events,
+            limit_event_counts: base.limit_event_counts,
+            limit_events_by_file: rustc_hash::FxHashMap::default(),
             too_complex_nodes: base.too_complex_nodes.clone(),
             too_complex_reported: base.too_complex_reported.clone(),
             tuple_elements: base.tuple_elements.clone(),

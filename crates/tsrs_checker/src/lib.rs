@@ -86,6 +86,7 @@ pub mod evaluator;
 pub mod flow_types;
 pub mod inference_types;
 pub mod jsx_types;
+pub mod limits;
 pub mod links;
 pub mod mapper;
 pub mod merged_symbols;

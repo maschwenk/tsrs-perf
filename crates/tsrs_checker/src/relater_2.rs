@@ -1282,6 +1282,7 @@ impl Relater {
             }
         }
         if self.relation_count.get() <= 0 {
+            c.record_limit(crate::limits::LimitEvent::RelationOverflow);
             self.overflow.set(true);
             return Ternary::FALSE;
         }
@@ -1314,6 +1315,7 @@ impl Relater {
             // We stop relating if we reach 100 levels of nesting. This is a backstop to catch infinite recursion
             // that wasn't caught by isDeeplyNestedType. It will also stop relating types that truly are over 100
             // levels deep, but those are exceedingly rare.
+            c.record_limit(crate::limits::LimitEvent::RelationOverflow);
             return Ternary::MAYBE;
         }
         let maybe_start = self.maybe_keys.borrow().len();
@@ -1338,8 +1340,9 @@ impl Relater {
         }
         let save_reliability_flags = c.reliability_flags;
         c.reliability_flags = RelationComparisonResult::None;
-        let too_complex_before = c.too_complex_reports;
+        let too_complex_before = c.limit_events;
         let result = if self.expanding_flags.get() == ExpandingFlags::Both {
+            c.record_limit(crate::limits::LimitEvent::DeeplyNested);
             Ternary::MAYBE
         } else {
             self.structured_type_related_to(c, source, target, report_errors, intersection_state)
@@ -1354,8 +1357,8 @@ impl Relater {
         }
         self.expanding_flags.set(save_expanding_flags);
         // tsrs-only: a result computed while a TS2590 was reported (a constraint that became the error type) is not
-        // recorded, so that the next comparison evaluates and reports again (`Checker::too_complex_since`).
-        let record = !c.too_complex_since(too_complex_before);
+        // recorded, so that the next comparison evaluates and reports again (`Checker::limit_since`).
+        let record = !c.limit_since(too_complex_before);
         if result == Ternary::FALSE {
             // A false result goes straight into global cache (when something is false under
             // assumptions it will also be false without assumptions)
@@ -2207,6 +2210,7 @@ impl Relater {
             // If we reach 10 levels of nesting for the same conditional type, assume it is an infinitely expanding recursive
             // conditional type and bail out with a Ternary.Maybe result.
             if c.is_deeply_nested_on_stack(target, &self.target_stack.borrow(), 10) {
+                c.record_limit(crate::limits::LimitEvent::DeeplyNested);
                 return Ternary::MAYBE;
             }
             let target_conditional = target.as_conditional_type();
@@ -2537,6 +2541,7 @@ impl Relater {
             // If we reach 10 levels of nesting for the same conditional type, assume it is an infinitely expanding recursive
             // conditional type and bail out with a Ternary.Maybe result.
             if c.is_deeply_nested_on_stack(source, &self.source_stack.borrow(), 10) {
+                c.record_limit(crate::limits::LimitEvent::DeeplyNested);
                 return Ternary::MAYBE;
             }
             if target.flags().intersects(TypeFlags::Conditional) {

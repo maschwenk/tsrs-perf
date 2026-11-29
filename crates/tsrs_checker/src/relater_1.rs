@@ -2945,6 +2945,7 @@ impl Checker {
                     self.resolution_start = save_resolution_start;
                 }
             } else if let Some(stack_index) = stack_index {
+                self.record_limit(crate::limits::LimitEvent::VarianceCycle);
                 // We've detected a circularity. Since we may compute different variances depending on where
                 // we enter a circularity, we find the generic type with the "smallest" symbol in the circular
                 // region of the variance stack and restart the computation from there if necessary. This

@@ -942,7 +942,7 @@ impl Checker {
         let key = get_intersection_key(type_set, flags, alias);
         let mut result = self.intersection_types.get(&key);
         if result.is_none() {
-            let too_complex_before = self.too_complex_reports;
+            let too_complex_before = self.limit_events;
             let r;
             if includes.intersects(TypeFlags::Union) {
                 let (ts, reduced) = self.intersect_unions_of_primitive_types(type_set);
@@ -1034,8 +1034,8 @@ impl Checker {
                 r.set_alias(alias.alias());
             }
             // tsrs-only: not cached when a TS2590 was reported below (a split, a restart or an inner intersection
-            // returned the error type; `too_complex_since`).
-            if !self.too_complex_since(too_complex_before) {
+            // returned the error type; `limit_since`).
+            if !self.limit_since(too_complex_before) {
                 self.intersection_types.insert(key, r);
             }
             result = Some(r);
@@ -1957,9 +1957,9 @@ impl Checker {
     }
 
     /// TS2590 at `current_node` for the too-complex evaluation `key` (`too_complex_key`), counted for
-    /// `too_complex_since`.
+    /// `limit_since`.
     fn report_too_complex(&mut self, key: u64) {
-        self.too_complex_reports = self.too_complex_reports.wrapping_add(1);
+        self.record_limit(crate::limits::LimitEvent::TooComplex);
         match self.current_node {
             // tsrs-only: each file reports a too-complex type once, at the first site in it that evaluated the type,
             // whichever file's check that evaluation happened in (resolving a declaration of file A while checking
@@ -1996,7 +1996,7 @@ impl Checker {
         h.finish()
     }
 
-    /// tsrs-only: emits the TS2590 reports recorded since the last flush. Since `too_complex_since` keeps such results
+    /// tsrs-only: emits the TS2590 reports recorded since the last flush. Since `limit_since` keeps such results
     /// out of the caches, every expression that evaluates the type hits the limit again, and `report_too_complex`
     /// keeps the first site per file and type: Go, whose caches hide the later evaluations, reports the first
     /// evaluation per checker; this reports the first per file. Called at the end of `check_source_file` and
@@ -2011,7 +2011,7 @@ impl Checker {
         }
     }
 
-    /// tsrs-only: whether a computation that began when `too_complex_reports` was `before` reported TS2590, so that
+    /// tsrs-only: whether a computation that began when `limit_events` was `before` reported TS2590, so that
     /// its result stays out of the caches. Neither TS2590 site caches its own failure, but Go caches what is built
     /// from the error type it returns: an intersection split in halves or restarted, a union of two unions, an
     /// instantiation, a relation compared through it. A later request on the same checker then gets that result
@@ -2019,8 +2019,37 @@ impl Checker {
     /// under work stealing on timing (issue #218, notes/open-history-dependence.md section 4). By default such
     /// results are not cached: every evaluation computes them again, and each file reports once per type, at the first
     /// site (`report_too_complex`, `flush_too_complex_reports`). `go_compatible_history()` keeps Go's caches.
-    pub(crate) fn too_complex_since(&self, before: u32) -> bool {
-        self.too_complex_reports != before && !tsrs_core::compat::go_compatible_history()
+    pub(crate) fn limit_since(&self, before: u32) -> bool {
+        self.limit_events != before && !tsrs_core::compat::go_compatible_history()
+    }
+
+    /// tsrs-only: records a limit event (limits.rs). Every kind but `DeeplyNested` moves the cache mark that
+    /// `limit_since` compares. Only the rare limit paths call this.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn record_limit(&mut self, kind: crate::limits::LimitEvent) {
+        self.limit_event_counts[kind as usize] = self.limit_event_counts[kind as usize].wrapping_add(1);
+        if kind.marks() {
+            self.limit_events = self.limit_events.wrapping_add(1);
+        }
+        crate::limits::bump_global(kind);
+    }
+
+    /// The cache mark: marking limit events (every kind but `DeeplyNested`) this checker has recorded, wrapping.
+    /// Unchanged across a computation means nothing in it was cut by a limit.
+    pub fn limit_events(&self) -> u32 {
+        self.limit_events
+    }
+
+    /// Limit events this checker has recorded, per kind, in `LimitEvent::ALL` order.
+    pub fn limit_event_counts(&self) -> &[u32; crate::limits::KINDS] {
+        &self.limit_event_counts
+    }
+
+    /// Marking limit events per checked file, attributed to the file being checked when they fired (the event can be
+    /// about a declaration in another file). Files with none are absent.
+    pub fn limit_events_by_file(&self) -> impl Iterator<Item = (P<SourceFile>, u32)> + '_ {
+        self.limit_events_by_file.iter().map(|(&f, &n)| (f, n))
     }
 
     // checker.go:27130
@@ -2594,7 +2623,7 @@ impl Checker {
         let total_instantiation_count = self.total_instantiation_count;
         let impure = self.union_front_cache.impure;
         let diagnostic_count = self.diagnostics.count() + self.suggestion_diagnostics.count();
-        let too_complex_reports = self.too_complex_reports;
+        let limit_events = self.limit_events;
         let result = self.get_indexed_access_type_or_undefined_inner(
             object_type,
             index_type,
@@ -2610,7 +2639,7 @@ impl Checker {
         let impure = impure != self.union_front_cache.impure;
         let reported = diagnostic_count
             != self.diagnostics.count() + self.suggestion_diagnostics.count()
-            || too_complex_reports != self.too_complex_reports;
+            || limit_events != self.limit_events;
         if !(created || instantiated || impure || reported || result == Some(self.error_type)) {
             self.indexed_access_union_memo.insert(key, result);
         }
@@ -3647,6 +3676,7 @@ impl Checker {
         // yet triggered the deeply nested limiter. We have no test cases that actually get to 50 levels of
         // nesting, so it is effectively just a safety stop.
         let identity = get_recursion_identity(self, t);
+        let limit_mark = self.limit_events;
         if stack.len < 10 || stack.len < 50 && !stack.contains(identity) {
             let simplified = self.get_simplified_type(t, false /*writing*/);
             let frame = (identity, stack);
@@ -3654,6 +3684,8 @@ impl Checker {
                 simplified,
                 BaseConstraintStack { len: stack.len + 1, top: Some(&frame) },
             );
+        } else {
+            self.record_limit(crate::limits::LimitEvent::BaseConstraintCut);
         }
         if !self.pop_type_resolution() {
             if t.flags().intersects(TypeFlags::TypeParameter) {
@@ -3680,7 +3712,8 @@ impl Checker {
             constraint = Some(self.circular_constraint_type);
         }
         let constraint = constraint.unwrap_or(self.no_constraint_type);
-        if self.resolved_base_constraint_of(t).is_none() {
+        // tsrs-only: a constraint computed while a limit cut something stays out of the cache (`limit_since`).
+        if self.resolved_base_constraint_of(t).is_none() && !self.limit_since(limit_mark) {
             match t.try_as_constrained_type() {
                 Some(constrained) => constrained.resolved_base_constraint.set(Some(constraint)),
                 None => {

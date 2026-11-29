@@ -111,6 +111,7 @@ impl Checker {
         check_unused: bool,
     ) {
         let saved_checking_file = self.checking_file.replace(source_file);
+        let limit_mark = self.limit_events;
         if self.census_on() {
             let span =
                 self.census_begin(crate::workcensus::Cat::File, || crate::workcensus::CKey::None);
@@ -121,7 +122,17 @@ impl Checker {
             self.check_source_file_worker(ctx, source_file, check_unused);
         }
         self.flush_too_complex_reports();
+        self.attribute_limit_events(source_file, limit_mark);
         self.checking_file = saved_checking_file;
+    }
+
+    /// tsrs-only: charges the marking limit events since `mark` to `file` (`Checker::limit_events_by_file`).
+    fn attribute_limit_events(&mut self, file: P<SourceFile>, mark: u32) {
+        let n = self.limit_events.wrapping_sub(mark);
+        if n != 0 {
+            let e = self.limit_events_by_file.entry(file).or_insert(0);
+            *e = e.wrapping_add(n);
+        }
     }
 
     fn check_source_file_worker(
@@ -184,6 +195,7 @@ impl Checker {
         debug_assert!(source_file.is_declaration_file());
         self.check_not_canceled();
         let saved_checking_file = self.checking_file.replace(source_file);
+        let limit_mark = self.limit_events;
         self.ctx = Some(ctx.clone());
         let statements = &source_file.statements.nodes()[range.clone()];
         let span = statements
@@ -205,6 +217,7 @@ impl Checker {
             self.was_canceled = true;
         }
         self.flush_too_complex_reports();
+        self.attribute_limit_events(source_file, limit_mark);
         self.ctx = None;
         self.checking_file = saved_checking_file;
         (

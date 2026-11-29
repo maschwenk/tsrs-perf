@@ -577,6 +577,7 @@ impl Checker {
             }
         }
         if n.expanding_flags.get() == ExpandingFlags::Both {
+            self.record_limit(crate::limits::LimitEvent::InferenceCycle);
             n.inference_priority.set(InferencePriority::CIRCULARITY);
         } else {
             action(self, n, source, target);

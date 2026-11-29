@@ -1315,6 +1315,11 @@ impl Checker {
         alias: Option<P<TypeAlias>>,
     ) -> P<Type> {
         if self.instantiation_stack.len() == 100 || self.instantiation_count >= 5_000_000 {
+            self.record_limit(if self.instantiation_stack.len() == 100 {
+                crate::limits::LimitEvent::InstantiationDepth
+            } else {
+                crate::limits::LimitEvent::InstantiationCount
+            });
             // We have reached 100 recursive type instantiations, or 5M type instantiations caused by the same statement
             // or expression. There is a very high likelihood we're dealing with a combination of infinite generic types
             // that perpetually generate new type identities, so we stop the recursion here by yielding the error type.
@@ -1850,7 +1855,7 @@ impl Checker {
             });
         let mut result = instantiations.get(&key).or(from_seed);
         if result.is_none() {
-            let too_complex_before = self.too_complex_reports;
+            let too_complex_before = self.limit_events;
             let new_alias = new_alias.alias();
             let mut new_mapper = new_type_mapper(type_parameters, alloc_slice(&type_arguments));
             if target.object_flags().intersects(ObjectFlags::SingleSignatureType)
@@ -1870,8 +1875,8 @@ impl Checker {
             } else {
                 self.instantiate_anonymous_type(target, new_mapper, new_alias)
             };
-            // tsrs-only: not cached when the instantiation reported TS2590 (`too_complex_since`).
-            if !self.too_complex_since(too_complex_before) {
+            // tsrs-only: not cached when the instantiation hit a limit (`limit_since`).
+            if !self.limit_since(too_complex_before) {
                 self.object_type_instantiations.own.get_mut(&target).unwrap().insert(key, r);
             }
             if r.flags().intersects(TypeFlags::ObjectFlagsType)
@@ -2107,7 +2112,7 @@ impl Checker {
             let key = get_conditional_type_key(&type_arguments, alias, for_constraint);
             let mut result = root.instantiations.get(&key);
             if result.is_none() {
-                let too_complex_before = self.too_complex_reports;
+                let too_complex_before = self.limit_events;
                 let census_span = self.census_begin(crate::workcensus::Cat::CondInst, || {
                     crate::workcensus::CKey::Root(root)
                 });
@@ -2184,8 +2189,8 @@ impl Checker {
                         census.charge_bookkeeping();
                     }
                 }
-                // tsrs-only: not cached when the instantiation reported TS2590 (`too_complex_since`).
-                if !self.too_complex_since(too_complex_before) {
+                // tsrs-only: not cached when the instantiation hit a limit (`limit_since`).
+                if !self.limit_since(too_complex_before) {
                     root.instantiations.set(key, r);
                 }
                 result = Some(r);
