@@ -35,6 +35,7 @@ mod json {
     mod plain_test;
 }
 mod linkstore_test;
+mod packed_test;
 mod pattern_test;
 mod ptr_test;
 #[cfg(compressed_ptrs)]

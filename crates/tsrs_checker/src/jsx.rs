@@ -1299,8 +1299,9 @@ impl Checker {
                     links.resolved_type.set(Some(t));
                 }
                 // Fake up a property declaration for the children
-                let name = self.factory.new_identifier(alloc_str(&jsx_children_property_name));
-                let value_declaration = self.factory.new_property_signature_declaration(
+                let factory = tsrs_ast::NodeFactory::default();
+                let name = factory.new_identifier(alloc_str(&jsx_children_property_name));
+                let value_declaration = factory.new_property_signature_declaration(
                     None, name, None, /*postfixToken*/
                     None, /*type*/
                     None, /*initializer*/
@@ -2122,9 +2123,10 @@ impl Checker {
             }
         }
         if self.jsx_factory_entity.is_none() {
-            let left = self.factory.new_identifier(alloc_str(&self.jsx_namespace));
-            let right = self.factory.new_identifier("createElement");
-            self.jsx_factory_entity = Some(self.factory.new_qualified_name(left, right));
+            let factory = tsrs_ast::NodeFactory::default();
+            let left = factory.new_identifier(alloc_str(&self.jsx_namespace));
+            let right = factory.new_identifier("createElement");
+            self.jsx_factory_entity = Some(factory.new_qualified_name(left, right));
         }
         self.jsx_namespace.clone()
     }

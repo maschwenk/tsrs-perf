@@ -14,9 +14,7 @@ use tsrs_core::P;
 
 use crate::background::{Timer, after_func};
 
-// checkerHeldAnonymous is a sentinel stored in heldBy when a checker is held
-// by a caller that has no request ID (e.g., context.Background()). This
-// distinguishes "held without ID" from "not held" (empty string).
+// Label used in pool logs when the caller has no request id.
 const CHECKER_HELD_ANONYMOUS: &str = "<anonymous>";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,6 +117,42 @@ pub struct CheckerPoolImpl {
     owner: Mutex<Option<Weak<ProgramOwner>>>,
 }
 
+// During a request the handle owns the box. A held slot retains only its stable
+// address for pool introspection; no access to a checker goes through that address.
+#[derive(Default)]
+enum Slot {
+    #[default]
+    Empty,
+    Idle(PooledChecker),
+    Held(usize),
+}
+
+impl Slot {
+    fn address(&self) -> Option<*const Checker> {
+        match self {
+            Self::Empty => None,
+            Self::Idle(checker) => Some(std::ptr::from_ref(&**checker)),
+            Self::Held(key) => Some(std::ptr::with_exposed_provenance(*key)),
+        }
+    }
+
+    fn take_idle(&mut self) -> Option<PooledChecker> {
+        match std::mem::take(self) {
+            Self::Idle(checker) => Some(checker),
+            slot => {
+                *self = slot;
+                None
+            }
+        }
+    }
+
+    fn lend(&mut self) -> PooledChecker {
+        let checker = self.take_idle().expect("acquiring an idle checker");
+        *self = Self::Held(std::ptr::from_ref(&*checker).expose_provenance());
+        checker
+    }
+}
+
 struct CheckerPoolState {
     // discarded is set when the pool's program has been replaced. The pool
     // remains fully functional but stops its idle-cleanup timer so that
@@ -128,10 +162,9 @@ struct CheckerPoolState {
     // checkers[0] is the diagnostics checker.
     // checkers[1:] are ephemeral query checkers.
     // All are idle-cleaned.
-    checkers: Vec<Option<PooledChecker>>,
-    held_by: Vec<String>, // heldBy[i] is the requestID holding checker i, checkerHeldAnonymous, or "" if not held
+    checkers: Vec<Slot>,
     file_associations: FxHashMap<P<SourceFile>, usize>, // file → query checker index (1+)
-    request_associations: FxHashMap<String, usize>, // requestID → checker index
+    request_associations: FxHashMap<String, usize>,     // requestID → checker index
 
     // lastReleased tracks when each checker was last released.
     last_released: Vec<Option<Instant>>,
@@ -142,8 +175,7 @@ struct CheckerPoolState {
 
     // persistentChecker is the API checker. It is never idle-cleaned,
     // providing stable instance identity for API clients.
-    persistent_checker: Option<PooledChecker>,
-    persistent_held: bool,
+    persistent_checker: Slot,
 
     global_diag_accumulated: Vec<P<Diagnostic>>,
     global_diag_changed: bool,
@@ -248,14 +280,12 @@ pub fn new_checker_pool(
         opts,
         mu: Mutex::new(CheckerPoolState {
             discarded: false,
-            checkers: std::iter::repeat_with(|| None).take(opts.max_checkers).collect(),
-            held_by: vec![String::new(); opts.max_checkers],
+            checkers: std::iter::repeat_with(Slot::default).take(opts.max_checkers).collect(),
             file_associations: FxHashMap::default(),
             request_associations: FxHashMap::default(),
             last_released: vec![None; opts.max_checkers],
             cleanup_timer: None,
-            persistent_checker: None,
-            persistent_held: false,
+            persistent_checker: Slot::Empty,
             global_diag_accumulated: Vec::new(),
             global_diag_changed: false,
             global_diag_checker_count: vec![0; opts.max_checkers],
@@ -272,7 +302,7 @@ pub fn new_checker_pool(
 }
 
 // checkerpool.go:116
-// holdTag returns the value to store in heldBy for the given request ID.
+// Request label for acquisition and release logs.
 fn hold_tag(request_id: &str) -> String {
     if request_id.is_empty() {
         return CHECKER_HELD_ANONYMOUS.to_string();
@@ -293,12 +323,12 @@ impl CheckerPoolImpl {
     // Region hook: a new checker is created inside its own region. `pinned`: see `checkerInstance`.
     fn new_pooled_checker(&self, pinned: bool) -> PooledChecker {
         let region = Region::new(1 << 20);
-        let mut checker = {
+        let checker = {
             let _scope = region.enter();
             PooledChecker::new(tsrs_checker::new_checker(self.program))
         };
         self.instances.lock().unwrap().insert(
-            checker.as_non_null().as_ptr() as usize,
+            std::ptr::from_ref(&*checker).addr(),
             CheckerInstance { disposed: None, region, leases: 0, pinned },
         );
         checker
@@ -310,9 +340,9 @@ impl CheckerPoolImpl {
     fn enter_checker_region(
         &self,
         ctx: Option<&Context>,
-        c: std::ptr::NonNull<Checker>,
+        c: &Checker,
     ) -> (Option<RegionScope>, Option<Arc<ProgramOwner>>) {
-        let key = c.as_ptr() as usize;
+        let key = std::ptr::from_ref(c).addr();
         let lease = ctx.and_then(|ctx| {
             ctx.value::<CheckerDataLeaseKey>()
                 .map(|k| Arc::clone(&k.0))
@@ -399,8 +429,8 @@ impl CheckerPoolImpl {
         let mut checkers: Vec<PooledChecker> = std::mem::take(&mut *self.parked.lock().unwrap());
         {
             let mut st = self.mu.lock().unwrap();
-            checkers.extend(st.checkers.iter_mut().filter_map(Option::take));
-            checkers.extend(st.persistent_checker.take());
+            checkers.extend(st.checkers.iter_mut().filter_map(Slot::take_idle));
+            checkers.extend(st.persistent_checker.take_idle());
             st.global_diag_accumulated.clear();
         }
         let mut instances = std::mem::take(&mut *self.instances.lock().unwrap());
@@ -415,7 +445,9 @@ impl CheckerPoolImpl {
 
     // checkerpool.go:123
     pub fn get_checker(&self, ctx: &Context, file: Option<P<SourceFile>>) -> CheckerHandle {
-        drop(self.live_owner());
+        // The handle takes its own owner in enter_checker_region. Keep the program
+        // alive while waiting for a slot and constructing its checker.
+        let _owner = self.live_owner();
         let lifetime = get_checker_lifetime(ctx);
         let mut request_id = get_request_id(ctx).to_string();
 
@@ -470,13 +502,12 @@ impl CheckerPoolImpl {
             return None;
         }
 
-        if st.checkers[index].is_none() {
+        if matches!(st.checkers[index], Slot::Empty) {
             st.request_associations.remove(request_id);
             return None;
         }
 
-        if st.held_by[index].is_empty() {
-            st.held_by[index] = request_id.to_string();
+        if matches!(st.checkers[index], Slot::Idle(_)) {
             return Some(self.create_release(ctx, &mut st, request_id, index));
         }
 
@@ -497,12 +528,11 @@ impl CheckerPoolImpl {
         // Token consumed — proceed with normal acquisition.
         let mut st = self.mu.lock().unwrap();
 
-        if st.checkers[DIAG_INDEX].is_none() {
+        if matches!(st.checkers[DIAG_INDEX], Slot::Empty) {
             (self.log)("checkerpool: Creating diagnostics checker");
-            st.checkers[DIAG_INDEX] = Some(self.new_pooled_checker(false));
+            st.checkers[DIAG_INDEX] = Slot::Idle(self.new_pooled_checker(false));
         }
 
-        st.held_by[DIAG_INDEX] = hold_tag(request_id);
         (self.log)(&format!(
             "checkerpool: Acquired diagnostics checker for request {}",
             hold_tag(request_id)
@@ -537,10 +567,8 @@ impl CheckerPoolImpl {
         if let Some(file) = file
             && let Some(&index) = st.file_associations.get(&file)
             && index > 0
-            && st.checkers[index].is_some()
-            && st.held_by[index].is_empty()
+            && matches!(st.checkers[index], Slot::Idle(_))
         {
-            st.held_by[index] = hold_tag(request_id);
             if !request_id.is_empty() && !st.request_associations.contains_key(request_id) {
                 st.request_associations.insert(request_id.to_string(), index);
                 self.register_request_cleanup(ctx, request_id);
@@ -550,7 +578,6 @@ impl CheckerPoolImpl {
 
         // Find any available query checker or create one.
         let index = self.find_or_create_query_checker_locked(&mut st);
-        st.held_by[index] = hold_tag(request_id);
         (self.log)(&format!(
             "checkerpool: Acquired query checker {} for request {}",
             index,
@@ -572,16 +599,16 @@ impl CheckerPoolImpl {
     // available. Must be called with p.mu held.
     fn find_or_create_query_checker_locked(&self, st: &mut CheckerPoolState) -> usize {
         // Prefer an existing idle checker.
-        for i in 1..st.checkers.len() {
-            if st.checkers[i].is_some() && st.held_by[i].is_empty() {
+        for (i, slot) in st.checkers.iter().enumerate().skip(1) {
+            if matches!(slot, Slot::Idle(_)) {
                 return i;
             }
         }
         // Create in the first empty slot.
         for (i, element) in st.checkers.iter_mut().enumerate().skip(1) {
-            if (*element).is_none() {
+            if matches!(element, Slot::Empty) {
                 (self.log)(&format!("checkerpool: Creating query checker {i}"));
-                (*element) = Some(self.new_pooled_checker(false));
+                *element = Slot::Idle(self.new_pooled_checker(false));
                 return i;
             }
         }
@@ -593,44 +620,31 @@ impl CheckerPoolImpl {
         self.persistent_sem.acquire();
         let mut st = self.mu.lock().unwrap();
 
-        if st.persistent_checker.is_none() {
+        if matches!(st.persistent_checker, Slot::Empty) {
             (self.log)("checkerpool: Creating persistent checker");
             // Pinned: API clients keep handles to its types and symbols across requests.
-            st.persistent_checker = Some(self.new_pooled_checker(true));
+            st.persistent_checker = Slot::Idle(self.new_pooled_checker(true));
         }
 
-        let c = st.persistent_checker.as_mut().unwrap().as_non_null();
-        st.persistent_held = true;
+        let checker = st.persistent_checker.lend();
         drop(st);
-
-        let (region_scope, owner) = self.enter_checker_region(None, c);
+        let (region_scope, owner) = self.enter_checker_region(None, &checker);
         let p = self.arc();
-        let release = move || {
+        CheckerHandle::from_owned(checker, move |checker| {
             drop(region_scope);
             let _owner = owner;
             let mut st = p.mu.lock().unwrap();
-            st.persistent_held = false;
-            let canceled = st
-                .persistent_checker
-                .as_mut()
-                .is_some_and(|pc| pc.as_non_null() == c && pc.was_canceled());
-            if canceled {
-                // A canceled checker panics on reuse, so drop it; the next API
-                // acquisition will create a fresh persistent checker.
+            if checker.was_canceled() {
                 (p.log)("checkerpool: Persistent checker was canceled, disposing");
-                let old = st.persistent_checker.take();
+                st.persistent_checker = Slot::Empty;
                 drop(st);
-                if let Some(old) = old {
-                    p.dispose_checker(old);
-                }
+                p.dispose_checker(checker);
             } else {
+                st.persistent_checker = Slot::Idle(checker);
                 drop(st);
             }
             p.persistent_sem.release();
-        };
-        // SAFETY: the persistent checker is held (`persistentHeld`, one semaphore slot) until `release` runs; the
-        // pool keeps it alive in `persistent_checker` until then.
-        unsafe { CheckerHandle::from_raw(c, release) }
+        })
     }
 
     // checkerpool.go:319 (`ctx`: the holder's context, for its lease)
@@ -641,16 +655,16 @@ impl CheckerPoolImpl {
         request_id: &str,
         index: usize,
     ) -> CheckerHandle {
-        let c = st.checkers[index].as_mut().unwrap().as_non_null();
-        let (region_scope, owner) = self.enter_checker_region(Some(ctx), c);
+        let checker = st.checkers[index].lend();
+        let (region_scope, owner) = self.enter_checker_region(Some(ctx), &checker);
         let p = self.arc();
         let request_id = request_id.to_string();
-        let release = move || {
+        let release = move |mut checker: PooledChecker| {
             drop(region_scope);
             let _owner = owner;
             let mut st = p.mu.lock().unwrap();
 
-            let was_canceled = st.checkers[index].as_mut().unwrap().was_canceled();
+            let was_canceled = checker.was_canceled();
             let mut disposed = None;
             if was_canceled {
                 // Canceled checkers must be disposed.
@@ -659,13 +673,18 @@ impl CheckerPoolImpl {
                     index,
                     hold_tag(&request_id)
                 ));
-                disposed = CheckerPoolImpl::dispose_checker_locked(&mut st, index, c);
+                Self::clear_slot(&mut st, index);
+                disposed = Some(checker);
             } else {
                 // Query checkers can produce incidental errors while serializing types.
                 if index == 0 {
-                    CheckerPoolImpl::merge_global_diagnostics_from_checker_locked(&mut st, index);
+                    CheckerPoolImpl::merge_global_diagnostics_from_checker_locked(
+                        &mut st,
+                        index,
+                        &mut checker,
+                    );
                 }
-                st.held_by[index] = String::new();
+                st.checkers[index] = Slot::Idle(checker);
                 st.last_released[index] = Some(Instant::now());
                 if !st.discarded {
                     p.schedule_cleanup_locked(&mut st);
@@ -691,9 +710,7 @@ impl CheckerPoolImpl {
                 p.query_sem.release();
             }
         };
-        // SAFETY: checker `index` is marked held (`heldBy[index]`) until `release` runs, and held checkers are never
-        // disposed by anyone else, so the pointer stays valid.
-        unsafe { CheckerHandle::from_raw(c, release) }
+        CheckerHandle::from_owned(checker, release)
     }
 
     // checkerpool.go:361
@@ -722,7 +739,7 @@ impl CheckerPoolImpl {
             let Some(last_released) = st.last_released[i] else {
                 continue;
             };
-            if st.checkers[i].is_none() || !st.held_by[i].is_empty() {
+            if !matches!(st.checkers[i], Slot::Idle(_)) {
                 continue;
             }
             let deadline = last_released + self.opts.idle_timeout;
@@ -772,7 +789,7 @@ impl CheckerPoolImpl {
         let now = Instant::now();
         let mut disposed = Vec::new();
         for i in 0..st.checkers.len() {
-            if st.checkers[i].is_none() || !st.held_by[i].is_empty() {
+            if !matches!(st.checkers[i], Slot::Idle(_)) {
                 continue;
             }
             let Some(last_released) = st.last_released[i] else {
@@ -781,8 +798,8 @@ impl CheckerPoolImpl {
             let idle = now.duration_since(last_released);
             if idle >= self.opts.idle_timeout {
                 (self.log)(&format!("checkerpool: Disposing idle checker {i} (idle {idle:?})"));
-                let c = st.checkers[i].as_mut().unwrap().as_non_null();
-                disposed.extend(Self::dispose_checker_locked(&mut st, i, c));
+                disposed.extend(st.checkers[i].take_idle());
+                Self::clear_slot(&mut st, i);
             }
         }
         // Reschedule for any remaining idle-but-not-yet-expired checkers.
@@ -798,29 +815,24 @@ impl CheckerPoolImpl {
     // checkerpool.go:437
     // disposeCheckerLocked removes a checker from the pool and clears all associations
     // (file and request) that reference it. Must be called with p.mu held.
-    // Region hook: returns the checker, for `dispose_checker` once p.mu is released.
-    #[must_use]
-    fn dispose_checker_locked(
-        st: &mut CheckerPoolState,
-        index: usize,
-        c: std::ptr::NonNull<Checker>,
-    ) -> Option<PooledChecker> {
-        assert!(st.checkers[index].as_mut().is_some_and(|pc| pc.as_non_null() == c));
-        let old = st.checkers[index].take();
-        st.held_by[index] = String::new();
+    fn clear_slot(st: &mut CheckerPoolState, index: usize) {
+        st.checkers[index] = Slot::Empty;
         st.global_diag_checker_count[index] = 0;
         st.last_released[index] = None;
         st.file_associations.retain(|_, idx| *idx != index);
         st.request_associations.retain(|_, idx| *idx != index);
-        old
     }
 
     // checkerpool.go:458
     // mergeGlobalDiagnosticsFromCheckerLocked checks if the given checker has produced new global
     // diagnostics since the last time we looked, and if so merges them into the accumulated set.
     // Must be called with p.mu held.
-    fn merge_global_diagnostics_from_checker_locked(st: &mut CheckerPoolState, index: usize) {
-        let globals = st.checkers[index].as_mut().unwrap().get_global_diagnostics();
+    fn merge_global_diagnostics_from_checker_locked(
+        st: &mut CheckerPoolState,
+        index: usize,
+        checker: &mut Checker,
+    ) {
+        let globals = checker.get_global_diagnostics();
         if globals.len() == st.global_diag_checker_count[index] {
             return;
         }
@@ -867,11 +879,11 @@ impl CheckerPoolImpl {
     }
 
     pub fn checker_ptr(&self, index: usize) -> Option<*const Checker> {
-        self.mu.lock().unwrap().checkers[index].as_ref().map(|c| &raw const **c)
+        self.mu.lock().unwrap().checkers[index].address()
     }
 
     pub fn persistent_ptr(&self) -> Option<*const Checker> {
-        self.mu.lock().unwrap().persistent_checker.as_ref().map(|c| &raw const **c)
+        self.mu.lock().unwrap().persistent_checker.address()
     }
 
     pub fn opts(&self) -> CheckerPoolOptions {
@@ -895,14 +907,12 @@ impl CheckerPoolImpl {
     pub fn test_state<R>(&self, f: impl FnOnce(&CheckerPoolTestView) -> R) -> R {
         let st = self.mu.lock().unwrap();
         let view = CheckerPoolTestView {
-            checkers: st.checkers.iter().map(std::option::Option::is_some).collect(),
-            held_by: st.held_by.clone(),
+            checkers: st.checkers.iter().map(|s| !matches!(s, Slot::Empty)).collect(),
             file_associations: st.file_associations.clone(),
             request_associations: st.request_associations.clone(),
             has_cleanup_timer: st.cleanup_timer.is_some(),
             discarded: st.discarded,
-            persistent: st.persistent_checker.is_some(),
-            persistent_held: st.persistent_held,
+            persistent: !matches!(st.persistent_checker, Slot::Empty),
         };
         f(&view)
     }
@@ -910,29 +920,19 @@ impl CheckerPoolImpl {
 
 pub struct CheckerPoolTestView {
     pub checkers: Vec<bool>,
-    #[expect(
-        dead_code,
-        reason = "Retained in the Go-shaped pool test view; the currently ported cases inspect other fields."
-    )]
-    held_by: Vec<String>,
     pub file_associations: FxHashMap<P<SourceFile>, usize>,
     pub request_associations: FxHashMap<String, usize>,
     pub has_cleanup_timer: bool,
     pub discarded: bool,
     pub persistent: bool,
-    #[expect(
-        dead_code,
-        reason = "Retained in the Go-shaped pool test view; the currently ported cases inspect other fields."
-    )]
-    persistent_held: bool,
 }
 
 impl CheckerPoolImpl {
     // Go drops the pool's reference and lets the GC reclaim the checker. Region hook: the checker and its region are
     // freed now if no lease is left, when the last lease ends otherwise, or with the pool if its data may be
     // referenced from longer-lived structures (see `parked`). Must NOT be called with p.mu held.
-    fn dispose_checker(&self, mut checker: PooledChecker) {
-        let key = checker.as_non_null().as_ptr() as usize;
+    fn dispose_checker(&self, checker: PooledChecker) {
+        let key = std::ptr::from_ref(&*checker).addr();
         let mut instances = self.instances.lock().unwrap();
         let instance = instances.get_mut(&key).expect("disposed checker has no region");
         instance.disposed = Some(checker);

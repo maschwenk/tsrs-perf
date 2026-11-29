@@ -1220,7 +1220,6 @@ pub struct Checker {
     pub(crate) suggestion_diagnostics: ast::DiagnosticsCollection,
     pub(crate) merged_symbols: crate::merged_symbols::MergedSymbols,
     pub(crate) merged_exports_checked: Set<P<Symbol>>,
-    pub(crate) factory: ast::NodeFactory,
     pub(crate) node_links: LinkStore<Node, NodeLinks>,
     pub(crate) signature_links: NodeValueLinkStore<SignatureLinks>,
     pub(crate) symbol_node_links: NodeLinkStore<SymbolNodeLinks>,
@@ -1264,7 +1263,7 @@ pub struct Checker {
     pub(crate) object_type_instantiations:
         crate::basedmap::Based<FxHashMap<P<Type>, PackedMap<CacheHashKey, P<Type>>>, P<Type>>,
     pub(crate) lazy_mapped_tables:
-        crate::basedmap::Based<FxHashMap<P<Type>, std::rc::Rc<LazyMappedTable>>, P<Type>>,
+        crate::basedmap::Based<FxHashMap<P<Type>, std::sync::Arc<LazyMappedTable>>, P<Type>>,
     /// `tsrs_core::lazymembers::enabled()` (`--fast` / `--lazyMembers`; `TSRS_LAZY_MEMBERS` overrides the preset): no lazy
     /// table is created when false.
     pub(crate) lazy_members: bool,
@@ -1306,11 +1305,13 @@ pub struct Checker {
     /// `contextual_property_type_of_large_union` (`checker_15.rs`): per (union, name hash), the name, the
     /// `members_reset_epoch` it was computed in and the positions of the constituents that can contribute.
     pub(crate) contextual_relevant:
-        FxHashMap<(P<Type>, u32), Vec<(&'static str, u32, std::rc::Rc<[u32]>)>>,
+        FxHashMap<(P<Type>, u32), Vec<(&'static str, u32, std::sync::Arc<[u32]>)>>,
     /// `discriminant_property_types` (`relater_1.rs`): per (union, name hash), the name, the
     /// `members_reset_epoch` it was computed in and, by constituent, the property type when known for good.
-    pub(crate) discriminant_property_types:
-        FxHashMap<(P<Type>, u32), Vec<(&'static str, u32, std::rc::Rc<[Option<Option<P<Type>>>]>)>>,
+    pub(crate) discriminant_property_types: FxHashMap<
+        (P<Type>, u32),
+        Vec<(&'static str, u32, std::sync::Arc<[Option<Option<P<Type>>>]>)>,
+    >,
     /// `constituent_flags` (`checker_13.rs`): the flags of the constituents of a large union or intersection,
     /// nested ones included.
     pub(crate) constituent_flags: FxHashMap<P<Type>, TypeFlags>,
@@ -1576,7 +1577,7 @@ pub struct Checker {
     pub(crate) within_unreachable_code: bool,
     pub(crate) reported_unreachable_nodes: Set<P<Node>>,
     pub(crate) non_existent_properties: Set<NonExistentPropertyKey>,
-    pub(crate) deferred_diagnostic_callbacks: Vec<Box<dyn FnOnce(&mut Checker)>>,
+    pub(crate) deferred_diagnostic_callbacks: Vec<Box<dyn FnOnce(&mut Checker) + Send>>,
     /// tsrs-only: export tables indexed by resolved target, for `get_alias_for_symbol_in_container` (printer.rs).
     pub(crate) exports_by_target_index: FxHashMap<P<SymbolTable>, crate::printer::ExportsByTarget>,
     /// tsrs-only: the external modules by what they export, for `get_alternative_containing_modules` (printer.rs).
@@ -1736,7 +1737,6 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         suggestion_diagnostics: ast::DiagnosticsCollection::default(),
         merged_symbols: crate::merged_symbols::MergedSymbols::default(),
         merged_exports_checked: Set::new(),
-        factory: ast::NodeFactory::default(),
         node_links: LinkStore::default(),
         signature_links: NodeValueLinkStore::default(),
         symbol_node_links: NodeLinkStore::default(),
@@ -2278,7 +2278,6 @@ impl Checker {
             suggestion_diagnostics: base.suggestion_diagnostics.clone(),
             merged_symbols: base.merged_symbols.clone(),
             merged_exports_checked: base.merged_exports_checked.clone(),
-            factory: ast::NodeFactory::default(),
             node_links: base.node_links.fork(),
             signature_links: base.signature_links.fork(),
             symbol_node_links: base.symbol_node_links.fork(),

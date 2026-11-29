@@ -177,10 +177,10 @@ fn factory_kind_parameters_reject_noncanonical_kinds() {
         f.new_identifier("other").as_string_literal();
     });
 
-    assert_eq!(std::mem::offset_of!(tsrs_ast::ast::NodeAlloc<Identifier>, node), 0);
-    assert_eq!(std::mem::offset_of!(tsrs_ast::ast::NodeAlloc<SourceFile>, node), 0);
-    assert_eq!(std::mem::offset_of!(tsrs_ast::ast::NodeAlloc<FlowSwitchClauseData>, node), 0);
-    assert_eq!(std::mem::offset_of!(tsrs_ast::ast::NodeAlloc<FlowReduceLabelData>, node), 0);
+    assert_eq!(std::mem::offset_of!(tsrs_ast::ast::NodeAlloc<Identifier>, head), 0);
+    assert_eq!(std::mem::offset_of!(tsrs_ast::ast::NodeAlloc<SourceFile>, head), 0);
+    assert_eq!(std::mem::offset_of!(tsrs_ast::ast::NodeAlloc<FlowSwitchClauseData>, head), 0);
+    assert_eq!(std::mem::offset_of!(tsrs_ast::ast::NodeAlloc<FlowReduceLabelData>, head), 0);
 }
 
 #[test]

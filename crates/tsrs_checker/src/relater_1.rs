@@ -2686,7 +2686,7 @@ impl Checker {
         target: P<Type>,
         types: &[P<Type>],
         name: &str,
-    ) -> Option<std::rc::Rc<[Option<Option<P<Type>>>]>> {
+    ) -> Option<std::sync::Arc<[Option<Option<P<Type>>>]>> {
         if types.len() < 8 {
             return None;
         }
@@ -2698,16 +2698,16 @@ impl Checker {
             .and_then(|entries| entries.iter().find(|e| e.0 == name))
             && e.1 == epoch
         {
-            return Some(std::rc::Rc::clone(&e.2));
+            return Some(std::sync::Arc::clone(&e.2));
         }
         if self.members_resolving != 0 {
             return None;
         }
-        let known: std::rc::Rc<[Option<Option<P<Type>>>]> =
+        let known: std::sync::Arc<[Option<Option<P<Type>>>]> =
             types.iter().map(|&t| self.known_property_or_index_type(t, key)).collect();
         let entries = self.discriminant_property_types.entry((target, key.hash())).or_default();
         entries.retain(|e| e.0 != name);
-        entries.push((alloc_str(name), epoch, std::rc::Rc::clone(&known)));
+        entries.push((alloc_str(name), epoch, std::sync::Arc::clone(&known)));
         Some(known)
     }
 

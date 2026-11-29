@@ -1,6 +1,7 @@
 use crate::*;
 use rustc_hash::FxHashMap;
-use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use tsrs_ast as ast;
 use tsrs_ast::*;
 use tsrs_core::*;
@@ -2541,7 +2542,7 @@ impl Checker {
         let template_modifiers = get_mapped_type_modifiers(t);
         let include = TypeFlags::StringOrNumberLiteralOrUnique;
         let from_seed =
-            self.lazy_mapped_tables.base_get(&t).map(|frozen| Rc::new((**frozen).clone()));
+            self.lazy_mapped_tables.base_get(&t).map(|frozen| Arc::new((**frozen).clone()));
         let lazy = self.lazy_mapped_tables.remove(&t).or(from_seed);
         if lazy.is_some() {
             self.lazy_member_stats.mapped_tables_resolved_in_full += 1;
@@ -2575,8 +2576,8 @@ impl Checker {
             });
         }
         let mut index_infos = std::mem::take(&mut state.index_infos);
-        if let Some(lazy) = state.lazy.as_ref().filter(|lazy| lazy.index_infos_ready.get()) {
-            index_infos = lazy.index_infos.get().to_vec();
+        if let Some(lazy) = state.lazy.as_ref().filter(|lazy| lazy.index_infos.get().is_some()) {
+            index_infos = lazy.index_infos.get().unwrap().to_vec();
         }
         self.mapped_types_resolving -= 1;
         self.set_structured_type_members(t, Some(members), &[], &[], &index_infos);
@@ -2712,13 +2713,12 @@ pub struct LazyMappedTable {
     modifiers_type: P<Type>,
     template_modifiers: MappedTypeModifiers,
     should_link_prop_declarations: bool,
-    members: RefCell<FxHashMap<String, Option<P<Symbol>>>>,
-    index_infos: Cell<&'static [P<IndexInfo>]>,
-    index_infos_ready: Cell<bool>,
-    resolving: Cell<bool>,
+    members: Mutex<FxHashMap<String, Option<P<Symbol>>>>,
+    index_infos: OnceLock<&'static [P<IndexInfo>]>,
+    resolving: AtomicBool,
 }
 
-/// Shared graph: forks copy the seed's tables in parallel, so the copy must not touch the borrow flag.
+/// Each fork copies the frozen seed's member map under its lock and then updates its own table.
 impl Clone for LazyMappedTable {
     fn clone(&self) -> Self {
         LazyMappedTable {
@@ -2726,21 +2726,17 @@ impl Clone for LazyMappedTable {
             modifiers_type: self.modifiers_type,
             template_modifiers: self.template_modifiers,
             should_link_prop_declarations: self.should_link_prop_declarations,
-            // SAFETY: the seed checker is frozen: nothing borrows its tables mutably any more.
-            members: RefCell::new(unsafe { self.members.try_borrow_unguarded() }.unwrap().clone()),
-            index_infos: Cell::new(self.index_infos.get()),
-            index_infos_ready: Cell::new(self.index_infos_ready.get()),
-            resolving: Cell::new(self.resolving.get()),
+            members: Mutex::new(self.members.lock().unwrap().clone()),
+            index_infos: self.index_infos.clone(),
+            // Relaxed: the seed has finished resolving before the fork copies it.
+            resolving: AtomicBool::new(self.resolving.load(Ordering::Relaxed)),
         }
     }
 }
 
 impl Checker {
     #[inline]
-    pub(crate) fn get_lazy_mapped_table(
-        &mut self,
-        t: P<Type>,
-    ) -> Option<std::rc::Rc<LazyMappedTable>> {
+    pub(crate) fn get_lazy_mapped_table(&mut self, t: P<Type>) -> Option<Arc<LazyMappedTable>> {
         if !self.lazy_members
             || t.object_flags_lazy() & (ObjectFlags::Mapped | ObjectFlags::MembersResolved)
                 != ObjectFlags::Mapped
@@ -2751,14 +2747,14 @@ impl Checker {
     }
 
     #[inline(never)]
-    fn get_lazy_mapped_table_worker(&mut self, t: P<Type>) -> Option<std::rc::Rc<LazyMappedTable>> {
+    fn get_lazy_mapped_table_worker(&mut self, t: P<Type>) -> Option<Arc<LazyMappedTable>> {
         if let Some(lazy) = self.lazy_mapped_tables.own.get(&t) {
-            return Some(Rc::clone(lazy));
+            return Some(Arc::clone(lazy));
         }
         if let Some(frozen) = self.lazy_mapped_tables.base_get(&t) {
             // Shared graph: the seed's table is filled lazily, so the fork takes its own copy.
-            let copy = Rc::new((**frozen).clone());
-            self.lazy_mapped_tables.insert(t, Rc::clone(&copy));
+            let copy = Arc::new((**frozen).clone());
+            self.lazy_mapped_tables.insert(t, Arc::clone(&copy));
             return Some(copy);
         }
         if !Self::is_mapped_type_with_keyof_constraint_declaration(t) {
@@ -2790,17 +2786,16 @@ impl Checker {
             );
             return None;
         }
-        let lazy = std::rc::Rc::new(LazyMappedTable {
+        let lazy = Arc::new(LazyMappedTable {
             type_parameter,
             modifiers_type,
             template_modifiers: get_mapped_type_modifiers(t),
             should_link_prop_declarations,
-            members: RefCell::new(FxHashMap::default()),
-            index_infos: Cell::new(&[]),
-            index_infos_ready: Cell::new(false),
-            resolving: Cell::new(false),
+            members: Mutex::default(),
+            index_infos: OnceLock::new(),
+            resolving: AtomicBool::new(false),
         });
-        self.lazy_mapped_tables.insert(t, Rc::clone(&lazy));
+        self.lazy_mapped_tables.insert(t, Arc::clone(&lazy));
         self.lazy_member_stats.mapped_tables_created += 1;
         Some(lazy)
     }
@@ -2813,16 +2808,16 @@ impl Checker {
     pub(crate) fn get_lazy_mapped_type_member(
         &mut self,
         t: P<Type>,
-        lazy: &std::rc::Rc<LazyMappedTable>,
+        lazy: &Arc<LazyMappedTable>,
         name: &str,
     ) -> Option<Option<P<Symbol>>> {
-        let existing = lazy.members.borrow().get(name).copied();
+        let existing = lazy.members.lock().unwrap().get(name).copied();
         if let Some(existing) = existing {
             self.lazy_member_stats.mapped_member_lookups += 1;
             return Some(existing);
         }
         // Recursive lookups see no member, as they would while resolveMappedTypeMembers runs.
-        lazy.members.borrow_mut().insert(name.to_string(), None);
+        lazy.members.lock().unwrap().insert(name.to_string(), None);
         let modifiers_prop = self.get_member_of_structured_type(lazy.modifiers_type, name);
         if t.object_flags_lazy().intersects(ObjectFlags::MembersResolved) {
             return Some(t.as_structured_type().members().and_then(|m| m.lookup(name)));
@@ -2839,7 +2834,7 @@ impl Checker {
             if !is_type_usable_as_property_name(key_type)
                 || get_property_name_from_type(key_type) != name
             {
-                lazy.members.borrow_mut().remove(name);
+                lazy.members.lock().unwrap().remove(name);
                 return None;
             }
             self.lazy_member_stats.mapped_members_created += 1;
@@ -2853,7 +2848,7 @@ impl Checker {
                 name,
             ));
         }
-        lazy.members.borrow_mut().insert(name.to_string(), member);
+        lazy.members.lock().unwrap().insert(name.to_string(), member);
         self.lazy_member_stats.mapped_member_lookups += 1;
         Some(member)
     }
@@ -2861,14 +2856,15 @@ impl Checker {
     pub(crate) fn get_lazy_mapped_type_index_infos(
         &mut self,
         t: P<Type>,
-        lazy: &std::rc::Rc<LazyMappedTable>,
+        lazy: &Arc<LazyMappedTable>,
     ) -> &'static [P<IndexInfo>] {
-        if !lazy.index_infos_ready.get() {
-            if lazy.resolving.get() {
+        if lazy.index_infos.get().is_none() {
+            // Relaxed: this is a recursion guard for the one active checker, not publication.
+            if lazy.resolving.load(Ordering::Relaxed) {
                 // Recursive requests see no index infos, as they would while resolveMappedTypeMembers runs.
                 return &[];
             }
-            lazy.resolving.set(true);
+            lazy.resolving.store(true, Ordering::Relaxed);
             // Resolving the template can reach this type again (through an alias that refers back to it).
             // resolveMappedTypeMembers does it after setting empty members, so it is done here under the guard,
             // not when the table is created, where each recursive lookup would start over.
@@ -2892,15 +2888,15 @@ impl Checker {
                     index_infos
                 },
             );
-            lazy.resolving.set(false);
+            // Relaxed: the checker that began this lookup is ending it.
+            lazy.resolving.store(false, Ordering::Relaxed);
             if t.object_flags_lazy().intersects(ObjectFlags::MembersResolved) {
                 return t.as_structured_type().index_infos();
             }
             self.lazy_member_stats.mapped_index_info_queries += 1;
-            lazy.index_infos.set(alloc_vec(index_infos));
-            lazy.index_infos_ready.set(true);
+            let _ = lazy.index_infos.set(alloc_vec(index_infos));
         }
-        lazy.index_infos.get()
+        lazy.index_infos.get().copied().unwrap_or_default()
     }
 }
 
@@ -2915,7 +2911,7 @@ struct MappedTypeMembersState {
     template_type: P<Type>,
     modifiers_type: P<Type>,
     template_modifiers: MappedTypeModifiers,
-    lazy: Option<std::rc::Rc<LazyMappedTable>>,
+    lazy: Option<Arc<LazyMappedTable>>,
 }
 
 fn mapped_type_add_member_for_key_type_worker(
@@ -2943,7 +2939,7 @@ fn mapped_type_add_member_for_key_type_worker(
         } else if let Some(member) = st
             .lazy
             .as_ref()
-            .and_then(|lazy| lazy.members.borrow().get(&*prop_name).copied().flatten())
+            .and_then(|lazy| lazy.members.lock().unwrap().get(&*prop_name).copied().flatten())
         {
             st.members.set(member.name(), member);
         } else {
@@ -2958,7 +2954,7 @@ fn mapped_type_add_member_for_key_type_worker(
             );
             st.members.set(prop.name(), prop);
         }
-    } else if st.lazy.as_ref().is_none_or(|lazy| !lazy.index_infos_ready.get()) {
+    } else if st.lazy.as_ref().is_none_or(|lazy| lazy.index_infos.get().is_none()) {
         let index_infos = std::mem::take(&mut st.index_infos);
         st.index_infos = c.append_mapped_type_index_info(
             index_infos,

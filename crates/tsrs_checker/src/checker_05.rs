@@ -1265,7 +1265,7 @@ impl Checker {
                     }
                     _ => {
                         let synthetic =
-                            self.create_synthetic_expression(node, spread_type, false, None);
+                            Self::create_synthetic_expression(node, spread_type, false, None);
                         synthetic.set_loc(TextRange::from_text_pos(
                             args[arg_count].pos(),
                             args[args.len() - 1].end(),

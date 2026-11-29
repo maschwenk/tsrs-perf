@@ -178,7 +178,7 @@ fn program_emit_returns_the_maps_written_for_javascript_and_declarations() {
     assert_eq!(api_output, file_output);
 }
 
-// A pool outside the built-in one: hands out checkers through `CheckerHandle::from_raw` and takes them back on
+// A pool outside the built-in one: hands out checkers through `CheckerHandle::from_owned` and takes them back on
 // release, like the project system's pool.
 struct TestPool {
     program: &'static Program,
@@ -189,16 +189,14 @@ struct TestPool {
 impl CheckerPool for TestPool {
     fn get_checker(&self, _ctx: &Context, _file: Option<P<tsrs_ast::SourceFile>>) -> CheckerHandle {
         self.acquired.fetch_add(1, Ordering::Relaxed);
-        let mut checker = self
+        let checker = self
             .idle
             .lock()
             .unwrap()
             .pop()
             .unwrap_or_else(|| PooledChecker::new(tsrs_checker::new_checker(self.program)));
-        let ptr = checker.as_non_null();
-        let idle = std::sync::Arc::clone(&self.idle);
-        // SAFETY: the checker is out of the idle list (held) until the release function puts it back.
-        unsafe { CheckerHandle::from_raw(ptr, move || idle.lock().unwrap().push(checker)) }
+        let idle = Arc::clone(&self.idle);
+        CheckerHandle::from_owned(checker, move |checker| idle.lock().unwrap().push(checker))
     }
 }
 

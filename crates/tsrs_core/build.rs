@@ -1,6 +1,12 @@
 // `cfg(compressed_ptrs)`: `P<T>` is a 32-bit handle (notes/mem-pointer-compression.md). On by default on unix;
 // the `plain-ptrs` feature, or a target without `mmap`, keeps `P<T>` a plain pointer.
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(thread_sanitizer)");
+    if std::env::var("CARGO_CFG_SANITIZE")
+        .is_ok_and(|list| list.split(',').any(|sanitizer| sanitizer == "thread"))
+    {
+        println!("cargo:rustc-cfg=thread_sanitizer");
+    }
     println!("cargo:rustc-check-cfg=cfg(compressed_ptrs)");
     let on = std::env::var_os("CARGO_FEATURE_PLAIN_PTRS").is_none()
         && std::env::var("CARGO_CFG_TARGET_FAMILY")

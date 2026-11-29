@@ -4319,7 +4319,7 @@ pub enum NodeDataTag {
 }
 
 impl NodeDataTag {
-    /// The number of variants: every `u8` below it is a tag (`NodeHeaderWord::data_tag` checks this in debug builds).
+    /// The number of variants: every `u8` below it is a tag (`NodeHeader::d` stores it as an enum).
     pub(crate) const COUNT: u8 = 194;
 }
 

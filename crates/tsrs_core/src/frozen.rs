@@ -33,13 +33,13 @@ pub struct FrozenCell<T> {
     value: UnsafeCell<T>,
     #[cfg(any(debug_assertions, feature = "checked-cells"))]
     state: AtomicUsize, // 1..EXCLUSIVE_BORROW: shared borrow count; EXCLUSIVE_BORROW: exclusive borrow
+    #[cfg(all(feature = "shared-graph", any(debug_assertions, feature = "checked-cells")))]
+    seed_borrows: Option<Box<AtomicUsize>>,
 }
 
 // SAFETY: shared access is read-only except through `borrow_mut`, whose callers follow the ownership
 // contract in the module docs (only the owning thread writes, and never while other threads can read).
 unsafe impl<T: Send + Sync> Sync for FrozenCell<T> {}
-// SAFETY: the cell owns its `T` like an `UnsafeCell<T>`, so it is `Send` when `T` is.
-unsafe impl<T: Send> Send for FrozenCell<T> {}
 
 impl<T> FrozenCell<T> {
     #[inline]
@@ -48,18 +48,46 @@ impl<T> FrozenCell<T> {
             value: UnsafeCell::new(value),
             #[cfg(any(debug_assertions, feature = "checked-cells"))]
             state: AtomicUsize::new(0),
+            #[cfg(all(
+                feature = "shared-graph",
+                any(debug_assertions, feature = "checked-cells")
+            ))]
+            seed_borrows: None,
         }
+    }
+
+    /// The seed's arena pages become read-only. Keep the borrow count for a
+    /// seed table in writable memory so even checked builds can read it later.
+    #[inline]
+    pub fn new_in_arena(value: T) -> Self {
+        #[cfg(all(feature = "shared-graph", any(debug_assertions, feature = "checked-cells")))]
+        if crate::sharedgraph::on_seed_thread() {
+            return Self { seed_borrows: Some(Box::default()), ..Self::new(value) };
+        }
+        Self::new(value)
+    }
+
+    #[cfg(any(debug_assertions, feature = "checked-cells"))]
+    #[inline]
+    fn borrow_state(&self) -> &AtomicUsize {
+        #[cfg(feature = "shared-graph")]
+        if let Some(state) = &self.seed_borrows {
+            return state;
+        }
+        &self.state
     }
 
     #[inline]
     pub fn borrow(&self) -> FrozenRef<'_, T> {
         #[cfg(any(debug_assertions, feature = "checked-cells"))]
+        let count = self.borrow_state();
+        #[cfg(any(debug_assertions, feature = "checked-cells"))]
         {
-            let mut state = self.state.load(Ordering::Acquire);
+            let mut state = count.load(Ordering::Acquire);
             loop {
                 assert!(state != EXCLUSIVE_BORROW, "FrozenCell already mutably borrowed");
                 assert!(state < EXCLUSIVE_BORROW - 1, "FrozenCell shared borrow count overflow");
-                state = match self.state.compare_exchange_weak(
+                state = match count.compare_exchange_weak(
                     state,
                     state + 1,
                     Ordering::Acquire,
@@ -75,17 +103,19 @@ impl<T> FrozenCell<T> {
             // SAFETY: see the module contract; no exclusive borrow is live.
             value: unsafe { &*self.value.get() },
             #[cfg(any(debug_assertions, feature = "checked-cells"))]
-            state: &self.state,
+            state: count,
         }
     }
 
     #[inline]
     pub fn borrow_mut(&self) -> FrozenRefMut<'_, T> {
+        assert!(!crate::sharedgraph::frozen(self), "cannot mutate a frozen seed table");
+        #[cfg(any(debug_assertions, feature = "checked-cells"))]
+        let count = self.borrow_state();
         #[cfg(any(debug_assertions, feature = "checked-cells"))]
         {
             crate::ptr::shared_check::assert_not_shared(self, "FrozenCell");
-            if self
-                .state
+            if count
                 // Failure only reports that another borrow is active; it does not expose the value.
                 .compare_exchange(0, EXCLUSIVE_BORROW, Ordering::Acquire, Ordering::Relaxed)
                 .is_err()
@@ -97,7 +127,7 @@ impl<T> FrozenCell<T> {
             // SAFETY: see the module contract; only the owning thread writes, and no other borrow is live.
             value: unsafe { &mut *self.value.get() },
             #[cfg(any(debug_assertions, feature = "checked-cells"))]
-            state: &self.state,
+            state: count,
         }
     }
 
@@ -111,7 +141,7 @@ impl<T> FrozenCell<T> {
 impl<T: Default> Default for FrozenCell<T> {
     #[inline]
     fn default() -> Self {
-        FrozenCell::new(T::default())
+        FrozenCell::new_in_arena(T::default())
     }
 }
 

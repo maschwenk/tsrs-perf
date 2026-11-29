@@ -53,11 +53,11 @@ impl Checker {
         if ast::is_jsx_opening_fragment(node) {
             // This attributes Type does not include a children property yet, the same way a fragment created with <React.Fragment> does not at this stage
             let t = self.empty_fresh_jsx_object_type;
-            return vec![self.create_synthetic_expression(node, t, false, None)];
+            return vec![Self::create_synthetic_expression(node, t, false, None)];
         } else if ast::is_tagged_template_expression(node) {
             let template = node.as_tagged_template_expression().template;
             let t = self.get_global_template_strings_array_type();
-            let first_arg = self.create_synthetic_expression(template, t, false, None);
+            let first_arg = Self::create_synthetic_expression(template, t, false, None);
             if !ast::is_template_expression(template) {
                 return vec![first_arg];
             }
@@ -107,7 +107,7 @@ impl Checker {
                                     synthetic_type = self.create_array_type(t);
                                 }
 
-                                self.create_synthetic_expression(
+                                Self::create_synthetic_expression(
                                     arg,
                                     synthetic_type,
                                     flags.intersects(ElementFlags::Variable),
@@ -150,13 +150,16 @@ pub(crate) fn synthetic_expression_type(node: P<Node>) -> P<Type> {
 impl Checker {
     // checker.go:30605
     pub(crate) fn create_synthetic_expression(
-        &self,
         parent: P<Node>,
         t: P<Type>,
         is_spread: bool,
         tuple_name_source: Option<P<Node>>,
     ) -> P<Node> {
-        let result = self.factory.new_synthetic_expression(alloc(t), is_spread, tuple_name_source);
+        let result = tsrs_ast::NodeFactory::default().new_synthetic_expression(
+            alloc(t),
+            is_spread,
+            tuple_name_source,
+        );
         result.set_loc(parent.loc());
         result.set_parent(Some(parent));
         result
@@ -192,7 +195,7 @@ impl Checker {
             let mut args = Vec::with_capacity(params.len());
             args.extend(params.iter().map(|&param| {
                 let t = self.get_type_of_symbol(param);
-                self.create_synthetic_expression(expr, t, false, None)
+                Self::create_synthetic_expression(expr, t, false, None)
             }));
             return args;
         }
@@ -743,8 +746,9 @@ impl Checker {
         parameters: &[P<Symbol>],
         return_type: P<Type>,
     ) -> P<Signature> {
-        let any_keyword = self.factory.new_keyword_type_node(Kind::AnyKeyword);
-        let decl = self.factory.new_function_type_node(None, None, Some(any_keyword));
+        let factory = tsrs_ast::NodeFactory::default();
+        let any_keyword = factory.new_keyword_type_node(Kind::AnyKeyword);
+        let decl = factory.new_function_type_node(None, None, Some(any_keyword));
         self.new_signature(
             SignatureFlags::None,
             Some(decl),
@@ -928,19 +932,19 @@ impl Checker {
             .contextual_relevant
             .get(&(t, key.hash()))
             .and_then(|entries| entries.iter().find(|e| e.0 == name))
-            .map(|e| (e.1, std::rc::Rc::clone(&e.2)));
+            .map(|e| (e.1, std::sync::Arc::clone(&e.2)));
         let relevant = match cached {
             Some((e, relevant)) if e == epoch => relevant,
             _ => {
                 if self.members_resolving != 0 {
                     return None;
                 }
-                let relevant: std::rc::Rc<[u32]> = (0..types.len() as u32)
+                let relevant: std::sync::Arc<[u32]> = (0..types.len() as u32)
                     .filter(|&i| !self.is_skippable_contextual_constituent(types[i as usize], key))
                     .collect();
                 let entries = self.contextual_relevant.entry((t, key.hash())).or_default();
                 entries.retain(|e| e.0 != name);
-                entries.push((alloc_str(name), epoch, std::rc::Rc::clone(&relevant)));
+                entries.push((alloc_str(name), epoch, std::sync::Arc::clone(&relevant)));
                 relevant
             }
         };

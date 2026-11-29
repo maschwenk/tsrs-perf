@@ -4,7 +4,6 @@
 // `tsgo-ref --lsp -stdio` with testdata/refs_smoke/drive.mjs (`node drive.mjs <dir with a.ts b.ts tsconfig.json>
 // reqs.json`), with the project directory replaced by `/`.
 
-use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
 
 use tsrs_compiler::{
@@ -129,7 +128,7 @@ impl ParseConfigHost for ParseConfigHostImpl {
 // gets another checker. Call hierarchy acquires checkers while holding one, as Go does.
 struct TestPoolState {
     program: &'static Program,
-    slots: Mutex<Vec<(PooledChecker, bool)>>,
+    slots: Mutex<Vec<Option<PooledChecker>>>,
 }
 
 struct TestPool(&'static TestPoolState);
@@ -138,22 +137,17 @@ impl CheckerPool for TestPool {
     fn get_checker(&self, _ctx: &Context, _file: Option<P<tsrs_ast::SourceFile>>) -> CheckerHandle {
         let state = self.0;
         let mut slots = state.slots.lock().unwrap();
-        let index = if let Some(index) = slots.iter().position(|(_, held)| !held) {
-            index
+        let (index, checker) = if let Some(index) = slots.iter().position(Option::is_some) {
+            (index, slots[index].take().unwrap())
         } else {
-            slots.push((PooledChecker::new(tsrs_checker::new_checker(state.program)), false));
-            slots.len() - 1
+            let index = slots.len();
+            slots.push(None);
+            (index, PooledChecker::new(tsrs_checker::new_checker(state.program)))
         };
-        slots[index].1 = true;
-        let checker: NonNull<tsrs_compiler::Checker> = slots[index].0.as_non_null();
         drop(slots);
-        // SAFETY: the checker is boxed (stable address), never removed from `slots`, and marked held until the
-        // release function runs, so nothing else hands it out meanwhile (single-threaded test).
-        unsafe {
-            CheckerHandle::from_raw(checker, move || {
-                state.slots.lock().unwrap()[index].1 = false;
-            })
-        }
+        CheckerHandle::from_owned(checker, move |checker| {
+            state.slots.lock().unwrap()[index] = Some(checker);
+        })
     }
 }
 
