@@ -1472,6 +1472,31 @@ impl Checker {
                     // identical checkType, switch to that type and loop.
                     let false_type = self
                         .get_type_from_type_node(root_node.as_conditional_type_node().false_type);
+                    // In `X extends Y ? Done : X | Recur<Next>`, the union can be built after the
+                    // recursive conditional returns. Carry the already-instantiated X through the
+                    // existing tail loop so a cached suffix cannot decide whether the stack fills.
+                    if false_type.flags().intersects(TypeFlags::Union)
+                        && root.alias.get().is_some()
+                        && tsrs_core::fast::enabled()
+                        && !tsrs_core::compat::go_compatible_history()
+                        && let [a, b] = false_type.types()
+                        && let Some(next) = if *a == actual_check_type {
+                            Some(*b)
+                        } else if *b == actual_check_type {
+                            Some(*a)
+                        } else {
+                            None
+                        }
+                        && next.flags().intersects(TypeFlags::Conditional)
+                        && next.as_conditional_type().root.get() == Some(root)
+                        && let (Some(_), next_mapper) = self.get_tail_recursion_root(next, mapper)
+                    {
+                        extra_types.get_or_insert_with(Vec::new).push(check_type);
+                        mapper = next_mapper;
+                        alias = None;
+                        tail_count += 1;
+                        continue;
+                    }
                     if false_type.flags().intersects(TypeFlags::Conditional) {
                         let new_root = false_type.as_conditional_type().root.get().unwrap();
                         if new_root.node.get().unwrap().parent() == Some(root_node)
