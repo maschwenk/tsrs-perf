@@ -3,8 +3,8 @@ use std::hash::Hash;
 use std::num::NonZeroU32;
 
 use crate::direct_bitflags as bitflags;
-use tsrs_core::sharedgraph::{OvCell, OvExact, OvOptionThinSliceCell, RawWord};
 use tsrs_core::packed::{Either, Headed, PEither, RefEither};
+use tsrs_core::sharedgraph::{OvCell, OvExact, OvOptionThinSliceCell, RawWord};
 use tsrs_core::{OptionThinSliceCell, TextPos, ThinSliceCell};
 
 use crate::*;
@@ -351,7 +351,9 @@ impl ValueSymbolLinks {
     fn synthetic_for_write(&self) -> Option<(Option<P<Type>>, Option<P<Type>>)> {
         match self.words.get() {
             LinksWords::Plain { target: None, mapper: None } => Some((None, None)),
-            LinksWords::Synthetic { containing_type, name_type } => Some((containing_type, name_type)),
+            LinksWords::Synthetic { containing_type, name_type } => {
+                Some((containing_type, name_type))
+            }
             _ => None,
         }
     }
@@ -367,7 +369,9 @@ impl ValueSymbolLinks {
     #[inline]
     pub fn set_target(&self, target: Option<P<Symbol>>) {
         match self.words.get() {
-            LinksWords::Plain { mapper, .. } => self.words.set(LinksWords::Plain { target, mapper }),
+            LinksWords::Plain { mapper, .. } => {
+                self.words.set(LinksWords::Plain { target, mapper })
+            }
             LinksWords::Synthetic { .. } if target.is_none() => {}
             _ => self.tail_for_write().target.set(target),
         }
@@ -386,7 +390,9 @@ impl ValueSymbolLinks {
             escape_mapper(m); // a symbol link outlives the call that made the mapper
         }
         match self.words.get() {
-            LinksWords::Plain { target, .. } => self.words.set(LinksWords::Plain { target, mapper }),
+            LinksWords::Plain { target, .. } => {
+                self.words.set(LinksWords::Plain { target, mapper })
+            }
             LinksWords::Synthetic { .. } if mapper.is_none() => {}
             _ => self.tail_for_write().mapper.set(mapper),
         }

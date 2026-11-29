@@ -6,8 +6,8 @@ use std::sync::{Once, OnceLock, RwLock};
 
 use rustc_hash::FxHashMap;
 use tsrs_core::collections::Set;
+use tsrs_core::packed::{Headed, HeaderFlag, LinkHeader, PackEnum};
 use tsrs_core::tspath::Path;
-use tsrs_core::packed::{HeaderFlag, Headed, LinkHeader, PackEnum};
 use tsrs_core::{
     LanguageVariant, OwnedCell, P, ResolutionMode, ScriptKind, TextPos, TextRange, ThinSlice,
     Tristate, alloc_slice, alloc_str, alloc_vec, compute_ecma_line_starts, undefined_text_range,

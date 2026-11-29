@@ -13,8 +13,8 @@
 //! Sites here (each with its invariant at the site): `WordHeader::link` and `decode` (plain-pointer headers only),
 //! `Headed::head_of`, `PEither::get`, `PWord::ptr`, `deref_addr` (`RefEither`), and the `PackEnum` contract.
 
-use crate::ptr::P;
 use crate::OwnedCell;
+use crate::ptr::P;
 
 /// An enum that `LinkHeader` can keep in a few bits of a word (plain-pointer builds only decode it).
 ///
@@ -305,8 +305,9 @@ impl<T> PWord<T> {
     /// Bits above the handle that the caller may use (`hi`).
     pub const HI_BITS: u32 = 64 - crate::PACK_BITS;
     /// As for `PEither`.
-    const PACKABLE: () =
-        assert!(cfg!(any(compressed_ptrs, target_pointer_width = "32")) || std::mem::align_of::<T>() >= 8);
+    const PACKABLE: () = assert!(
+        cfg!(any(compressed_ptrs, target_pointer_width = "32")) || std::mem::align_of::<T>() >= 8
+    );
 
     /// `p`, with `hi` (below `2^HI_BITS`) above it.
     #[inline]
@@ -343,7 +344,10 @@ impl<T> Copy for PWord<T> {}
 /// An optional `&'static A` or an optional `&'static B` in one address-sized word: the address, with bit 0 set for
 /// `B` (both are at least 2-aligned). `B(None)` is the word 1, so the variant is kept while nothing is stored. Built
 /// only from real references, so `get` needs no contract from its caller.
-pub struct RefEither<A: 'static, B: 'static>(usize, std::marker::PhantomData<(&'static A, &'static B)>);
+pub struct RefEither<A: 'static, B: 'static>(
+    usize,
+    std::marker::PhantomData<(&'static A, &'static B)>,
+);
 
 impl<A, B> RefEither<A, B> {
     const B_BIT: usize = 1;
@@ -352,7 +356,10 @@ impl<A, B> RefEither<A, B> {
     #[inline]
     pub fn a(a: Option<&'static A>) -> Self {
         let () = Self::ALIGNED;
-        RefEither(a.map_or(0, |r| std::ptr::from_ref(r).expose_provenance()), std::marker::PhantomData)
+        RefEither(
+            a.map_or(0, |r| std::ptr::from_ref(r).expose_provenance()),
+            std::marker::PhantomData,
+        )
     }
     #[inline]
     pub fn b(b: Option<&'static B>) -> Self {

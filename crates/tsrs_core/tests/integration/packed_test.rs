@@ -30,7 +30,11 @@ const fn scale(native: u64, miri: u64) -> u64 {
 fn headed_hands_out_its_header() {
     let mut heads = Vec::new();
     for i in 0..scale(1000, 20) as u32 {
-        let h = Headed::alloc(i % 2 == 0, Head { n: Cell::new(i) }, Body { a: u64::from(i) * 3, b: Cell::new(None) });
+        let h = Headed::alloc(
+            i % 2 == 0,
+            Head { n: Cell::new(i) },
+            Body { a: u64::from(i) * 3, b: Cell::new(None) },
+        );
         h.n.set(h.n.get() + 1);
         heads.push(h);
     }
@@ -44,7 +48,8 @@ fn headed_hands_out_its_header() {
 
 #[test]
 fn peither_round_trips() {
-    let heads: Vec<P<Head>> = (0..scale(500, 10)).map(|i| P::new(Head { n: Cell::new(i as u32) })).collect();
+    let heads: Vec<P<Head>> =
+        (0..scale(500, 10)).map(|i| P::new(Head { n: Cell::new(i as u32) })).collect();
     let bodies: Vec<P<Body>> =
         (0..scale(500, 10)).map(|i| P::new(Body { a: i, b: Cell::new(None) })).collect();
     assert!(matches!(PEither::<Head, Body>::default().get(), Either::A(None)));
@@ -71,7 +76,8 @@ fn peither_round_trips() {
 
 #[test]
 fn pword_keeps_handle_and_high_bits() {
-    let ps: Vec<P<Head>> = (0..scale(64, 4)).map(|i| P::new(Head { n: Cell::new(i as u32) })).collect();
+    let ps: Vec<P<Head>> =
+        (0..scale(64, 4)).map(|i| P::new(Head { n: Cell::new(i as u32) })).collect();
     // Every high-bit pattern natively (2^19 per handle would be slow: every 61st value plus the edges); a sample under Miri.
     let step = scale(61, 40_009);
     let max = (1u64 << PWord::<Head>::HI_BITS) - 1;

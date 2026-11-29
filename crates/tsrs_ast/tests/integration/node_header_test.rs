@@ -24,8 +24,20 @@ fn header_fields_round_trip() {
         let kind = Kind::from_i16(k);
         for tag in TAGS {
             for flag_a in [false, true] {
-                check(&FieldHeader::<Node, Kind, NodeDataTag>::new(kind, tag, flag_a), kind, tag, flag_a, parent);
-                check(&WordHeader::<Node, Kind, NodeDataTag>::new(kind, tag, flag_a), kind, tag, flag_a, parent);
+                check(
+                    &FieldHeader::<Node, Kind, NodeDataTag>::new(kind, tag, flag_a),
+                    kind,
+                    tag,
+                    flag_a,
+                    parent,
+                );
+                check(
+                    &WordHeader::<Node, Kind, NodeDataTag>::new(kind, tag, flag_a),
+                    kind,
+                    tag,
+                    flag_a,
+                    parent,
+                );
             }
         }
     }
