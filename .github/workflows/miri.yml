@@ -11,7 +11,7 @@ jobs:
   miri:
     name: Miri
     runs-on: namespace-profile-linux-x64-default
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-10-04
     steps:
@@ -33,7 +33,7 @@ jobs:
           MIRIFLAGS: -Zmiri-ignore-leaks
         run: |
           cargo miri setup
-          # Miri cannot model the compressed pointers' PROT_NONE reservation.
+          # Plain pointers here; the next step runs the compressed handles on the Miri test base.
           cargo miri test --locked -p tsrs_core --features plain-ptrs --test integration arena_test::
           # Require the known protected-borrow violation, not just any command failure.
           if cargo miri test --locked -p tsrs_core --features plain-ptrs --test integration \
@@ -44,3 +44,14 @@ jobs:
           fi
           cat "$RUNNER_TEMP/miri-negative.log"
           grep -q 'error: Undefined Behavior:.*strongly protected' "$RUNNER_TEMP/miri-negative.log"
+
+      - name: Compressed handles
+        env:
+          MIRIFLAGS: -Zmiri-ignore-leaks
+        run: |
+          # The shipped handle path: under Miri the reservation is an ordinary allocation (reserve.rs, Miri test base).
+          cargo miri test --locked -p tsrs_core --test integration -- arena_test:: packed_test::
+          cargo miri test --locked -p tsrs_ast --test integration -- node_header_test:: \
+            symbol_test::name_filter_keeps_every_key symbol_test::optional_symbol_tables_allocate_only_for_values
+          MIRIFLAGS="-Zmiri-ignore-leaks -Zmiri-tree-borrows" cargo miri test --locked -p tsrs_core --test integration -- \
+            arena_test:: packed_test::

@@ -167,13 +167,20 @@ pub unsafe fn arena_neighbor<T: ?Sized, U>(r: &T, offset: isize) -> &'static U {
 /// reference covers, which is undefined behaviour (Miri, Tree Borrows). `get` and `Deref` make the reference.
 #[cfg(not(compressed_ptrs))]
 #[repr(transparent)]
-pub struct P<T: ?Sized + 'static>(std::ptr::NonNull<T>, std::marker::PhantomData<&'static T>);
+pub struct Ptr<'a, T: ?Sized + 'a>(std::ptr::NonNull<T>, std::marker::PhantomData<&'a T>);
 
 /// Handle of an arena value: its offset from `reserve::base()` in 8-byte units (notes/mem-pointer-compression.md).
 /// Never 0; `Option<P<T>>` is 4 bytes too.
 #[cfg(compressed_ptrs)]
 #[repr(transparent)]
-pub struct P<T: ?Sized + 'static>(std::num::NonZeroU32, std::marker::PhantomData<&'static T>);
+pub struct Ptr<'a, T: ?Sized + 'a>(std::num::NonZeroU32, std::marker::PhantomData<&'a T>);
+
+/// A handle whose target lives for the rest of the process.
+///
+/// That is true of the thread arenas, which are never freed, and is still assumed of every region until regions are
+/// branded (notes/safety-core-port.md). `Ptr<'a, T>` with a shorter `'a` is a handle into storage freed when `'a`
+/// ends; the lifetime is erased at run time, so both are the same 32-bit handle.
+pub type P<T> = Ptr<'static, T>;
 
 impl<T> P<T> {
     /// Allocates `value` in the current thread's leak arena. Destructors never run.
@@ -222,40 +229,6 @@ impl<T> P<T> {
         P::new(value)
     }
 
-    /// `from_static` without its compressed-mode check, for hot paths whose reference is known to come from the arena.
-    ///
-    /// # Safety
-    /// `r` must be an 8-aligned object in the arena: a block allocated with `p_layout` (`P::new`, `alloc`), or a view
-    /// of one that starts 8-aligned inside it.
-    #[inline]
-    #[cfg_attr(
-        compressed_ptrs,
-        expect(
-            clippy::verbose_bit_mask,
-            reason = "the mask directly documents the arena's 8-byte alignment invariant"
-        )
-    )]
-    pub unsafe fn from_arena(r: &'static T) -> P<T> {
-        #[cfg(compressed_ptrs)]
-        {
-            let off = std::ptr::from_ref::<T>(r).addr().wrapping_sub(crate::reserve::base().addr());
-            debug_assert!(
-                off < crate::reserve::RESERVE && off & 7 == 0 && off != 0,
-                "P::from_arena outside the arena"
-            );
-            // SAFETY: `r` is an arena object (this function's contract), and the reservation's first granule is never
-            // handed out, so its handle is not 0.
-            P(
-                unsafe {
-                    std::num::NonZeroU32::new_unchecked((off >> crate::reserve::UNIT_SHIFT) as u32)
-                },
-                std::marker::PhantomData,
-            )
-        }
-        #[cfg(not(compressed_ptrs))]
-        P(std::ptr::NonNull::from_ref(r), std::marker::PhantomData)
-    }
-
     /// The arena object at `bits`, which `to_bits` returned (tag bits cleared).
     ///
     /// # Safety
@@ -273,7 +246,7 @@ impl<T> P<T> {
         {
             debug_assert!(bits != 0 && bits & 7 == 0);
             // SAFETY: `bits` came from `to_bits` of a live `P<T>` (this function's contract), whose handle is not 0.
-            P(
+            Ptr(
                 unsafe {
                     std::num::NonZeroU32::new_unchecked((bits >> crate::reserve::UNIT_SHIFT) as u32)
                 },
@@ -282,60 +255,12 @@ impl<T> P<T> {
         }
         #[cfg(not(compressed_ptrs))]
         // SAFETY: `bits` is the exposed address of a live arena object (this function's contract).
-        P(
+        Ptr(
             unsafe {
                 std::ptr::NonNull::new_unchecked(std::ptr::with_exposed_provenance_mut::<T>(bits))
             },
             std::marker::PhantomData,
         )
-    }
-
-    /// The object packed in the low bits of `w` by `pack` (higher bits may hold anything).
-    ///
-    /// # Safety
-    /// The low `PACK_BITS` bits of `w` must come from `pack` of a live `P<T>`.
-    #[inline]
-    pub unsafe fn unpack(w: u64) -> P<T> {
-        #[cfg(compressed_ptrs)]
-        // SAFETY: the low bits came from `pack` of a live `P<T>` (this function's contract): its handle, not 0.
-        return P(
-            unsafe { std::num::NonZeroU32::new_unchecked(w as u32) },
-            std::marker::PhantomData,
-        );
-        #[cfg(all(not(compressed_ptrs), target_pointer_width = "64"))]
-        // SAFETY: the low bits are the address of a live arena object, shifted by `pack` (this function's contract).
-        return P(
-            unsafe {
-                std::ptr::NonNull::new_unchecked(std::ptr::with_exposed_provenance_mut::<T>(
-                    ((w & PACK_MASK) << 3) as usize,
-                ))
-            },
-            std::marker::PhantomData,
-        );
-        #[cfg(target_pointer_width = "32")]
-        // SAFETY: the low bits are the address of a live arena object, unshifted on 32-bit targets (`pack`).
-        return P(
-            unsafe {
-                std::ptr::NonNull::new_unchecked(std::ptr::with_exposed_provenance_mut::<T>(
-                    (w & PACK_MASK) as usize,
-                ))
-            },
-            std::marker::PhantomData,
-        );
-    }
-
-    /// `unpack` for an optional pointer (low bits 0 = `None`).
-    ///
-    /// # Safety
-    /// As `unpack`, or the low `PACK_BITS` bits are 0.
-    #[inline]
-    pub unsafe fn unpack_opt(w: u64) -> Option<P<T>> {
-        #[cfg(compressed_ptrs)]
-        // SAFETY: nonzero low bits came from `pack` (this function's contract).
-        return (w as u32 != 0).then(|| unsafe { P::unpack(w) });
-        #[cfg(not(compressed_ptrs))]
-        // SAFETY: nonzero low bits came from `pack` (this function's contract).
-        return (w & PACK_MASK != 0).then(|| unsafe { P::unpack(w) });
     }
 
     /// The object whose `key` is `key`.
@@ -346,10 +271,10 @@ impl<T> P<T> {
     pub unsafe fn from_key(key: PKey) -> P<T> {
         #[cfg(compressed_ptrs)]
         // SAFETY: `key` came from `key` of a live `P<T>` (this function's contract): its handle, not 0.
-        return P(unsafe { std::num::NonZeroU32::new_unchecked(key) }, std::marker::PhantomData);
+        return Ptr(unsafe { std::num::NonZeroU32::new_unchecked(key) }, std::marker::PhantomData);
         #[cfg(not(compressed_ptrs))]
         // SAFETY: `key` is the exposed address of a live arena object (this function's contract).
-        return P(
+        return Ptr(
             unsafe {
                 std::ptr::NonNull::new_unchecked(std::ptr::with_exposed_provenance_mut::<T>(key))
             },
@@ -377,44 +302,6 @@ impl<T> P<T> {
         (bits != 0).then(|| unsafe { P::from_bits(bits) })
     }
 
-    /// The `n`-th element after this one in an arena array of `T` (pointer `add`; not named `add`, which would shadow `add` methods of `T`). Compressed: handle arithmetic,
-    /// no address round trip (`T`'s size must be a multiple of 8, like every `P` target's).
-    ///
-    /// # Safety
-    /// `self` must be an element of an arena array with at least `n` more elements.
-    #[inline]
-    #[must_use]
-    unsafe fn array_add(self, n: usize) -> P<T> {
-        #[cfg(compressed_ptrs)]
-        {
-            const {
-                assert!(
-                    std::mem::size_of::<T>().is_multiple_of(8),
-                    "P::array_add needs 8-byte multiples"
-                );
-            };
-            let h = self.0.get()
-                + (n * (std::mem::size_of::<T>() >> crate::reserve::UNIT_SHIFT)) as u32;
-            // SAFETY: `h` is past a nonzero handle, inside the same array (this function's contract).
-            P(unsafe { std::num::NonZeroU32::new_unchecked(h) }, std::marker::PhantomData)
-        }
-        #[cfg(not(compressed_ptrs))]
-        // SAFETY: the array has at least `n` more elements after `self` (this function's contract).
-        P(unsafe { self.0.add(n) }, std::marker::PhantomData)
-    }
-
-    /// The same object viewed as a `U` (a header at the start of a larger allocation, or the reverse).
-    ///
-    /// # Safety
-    /// A `U` must live at this address.
-    #[inline]
-    pub unsafe fn cast<U>(self) -> P<U> {
-        #[cfg(compressed_ptrs)]
-        return P(self.0, std::marker::PhantomData);
-        #[cfg(not(compressed_ptrs))]
-        P(self.0.cast::<U>(), std::marker::PhantomData)
-    }
-
     /// A pointer to an arena object (`P::get` of a live `P`, an object made with `alloc`, or a view of one that
     /// starts 8-aligned inside it). In compressed mode this is checked: anything outside the arena range (a static,
     /// a heap object) or not 8-aligned panics.
@@ -423,10 +310,10 @@ impl<T> P<T> {
     #[track_caller]
     pub fn from_static(r: &'static T) -> P<T> {
         let off = std::ptr::from_ref::<T>(r).addr().wrapping_sub(crate::reserve::base().addr());
-        if off >= crate::reserve::RESERVE || off & 7 != 0 || off == 0 {
+        if off >= crate::reserve::reserve_len() || off & 7 != 0 || off == 0 {
             from_static_failed(std::any::type_name::<T>(), std::ptr::from_ref::<T>(r).addr());
         }
-        P(
+        Ptr(
             std::num::NonZeroU32::new((off >> crate::reserve::UNIT_SHIFT) as u32).unwrap(),
             std::marker::PhantomData,
         )
@@ -444,15 +331,15 @@ fn from_static_failed(ty: &str, addr: usize) -> ! {
 }
 
 #[cfg(not(compressed_ptrs))]
-impl<T: ?Sized> P<T> {
+impl<'a, T: ?Sized> Ptr<'a, T> {
     #[inline]
     pub const fn from_static(r: &'static T) -> P<T> {
-        P(std::ptr::NonNull::from_ref(r), std::marker::PhantomData)
+        Ptr(std::ptr::NonNull::from_ref(r), std::marker::PhantomData)
     }
 
-    /// The underlying `'static` reference (not tied to the borrow of `self`).
+    /// The underlying reference, for the handle's lifetime (`'static` for `P`), not tied to the borrow of `self`.
     #[inline]
-    pub fn get(self) -> &'static T {
+    pub fn get(self) -> &'a T {
         // SAFETY: a `P` points to a live arena value (or a static), never moved and valid for the rest of the process.
         unsafe { &*self.0.as_ptr() }
     }
@@ -472,11 +359,131 @@ impl<T: ?Sized> P<T> {
     }
 }
 
-#[cfg(compressed_ptrs)]
-impl<T: ?Sized> P<T> {
-    /// The value (a `'static` reference, not tied to the borrow of `self`).
+impl<'a, T> Ptr<'a, T> {
+    /// The same object viewed as a `U` (a header at the start of a larger allocation, or the reverse).
+    ///
+    /// # Safety
+    /// A `U` must live at this address.
     #[inline]
-    pub fn get(self) -> &'static T
+    pub unsafe fn cast<U: 'a>(self) -> Ptr<'a, U> {
+        #[cfg(compressed_ptrs)]
+        return Ptr(self.0, std::marker::PhantomData);
+        #[cfg(not(compressed_ptrs))]
+        Ptr(self.0.cast::<U>(), std::marker::PhantomData)
+    }
+
+    /// The `n`-th element after this one in an arena array of `T` (pointer `add`; not named `add`, which would shadow `add` methods of `T`). Compressed: handle arithmetic,
+    /// no address round trip (`T`'s size must be a multiple of 8, like every `P` target's).
+    ///
+    /// # Safety
+    /// `self` must be an element of an arena array with at least `n` more elements.
+    #[inline]
+    #[must_use]
+    unsafe fn array_add(self, n: usize) -> Ptr<'a, T> {
+        #[cfg(compressed_ptrs)]
+        {
+            const {
+                assert!(
+                    std::mem::size_of::<T>().is_multiple_of(8),
+                    "P::array_add needs 8-byte multiples"
+                );
+            };
+            let h = self.0.get()
+                + (n * (std::mem::size_of::<T>() >> crate::reserve::UNIT_SHIFT)) as u32;
+            // SAFETY: `h` is past a nonzero handle, inside the same array (this function's contract).
+            Ptr(unsafe { std::num::NonZeroU32::new_unchecked(h) }, std::marker::PhantomData)
+        }
+        #[cfg(not(compressed_ptrs))]
+        // SAFETY: the array has at least `n` more elements after `self` (this function's contract).
+        Ptr(unsafe { self.0.add(n) }, std::marker::PhantomData)
+    }
+
+    /// `unpack` for an optional pointer (low bits 0 = `None`).
+    ///
+    /// # Safety
+    /// As `unpack`, or the low `PACK_BITS` bits are 0.
+    #[inline]
+    pub unsafe fn unpack_opt(w: u64) -> Option<Ptr<'a, T>> {
+        #[cfg(compressed_ptrs)]
+        // SAFETY: nonzero low bits came from `pack` (this function's contract).
+        return (w as u32 != 0).then(|| unsafe { Self::unpack(w) });
+        #[cfg(not(compressed_ptrs))]
+        // SAFETY: nonzero low bits came from `pack` (this function's contract).
+        return (w & PACK_MASK != 0).then(|| unsafe { Self::unpack(w) });
+    }
+
+    /// The object packed in the low bits of `w` by `pack` (higher bits may hold anything).
+    ///
+    /// # Safety
+    /// The low `PACK_BITS` bits of `w` must come from `pack` of a live `P<T>`.
+    #[inline]
+    pub unsafe fn unpack(w: u64) -> Ptr<'a, T> {
+        #[cfg(compressed_ptrs)]
+        // SAFETY: the low bits came from `pack` of a live `P<T>` (this function's contract): its handle, not 0.
+        return Ptr(
+            unsafe { std::num::NonZeroU32::new_unchecked(w as u32) },
+            std::marker::PhantomData,
+        );
+        #[cfg(not(compressed_ptrs))]
+        {
+            // `pack` shifts the address right by 3 on 64-bit targets and keeps it whole on 32-bit ones.
+            #[cfg(target_pointer_width = "64")]
+            let addr = ((w & PACK_MASK) << 3) as usize;
+            #[cfg(target_pointer_width = "32")]
+            let addr = (w & PACK_MASK) as usize;
+            // SAFETY: the low bits are the exposed address of a live arena object, packed by `pack` (this function's
+            // contract), so it is not null.
+            Ptr(
+                unsafe {
+                    std::ptr::NonNull::new_unchecked(std::ptr::with_exposed_provenance_mut::<T>(
+                        addr,
+                    ))
+                },
+                std::marker::PhantomData,
+            )
+        }
+    }
+
+    /// `from_static` without its compressed-mode check, for hot paths whose reference is known to come from the arena.
+    ///
+    /// # Safety
+    /// `r` must be an 8-aligned object in the arena: a block allocated with `p_layout` (`P::new`, `alloc`), or a view
+    /// of one that starts 8-aligned inside it.
+    #[inline]
+    #[cfg_attr(
+        compressed_ptrs,
+        expect(
+            clippy::verbose_bit_mask,
+            reason = "the mask directly documents the arena's 8-byte alignment invariant"
+        )
+    )]
+    pub unsafe fn from_arena(r: &'a T) -> Ptr<'a, T> {
+        #[cfg(compressed_ptrs)]
+        {
+            let off = std::ptr::from_ref::<T>(r).addr().wrapping_sub(crate::reserve::base().addr());
+            debug_assert!(
+                off < crate::reserve::reserve_len() && off & 7 == 0 && off != 0,
+                "P::from_arena outside the arena"
+            );
+            // SAFETY: `r` is an arena object (this function's contract), and the reservation's first granule is never
+            // handed out, so its handle is not 0.
+            Ptr(
+                unsafe {
+                    std::num::NonZeroU32::new_unchecked((off >> crate::reserve::UNIT_SHIFT) as u32)
+                },
+                std::marker::PhantomData,
+            )
+        }
+        #[cfg(not(compressed_ptrs))]
+        Ptr(std::ptr::NonNull::from_ref(r), std::marker::PhantomData)
+    }
+}
+
+#[cfg(compressed_ptrs)]
+impl<'a, T: ?Sized> Ptr<'a, T> {
+    /// The value, for the handle's lifetime (`'static` for `P`), not tied to the borrow of `self`.
+    #[inline]
+    pub fn get(self) -> &'a T
     where
         T: Sized,
     {
@@ -524,7 +531,7 @@ pub fn key_to_usize(key: PKey) -> usize {
     }
 }
 
-impl<T: ?Sized> P<T> {
+impl<T: ?Sized> Ptr<'_, T> {
     /// Identity as an integer, for tables keyed by object (eq and hash agree with `P`'s) and for packed fields
     /// (`from_key` turns it back; never 0).
     #[inline]
@@ -563,33 +570,33 @@ impl<T: ?Sized> P<T> {
     }
 
     #[inline]
-    pub fn pack_opt(p: Option<P<T>>) -> u64 {
-        p.map_or(0, P::pack)
+    pub fn pack_opt(p: Option<Self>) -> u64 {
+        p.map_or(0, Self::pack)
     }
 
     /// `key` of an optional pointer, 0 for `None`.
     #[inline]
-    pub fn key_opt(p: Option<P<T>>) -> PKey {
-        p.map_or(0, P::key)
+    pub fn key_opt(p: Option<Self>) -> PKey {
+        p.map_or(0, Self::key)
     }
 
     /// `to_bits` of an optional pointer, 0 for `None`.
     #[inline]
-    pub fn to_bits_opt(p: Option<P<T>>) -> usize {
-        p.map_or(0, P::to_bits)
+    pub fn to_bits_opt(p: Option<Self>) -> usize {
+        p.map_or(0, Self::to_bits)
     }
 }
 
-impl<T: ?Sized> Clone for P<T> {
+impl<T: ?Sized> Clone for Ptr<'_, T> {
     #[inline]
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<T: ?Sized> Copy for P<T> {}
+impl<T: ?Sized> Copy for Ptr<'_, T> {}
 
 #[cfg(not(compressed_ptrs))]
-impl<T: ?Sized> Deref for P<T> {
+impl<T: ?Sized> Deref for Ptr<'_, T> {
     type Target = T;
     #[inline]
     fn deref(&self) -> &T {
@@ -598,7 +605,7 @@ impl<T: ?Sized> Deref for P<T> {
 }
 
 #[cfg(compressed_ptrs)]
-impl<T> Deref for P<T> {
+impl<T> Deref for Ptr<'_, T> {
     type Target = T;
     #[inline]
     fn deref(&self) -> &T {
@@ -607,22 +614,22 @@ impl<T> Deref for P<T> {
 }
 
 #[cfg(not(compressed_ptrs))]
-impl<T: ?Sized> PartialEq for P<T> {
+impl<T: ?Sized> PartialEq for Ptr<'_, T> {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
         self.addr() == other.addr()
     }
 }
 #[cfg(compressed_ptrs)]
-impl<T: ?Sized> PartialEq for P<T> {
+impl<T: ?Sized> PartialEq for Ptr<'_, T> {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0
     }
 }
-impl<T: ?Sized> Eq for P<T> {}
+impl<T: ?Sized> Eq for Ptr<'_, T> {}
 
-impl<T: ?Sized> Hash for P<T> {
+impl<T: ?Sized> Hash for Ptr<'_, T> {
     #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         #[cfg(not(compressed_ptrs))]
@@ -632,13 +639,13 @@ impl<T: ?Sized> Hash for P<T> {
     }
 }
 
-impl<T: ?Sized> PartialOrd for P<T> {
+impl<T: ?Sized> PartialOrd for Ptr<'_, T> {
     #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
-impl<T: ?Sized> Ord for P<T> {
+impl<T: ?Sized> Ord for Ptr<'_, T> {
     #[inline]
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         #[cfg(not(compressed_ptrs))]
@@ -650,7 +657,7 @@ impl<T: ?Sized> Ord for P<T> {
 
 /// Prints the address (the handle in compressed mode) only: arena graphs are cyclic, so a structural Debug would
 /// recurse forever.
-impl<T: ?Sized> fmt::Debug for P<T> {
+impl<T: ?Sized> fmt::Debug for Ptr<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         #[cfg(not(compressed_ptrs))]
         return write!(f, "P({:#x})", self.addr());
@@ -661,9 +668,9 @@ impl<T: ?Sized> fmt::Debug for P<T> {
 
 // SAFETY: by decree, under the threading contract in the module docs: an arena value is mutated only by the thread
 // that created it, and a file's AST and symbols are read-only once it is bound.
-unsafe impl<T: ?Sized> Send for P<T> {}
+unsafe impl<T: ?Sized> Send for Ptr<'_, T> {}
 // SAFETY: as for `Send`.
-unsafe impl<T: ?Sized> Sync for P<T> {}
+unsafe impl<T: ?Sized> Sync for Ptr<'_, T> {}
 
 /// An element of an arena array whose elements are handed out as `P<V>` (link-store pages): 8-aligned in compressed
 /// mode, where `P` targets must be; the same as `V` otherwise.
@@ -672,23 +679,67 @@ unsafe impl<T: ?Sized> Sync for P<T> {}
 #[derive(Default)]
 pub struct PSlot<V>(pub V);
 
-impl<V> PSlot<V> {
-    /// The first slot of an arena array of slots, for `P::array_add` indexing (`nth`).
+/// An arena array of `N` slots whose values are handed out as `P<V>`.
+///
+/// `N` is a power of two; `get(i)` is the value at `i mod N`, in bounds by construction. It allocates its own array,
+/// so the array is in the arena (the handle arithmetic of `get` needs that).
+pub struct PChunkIn<'a, V: 'a, const N: usize>(Ptr<'a, PSlot<V>>);
+
+/// `PChunkIn` for the thread arena or a region entered the old way (`'static` handles).
+pub type PChunk<V, const N: usize> = PChunkIn<'static, V, N>;
+
+impl<V, const N: usize> Clone for PChunkIn<'_, V, N> {
     #[inline]
-    pub fn first(slots: &'static [PSlot<V>]) -> P<PSlot<V>> {
-        // SAFETY: the nonempty array lives in the arena; slots are 8-aligned in compressed mode.
-        unsafe { P::from_arena(&slots[0]) }
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<V, const N: usize> Copy for PChunkIn<'_, V, N> {}
+
+impl<V: Default, const N: usize> PChunk<V, N> {
+    /// `N` default values in a fresh arena array (the current allocation target).
+    pub fn new_default() -> Self {
+        PChunkIn::from_slots(alloc_vec(
+            std::iter::repeat_with(PSlot::<V>::default).take(N).collect(),
+        ))
+    }
+}
+
+impl<'a, V: Default + 'a, const N: usize> PChunkIn<'a, V, N> {
+    /// `N` default values in a fresh array of `cx`'s arena.
+    pub fn new_default_in(cx: Cx<'a>) -> Self {
+        PChunkIn::from_slots(
+            cx.alloc_vec(std::iter::repeat_with(PSlot::<V>::default).take(N).collect()),
+        )
+    }
+}
+
+impl<'a, V: 'a, const N: usize> PChunkIn<'a, V, N> {
+    const POWER_OF_TWO: () = assert!(N.is_power_of_two(), "PChunk length must be a power of two");
+
+    /// The chunk of an array its two constructors just allocated in an arena (private: the arena origin is what
+    /// `get`'s handle arithmetic relies on).
+    fn from_slots(slots: &'a [PSlot<V>]) -> Self {
+        let () = Self::POWER_OF_TWO;
+        assert_eq!(slots.len(), N, "PChunk of the wrong length");
+        // Compressed: the handle is an offset; `get` rebuilds addresses from the reservation's base.
+        #[cfg(compressed_ptrs)]
+        // SAFETY: `slots` was just allocated in an arena by `new_default` or `new_default_in` (nonempty: `N >= 1`),
+        // and slots are 8-aligned in compressed mode (`PSlot`'s alignment).
+        let first = unsafe { Ptr::from_arena(&slots[0]) };
+        // Plain pointers: derived from the whole slice, so `get` may reach every slot through it.
+        #[cfg(not(compressed_ptrs))]
+        let first =
+            Ptr(std::ptr::NonNull::from(slots).cast::<PSlot<V>>(), std::marker::PhantomData);
+        PChunkIn(first)
     }
 
-    /// The `i`-th value of the array whose first slot is `first`.
-    ///
-    /// # Safety
-    /// `first` comes from `first` of an array with more than `i` slots.
+    /// The value at `i mod N`.
     #[inline]
-    pub unsafe fn nth(first: P<PSlot<V>>, i: usize) -> P<V> {
-        // SAFETY: the array has more than `i` slots (this function's contract), and `PSlot` is `repr(C)` /
-        // `repr(transparent)` with the value first, so a `V` lives at the slot's address.
-        unsafe { first.array_add(i).cast::<V>() }
+    pub fn get(self, i: usize) -> Ptr<'a, V> {
+        // SAFETY: `i & (N - 1) < N`, and the array made by `from_slots` has `N` slots; `PSlot` is `repr(C)` /
+        // `repr(transparent)` with the value first, so a `V` lives at each slot's address.
+        unsafe { self.0.array_add(i & (N - 1)).cast::<V>() }
     }
 }
 
@@ -741,10 +792,8 @@ impl<T> fmt::Debug for SP<T> {
         write!(f, "SP({:#x})", self.addr())
     }
 }
-// SAFETY: an `SP` is a `&'static T` with `P`'s identity semantics and falls under the same threading contract.
-unsafe impl<T> Send for SP<T> {}
-// SAFETY: as for `Send`.
-unsafe impl<T> Sync for SP<T> {}
+// `SP` is `Send` and `Sync` when `T` is `Sync` (auto traits of `&'static T`): every `SP` is made from a
+// `static`, whose type is always `Sync`.
 
 /// A `&'static str` in 8 bytes: the data pointer in the low 48 bits and the length in the high 16.
 ///
@@ -753,7 +802,29 @@ unsafe impl<T> Sync for SP<T> {}
 /// strings, the same slice).
 #[derive(Clone, Copy)]
 #[cfg(target_pointer_width = "64")]
-pub struct PackedStr(std::ptr::NonNull<u8>);
+pub struct PackedStr(ExposedAddr);
+
+/// A non-null address word (with the caller's tag bits) whose provenance was exposed when it was made. It is an
+/// integer, so a type that stores one is `Send` and `Sync` exactly when its other fields are: `PackedStr` always (it
+/// stands for a `&'static str`), `ThinSlice<T>` when `T: Sync` (its `PhantomData<&'static [T]>`). `as_ptr` takes
+/// the exposed provenance back (the same machine code as a pointer field).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ExposedAddr(std::num::NonZeroUsize);
+
+impl ExposedAddr {
+    #[inline]
+    fn new<U>(p: std::ptr::NonNull<U>) -> ExposedAddr {
+        ExposedAddr(p.expose_provenance())
+    }
+    #[inline]
+    fn addr(self) -> std::num::NonZeroUsize {
+        self.0
+    }
+    #[inline]
+    fn as_ptr<U>(self) -> *mut U {
+        std::ptr::with_exposed_provenance_mut(self.0.get())
+    }
+}
 
 /// 32-bit targets (wasm32): a fat `&'static str` is already 8 bytes, so `PackedStr` is the reference itself.
 #[derive(Clone, Copy)]
@@ -784,7 +855,9 @@ impl PackedStr {
     pub fn new(s: &'static str) -> PackedStr {
         let p = std::ptr::NonNull::from(s).cast::<u8>();
         if s.len() < PACKED_STR_LONG && p.addr().get() >> PACKED_STR_LEN_SHIFT == 0 {
-            return PackedStr(p.map_addr(|a| a | (s.len() << PACKED_STR_LEN_SHIFT)));
+            return PackedStr(ExposedAddr::new(
+                p.map_addr(|a| a | (s.len() << PACKED_STR_LEN_SHIFT)),
+            ));
         }
         PackedStr::new_long(s)
     }
@@ -792,15 +865,13 @@ impl PackedStr {
     #[cold]
     fn new_long(s: &str) -> PackedStr {
         let len = u32::try_from(s.len()).expect("string longer than u32::MAX");
-        let layout = std::alloc::Layout::from_size_align(4 + s.len(), 4).unwrap();
-        let p = with_arena(|a| a.alloc_layout(layout));
-        // SAFETY: `p` points to `4 + len` fresh bytes, 4-byte aligned.
-        unsafe {
-            p.cast::<u32>().as_ptr().write(len);
-            std::ptr::copy_nonoverlapping(s.as_ptr(), p.as_ptr().add(4), s.len());
-        }
+        // The length prefix (read back with `read_unaligned` in native order) and the bytes, 4-aligned in the arena.
+        let mut bytes = Vec::with_capacity(4 + s.len());
+        bytes.extend_from_slice(&len.to_ne_bytes());
+        bytes.extend_from_slice(s.as_bytes());
+        let p = std::ptr::NonNull::from(alloc_slice_aligned4(&bytes)).cast::<u8>();
         assert!(p.addr().get() >> PACKED_STR_LEN_SHIFT == 0, "arena address above 2^48");
-        PackedStr(p.map_addr(|a| a | (PACKED_STR_LONG << PACKED_STR_LEN_SHIFT)))
+        PackedStr(ExposedAddr::new(p.map_addr(|a| a | (PACKED_STR_LONG << PACKED_STR_LEN_SHIFT))))
     }
 
     #[inline]
@@ -810,7 +881,7 @@ impl PackedStr {
     )]
     pub fn as_str(self) -> &'static str {
         let len = self.0.addr().get() >> PACKED_STR_LEN_SHIFT;
-        let p = self.0.as_ptr().map_addr(|a| a & ((1 << PACKED_STR_LEN_SHIFT) - 1));
+        let p = self.0.as_ptr::<u8>().map_addr(|a| a & ((1 << PACKED_STR_LEN_SHIFT) - 1));
         // SAFETY: built by `new` from a `&'static str` of this length, or by `new_long` (length prefix + bytes).
         unsafe {
             let (p, len) = if len == PACKED_STR_LONG {
@@ -823,56 +894,59 @@ impl PackedStr {
     }
 }
 
-// SAFETY: a `PackedStr` stands for a `&'static str` (immutable bytes), which is `Send`.
-unsafe impl Send for PackedStr {}
-// SAFETY: a `&'static str` is `Sync`.
-unsafe impl Sync for PackedStr {}
-
 impl fmt::Debug for PackedStr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.as_str().fmt(f)
     }
 }
 
-/// A `&'static [T]` in one word: the data pointer in the low 48 bits and the length in the high 16 (like
+/// A `&'a [T]` in one word: the data pointer in the low 48 bits and the length in the high 16 (like
 /// `PackedStr`).
 ///
 /// A slice of 2^16 elements or more (or one whose address does not fit in 48 bits) is kept as a pointer to an
-/// arena copy of the `&'static [T]` reference itself, tagged with bit 0 (`T` is at least 2-aligned, so a data
+/// arena copy of the `&'a [T]` reference itself, tagged with bit 0 (`T` is at least 2-aligned, so a data
 /// pointer never has it), so `get` returns exactly the slice that was packed (same pointer and length) in
 /// either form. The word is never zero (a slice's data pointer, even an empty one's, is non-null), so
-/// `Option<ThinSlice<T>>` is one word too.
+/// `Option<ThinSliceIn<'a, T>>` is one word too.
 #[cfg(target_pointer_width = "64")]
-pub struct ThinSlice<T: 'static>(std::ptr::NonNull<()>, std::marker::PhantomData<&'static [T]>);
+pub struct ThinSliceIn<'a, T: 'a>(ExposedAddr, std::marker::PhantomData<&'a [T]>);
 
-/// 32-bit targets (wasm32): the data pointer and the length, 8 bytes like a fat `&'static [T]` (and `Option` of it
+/// 32-bit targets (wasm32): the data pointer and the length, 8 bytes like a fat `&'a [T]` (and `Option` of it
 /// uses the non-null niche).
 ///
-/// Every slice fits, so the only long form is `from_ref`'s: the address of the `&'static [T]`
+/// Every slice fits, so the only long form is `from_ref`'s: the address of the `&'a [T]`
 /// it reads, tagged with bit 0 (`T` is at least 2-aligned, so a data pointer never has it).
 #[cfg(target_pointer_width = "32")]
-pub struct ThinSlice<T: 'static>(
-    std::ptr::NonNull<()>,
-    usize,
-    std::marker::PhantomData<&'static [T]>,
-);
+pub struct ThinSliceIn<'a, T: 'a>(ExposedAddr, usize, std::marker::PhantomData<&'a [T]>);
 
 #[cfg(target_pointer_width = "32")]
-impl<T> ThinSlice<T> {
+impl<'a, T> ThinSliceIn<'a, T> {
     const ALIGNED: () =
         assert!(std::mem::align_of::<T>() >= 2, "ThinSlice needs bit 0 of the data pointer");
 
     #[inline]
-    pub fn new(s: &'static [T]) -> Self {
+    pub fn new(s: &'a [T]) -> Self {
         let () = Self::ALIGNED;
-        ThinSlice(std::ptr::NonNull::from(s).cast::<()>(), s.len(), std::marker::PhantomData)
+        ThinSliceIn(
+            ExposedAddr::new(std::ptr::NonNull::from(s).cast::<()>()),
+            s.len(),
+            std::marker::PhantomData,
+        )
+    }
+
+    /// `new` (every slice fits on 32-bit targets; the context is for the same API as 64-bit targets).
+    #[inline]
+    pub fn new_in(_cx: Cx<'a>, s: &'a [T]) -> Self {
+        Self::new(s)
     }
 
     /// A long-form slice that reads `*r` (as on 64-bit targets).
-    pub fn from_ref(r: &'static &'static [T]) -> Self {
+    pub fn from_ref(r: &'a &'a [T]) -> Self {
         let () = Self::ALIGNED;
-        ThinSlice(
-            std::ptr::NonNull::from(r).cast::<()>().map_addr(|a| a | THIN_LONG_TAG),
+        ThinSliceIn(
+            ExposedAddr::new(
+                std::ptr::NonNull::from(r).cast::<()>().map_addr(|a| a | THIN_LONG_TAG),
+            ),
             0,
             std::marker::PhantomData,
         )
@@ -884,22 +958,22 @@ impl<T> ThinSlice<T> {
         self.0.addr().get() & THIN_LONG_TAG != 0
     }
 
-    /// The `&'static [T]` a long-form slice reads (`None` for the short form).
+    /// The `&'a [T]` a long-form slice reads (`None` for the short form).
     #[inline]
-    pub fn long_ref(self) -> Option<&'static &'static [T]> {
-        // SAFETY: a long form was built by `from_ref` from a `&'static &'static [T]`.
-        self.is_long().then(|| unsafe {
-            &*(self.0.as_ptr().map_addr(|a| a & !THIN_LONG_TAG) as *const &'static [T])
-        })
+    pub fn long_ref(self) -> Option<&'a &'a [T]> {
+        let r = self.0.as_ptr::<&'a [T]>().map_addr(|a| a & !THIN_LONG_TAG).cast_const();
+        // SAFETY: a long form was built by `from_ref` from a `&'a &'a [T]`.
+        self.is_long().then(|| unsafe { &*r })
     }
 
     #[inline]
-    pub fn get(self) -> &'static [T] {
+    pub fn get(self) -> &'a [T] {
         if let Some(r) = self.long_ref() {
             return r;
         }
-        // SAFETY: built by `new` from a `&'static [T]` of this length.
-        unsafe { std::slice::from_raw_parts(self.0.as_ptr() as *const T, self.1) }
+        let p = self.0.as_ptr::<T>().cast_const();
+        // SAFETY: built by `new` from a `&'a [T]` of this length.
+        unsafe { std::slice::from_raw_parts(p, self.1) }
     }
 }
 
@@ -909,16 +983,16 @@ const THIN_LEN_SHIFT: u32 = 48;
 const THIN_ADDR_MASK: usize = (1 << THIN_LEN_SHIFT) - 1;
 const THIN_LONG_TAG: usize = 1;
 
-impl<T> Clone for ThinSlice<T> {
+impl<T> Clone for ThinSliceIn<'_, T> {
     #[inline]
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<T> Copy for ThinSlice<T> {}
+impl<T> Copy for ThinSliceIn<'_, T> {}
 
 /// Identity: the same pointer and length (the shared-graph overlay's "unset" test).
-impl<T> PartialEq for ThinSlice<T> {
+impl<T> PartialEq for ThinSliceIn<'_, T> {
     fn eq(&self, other: &Self) -> bool {
         #[cfg(target_pointer_width = "64")]
         return self.0 == other.0;
@@ -927,44 +1001,54 @@ impl<T> PartialEq for ThinSlice<T> {
     }
 }
 
-impl<T> Default for ThinSlice<T> {
+impl<T> Default for ThinSliceIn<'_, T> {
     fn default() -> Self {
-        ThinSlice::new(&[])
+        #[cfg(target_pointer_width = "64")]
+        return ThinSliceIn::short(&[]).expect("an empty slice has the short form");
+        #[cfg(target_pointer_width = "32")]
+        return ThinSliceIn::new(&[]);
     }
 }
 
 #[cfg(target_pointer_width = "64")]
-impl<T> ThinSlice<T> {
+impl<'a, T> ThinSliceIn<'a, T> {
     const ALIGNED: () =
         assert!(std::mem::align_of::<T>() >= 2, "ThinSlice needs bit 0 of the data pointer");
 
+    /// The short form of `s`, when its address and length fit (`None` for 2^16 elements or more).
     #[inline]
-    pub fn new(s: &'static [T]) -> Self {
+    fn short(s: &'a [T]) -> Option<Self> {
         let () = Self::ALIGNED;
         let p = std::ptr::NonNull::from(s).cast::<()>();
         if (p.addr().get() >> THIN_LEN_SHIFT) | (s.len() >> (usize::BITS - THIN_LEN_SHIFT)) == 0 {
-            return ThinSlice(
-                p.map_addr(|a| a | (s.len() << THIN_LEN_SHIFT)),
+            return Some(ThinSliceIn(
+                ExposedAddr::new(p.map_addr(|a| a | (s.len() << THIN_LEN_SHIFT))),
                 std::marker::PhantomData,
-            );
+            ));
         }
-        Self::new_long(s)
+        None
+    }
+
+    /// `new`, keeping a long slice's record in `cx`'s arena.
+    #[inline]
+    pub fn new_in(cx: Cx<'a>, s: &'a [T]) -> Self {
+        if let Some(t) = Self::short(s) {
+            return t;
+        }
+        Self::new_long_in(cx, s)
     }
 
     #[cold]
-    fn new_long(s: &'static [T]) -> Self {
-        let r = P::new(s);
-        let p = std::ptr::NonNull::from(r.get()).cast::<()>();
-        assert!(p.addr().get() >> THIN_LEN_SHIFT == 0, "arena address above 2^48");
-        ThinSlice(p.map_addr(|a| a | THIN_LONG_TAG), std::marker::PhantomData)
+    fn new_long_in(cx: Cx<'a>, s: &'a [T]) -> Self {
+        Self::from_ref(cx.alloc(s).get())
     }
 
-    /// A long-form slice that reads `*r` (a `&'static [T]` at a stable address that the owner may give a special
+    /// A long-form slice that reads `*r` (a `&'a [T]` at a stable address that the owner may give a special
     /// meaning, such as `tsrs_ast`'s lazily parsed node lists, which check `is_long` before `get`).
-    pub fn from_ref(r: &'static &'static [T]) -> Self {
+    pub fn from_ref(r: &'a &'a [T]) -> Self {
         let p = std::ptr::NonNull::from(r).cast::<()>();
         assert!(p.addr().get() >> THIN_LEN_SHIFT == 0, "arena address above 2^48");
-        ThinSlice(p.map_addr(|a| a | THIN_LONG_TAG), std::marker::PhantomData)
+        ThinSliceIn(ExposedAddr::new(p.map_addr(|a| a | THIN_LONG_TAG)), std::marker::PhantomData)
     }
 
     /// Whether this is the long form (`new_long`, `from_ref`).
@@ -973,90 +1057,123 @@ impl<T> ThinSlice<T> {
         self.0.addr().get() & THIN_LONG_TAG != 0
     }
 
-    /// The `&'static [T]` a long-form slice reads (`None` for the short form).
+    /// The `&'a [T]` a long-form slice reads (`None` for the short form).
     #[inline]
-    pub fn long_ref(self) -> Option<&'static &'static [T]> {
-        // SAFETY: a long form was built by `new_long` or `from_ref` from a `&'static &'static [T]`.
-        self.is_long().then(|| unsafe {
-            &*(self.0.as_ptr().map_addr(|a| a & !THIN_LONG_TAG) as *const &'static [T])
-        })
+    pub fn long_ref(self) -> Option<&'a &'a [T]> {
+        let r = self.0.as_ptr::<&'a [T]>().map_addr(|a| a & !THIN_LONG_TAG).cast_const();
+        // SAFETY: a long form was built by `new_long` or `from_ref` from a `&'a &'a [T]`.
+        self.is_long().then(|| unsafe { &*r })
     }
 
     #[inline]
-    pub fn get(self) -> &'static [T] {
+    pub fn get(self) -> &'a [T] {
         let w = self.0.addr().get();
         if w & THIN_LONG_TAG != 0 {
             return self.get_long();
         }
-        let p = self.0.as_ptr().map_addr(|a| a & THIN_ADDR_MASK);
-        // SAFETY: built by `new` from a `&'static [T]` of this length.
+        let p = self.0.as_ptr::<()>().map_addr(|a| a & THIN_ADDR_MASK);
+        // SAFETY: built by `new` from a `&'a [T]` of this length.
         unsafe { std::slice::from_raw_parts(p as *const T, w >> THIN_LEN_SHIFT) }
     }
 
+    // Kept as a direct dereference: routing it through `long_ref` (one block fewer) added 0.5% single-threaded
+    // instructions on webpack, typeorm and t3code-server, by changing how `get` inlines (notes/safety-core-port.md).
     #[cold]
-    fn get_long(self) -> &'static [T] {
-        // SAFETY: built by `new_long`: a tagged pointer to the `&'static [T]` itself.
-        unsafe { *(self.0.as_ptr().map_addr(|a| a & !THIN_LONG_TAG) as *const &'static [T]) }
+    fn get_long(self) -> &'a [T] {
+        let r = self.0.as_ptr::<&'a [T]>().map_addr(|a| a & !THIN_LONG_TAG).cast_const();
+        // SAFETY: built by `new_long`: a tagged pointer to the `&'a [T]` itself.
+        unsafe { *r }
     }
 }
 
-// SAFETY: a `ThinSlice` stands for a `&'static [T]` of arena or static data, under `P`'s threading contract.
-unsafe impl<T> Send for ThinSlice<T> {}
-// SAFETY: as for `Send`; the slice is never written through.
-unsafe impl<T> Sync for ThinSlice<T> {}
+#[cfg(target_pointer_width = "64")]
+impl<T: 'static> ThinSlice<T> {
+    /// A slice of the process-lifetime arena; a long slice's record goes to the thread's current arena.
+    #[inline]
+    pub fn new(s: &'static [T]) -> Self {
+        if let Some(t) = Self::short(s) {
+            return t;
+        }
+        Self::new_long(s)
+    }
 
-impl<T: fmt::Debug> fmt::Debug for ThinSlice<T> {
+    #[cold]
+    fn new_long(s: &'static [T]) -> Self {
+        Self::from_ref(P::new(s).get())
+    }
+}
+
+// `ThinSliceIn<'a, T>` is `Send` and `Sync` when `T: Sync`, like the `&'a [T]` it stands for (auto traits).
+
+impl<T: fmt::Debug> fmt::Debug for ThinSliceIn<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.get().fmt(f)
     }
 }
 
-/// A `Cell<&'static [T]>` in one word (a `ThinSlice`). `get` returns exactly the slice last `set` (same pointer and
+/// A `Cell<&'a [T]>` in one word (a `ThinSlice`). `get` returns exactly the slice last `set` (same pointer and
 /// length).
-pub struct ThinSliceCell<T: 'static>(std::cell::Cell<ThinSlice<T>>);
+pub struct ThinSliceCellIn<'a, T: 'a>(std::cell::Cell<ThinSliceIn<'a, T>>);
 
-impl<T> ThinSliceCell<T> {
+impl<T: 'static> ThinSliceCell<T> {
     #[inline]
     pub fn new(s: &'static [T]) -> Self {
-        ThinSliceCell(std::cell::Cell::new(ThinSlice::new(s)))
-    }
-    #[inline]
-    pub fn get(&self) -> &'static [T] {
-        self.0.get().get()
+        ThinSliceCellIn(std::cell::Cell::new(ThinSliceIn::new(s)))
     }
     #[inline]
     pub fn set(&self, s: &'static [T]) {
-        self.0.set(ThinSlice::new(s));
+        self.0.set(ThinSliceIn::new(s));
     }
 }
 
-impl<T> Default for ThinSliceCell<T> {
+impl<'a, T> ThinSliceCellIn<'a, T> {
+    /// `new` for a slice of `cx`'s region.
+    #[inline]
+    pub fn new_in(cx: Cx<'a>, s: &'a [T]) -> Self {
+        ThinSliceCellIn(std::cell::Cell::new(ThinSliceIn::new_in(cx, s)))
+    }
+    #[inline]
+    pub fn get(&self) -> &'a [T] {
+        self.0.get().get()
+    }
+    /// `set` for a slice of `cx`'s region.
+    #[inline]
+    pub fn set_in(&self, cx: Cx<'a>, s: &'a [T]) {
+        self.0.set(ThinSliceIn::new_in(cx, s));
+    }
+}
+
+impl<T> Default for ThinSliceCellIn<'_, T> {
     fn default() -> Self {
-        ThinSliceCell::new(&[])
+        ThinSliceCellIn(std::cell::Cell::new(ThinSliceIn::default()))
     }
 }
 
-/// A `Cell<Option<&'static [T]>>` in one word, like `ThinSliceCell` (for Go slices whose nil differs from empty).
-pub struct OptionThinSliceCell<T: 'static>(std::cell::Cell<Option<ThinSlice<T>>>);
+/// A `Cell<Option<&'a [T]>>` in one word, like `ThinSliceCell` (for Go slices whose nil differs from empty).
+pub struct OptionThinSliceCellIn<'a, T: 'a>(std::cell::Cell<Option<ThinSliceIn<'a, T>>>);
 
-impl<T> OptionThinSliceCell<T> {
-    #[inline]
-    fn new(s: Option<&'static [T]>) -> Self {
-        OptionThinSliceCell(std::cell::Cell::new(s.map(ThinSlice::new)))
-    }
-    #[inline]
-    pub fn get(&self) -> Option<&'static [T]> {
-        self.0.get().map(ThinSlice::get)
-    }
+impl<T: 'static> OptionThinSliceCell<T> {
     #[inline]
     pub fn set(&self, s: Option<&'static [T]>) {
-        self.0.set(s.map(ThinSlice::new));
+        self.0.set(s.map(ThinSliceIn::new));
     }
 }
 
-impl<T> Default for OptionThinSliceCell<T> {
+impl<'a, T> OptionThinSliceCellIn<'a, T> {
+    #[inline]
+    pub fn get(&self) -> Option<&'a [T]> {
+        self.0.get().map(ThinSliceIn::get)
+    }
+    /// `set` for a slice of `cx`'s region.
+    #[inline]
+    pub fn set_in(&self, cx: Cx<'a>, s: Option<&'a [T]>) {
+        self.0.set(s.map(|s| ThinSliceIn::new_in(cx, s)));
+    }
+}
+
+impl<T> Default for OptionThinSliceCellIn<'_, T> {
     fn default() -> Self {
-        OptionThinSliceCell::new(None)
+        OptionThinSliceCellIn(std::cell::Cell::new(None))
     }
 }
 
@@ -1066,7 +1183,7 @@ const _: () = assert!(
 );
 
 #[repr(C, packed(4))]
-struct PackedSlice<T: 'static> {
+struct PackedSlice<T> {
     ptr: std::ptr::NonNull<T>,
     len: u32,
 }
@@ -1079,44 +1196,47 @@ impl<T> Clone for PackedSlice<T> {
 }
 impl<T> Copy for PackedSlice<T> {}
 
-/// A `Cell<&'static [T]>` in 12 bytes with 4-byte alignment (data pointer + `u32` length), so a struct can
+/// A `Cell<&'a [T]>` in 12 bytes with 4-byte alignment (data pointer + `u32` length), so a struct can
 /// pack it with other 4-byte fields instead of padding a 16-byte slice reference.
 ///
 /// `get` returns exactly the slice last `set` (same pointer and length).
-pub struct SliceCell<T: 'static>(std::cell::Cell<PackedSlice<T>>);
+pub struct SliceCellIn<'a, T: 'a>(
+    std::cell::Cell<PackedSlice<T>>,
+    std::marker::PhantomData<&'a [T]>,
+);
 
-impl<T> SliceCell<T> {
+impl<'a, T> SliceCellIn<'a, T> {
     #[inline]
-    pub fn new(s: &'static [T]) -> Self {
-        SliceCell(std::cell::Cell::new(Self::pack(s)))
+    pub fn new(s: &'a [T]) -> Self {
+        SliceCellIn(std::cell::Cell::new(Self::pack(s)), std::marker::PhantomData)
     }
     #[inline]
-    fn pack(s: &'static [T]) -> PackedSlice<T> {
+    fn pack(s: &'a [T]) -> PackedSlice<T> {
         PackedSlice {
             ptr: std::ptr::NonNull::from(s).cast(),
             len: u32::try_from(s.len()).expect("slice longer than u32::MAX"),
         }
     }
     #[inline]
-    pub fn get(&self) -> &'static [T] {
+    pub fn get(&self) -> &'a [T] {
         let p = self.0.get();
-        // SAFETY: built from a `&'static [T]` of this length.
+        // SAFETY: built from a `&'a [T]` of this length.
         unsafe { std::slice::from_raw_parts(p.ptr.as_ptr(), p.len as usize) }
     }
     #[inline]
-    pub fn set(&self, s: &'static [T]) {
+    pub fn set(&self, s: &'a [T]) {
         self.0.set(Self::pack(s));
     }
 }
 
-impl<T> Default for SliceCell<T> {
+impl<T> Default for SliceCellIn<'_, T> {
     fn default() -> Self {
-        SliceCell::new(&[])
+        SliceCellIn::new(&[])
     }
 }
 
 #[repr(C, packed(4))]
-struct PackedOptionSlice<T: 'static> {
+struct PackedOptionSlice<T> {
     ptr: *const T, // null = None (a slice's data pointer, even an empty one's, is never null)
     len: u32,
 }
@@ -1129,17 +1249,20 @@ impl<T> Clone for PackedOptionSlice<T> {
 }
 impl<T> Copy for PackedOptionSlice<T> {}
 
-/// A `Cell<Option<&'static [T]>>` in 12 bytes with 4-byte alignment, like `SliceCell` (for Go slices whose nil
+/// A `Cell<Option<&'a [T]>>` in 12 bytes with 4-byte alignment, like `SliceCell` (for Go slices whose nil
 /// differs from empty).
-pub struct OptionSliceCell<T: 'static>(std::cell::Cell<PackedOptionSlice<T>>);
+pub struct OptionSliceCellIn<'a, T: 'a>(
+    std::cell::Cell<PackedOptionSlice<T>>,
+    std::marker::PhantomData<&'a [T]>,
+);
 
-impl<T> OptionSliceCell<T> {
+impl<'a, T> OptionSliceCellIn<'a, T> {
     #[inline]
-    fn new(s: Option<&'static [T]>) -> Self {
-        OptionSliceCell(std::cell::Cell::new(Self::pack(s)))
+    fn new(s: Option<&'a [T]>) -> Self {
+        OptionSliceCellIn(std::cell::Cell::new(Self::pack(s)), std::marker::PhantomData)
     }
     #[inline]
-    fn pack(s: Option<&'static [T]>) -> PackedOptionSlice<T> {
+    fn pack(s: Option<&'a [T]>) -> PackedOptionSlice<T> {
         match s {
             Some(s) => PackedOptionSlice {
                 ptr: s.as_ptr(),
@@ -1149,22 +1272,33 @@ impl<T> OptionSliceCell<T> {
         }
     }
     #[inline]
-    pub fn get(&self) -> Option<&'static [T]> {
+    pub fn get(&self) -> Option<&'a [T]> {
         let p = self.0.get();
-        // SAFETY: a non-null pointer was built from a `&'static [T]` of this length.
+        // SAFETY: a non-null pointer was built from a `&'a [T]` of this length.
         (!p.ptr.is_null()).then(|| unsafe { std::slice::from_raw_parts(p.ptr, p.len as usize) })
     }
     #[inline]
-    pub fn set(&self, s: Option<&'static [T]>) {
+    pub fn set(&self, s: Option<&'a [T]>) {
         self.0.set(Self::pack(s));
     }
 }
 
-impl<T> Default for OptionSliceCell<T> {
+impl<T> Default for OptionSliceCellIn<'_, T> {
     fn default() -> Self {
-        OptionSliceCell::new(None)
+        OptionSliceCellIn::new(None)
     }
 }
+
+/// The `'static` slice containers under their usual names; the `In` forms take the slice's lifetime.
+pub type ThinSlice<T> = ThinSliceIn<'static, T>;
+pub type ThinSliceCell<T> = ThinSliceCellIn<'static, T>;
+pub type OptionThinSliceCell<T> = OptionThinSliceCellIn<'static, T>;
+pub type SliceCell<T> = SliceCellIn<'static, T>;
+pub type OptionSliceCell<T> = OptionSliceCellIn<'static, T>;
+#[cfg(not(compressed_ptrs))]
+pub type PSliceCellIn<'a, T> = SliceCellIn<'a, T>;
+#[cfg(compressed_ptrs)]
+pub type PSliceCellIn<'a, T> = ThinSliceCellIn<'a, T>;
 
 /// Chooses the slice-cell layout that fits the current pointer representation.
 ///
@@ -1610,5 +1744,61 @@ pub mod shared_check {
             !(i > 0 && addr < frozen[i - 1].1),
             "write to shared {what} at {addr:#x} after binding (threading contract, docs/PORTING.md)"
         );
+    }
+}
+
+/// Where values go and how long they live: the allocator itself (one register where it is passed, nothing on a
+/// dereference) and the lifetime of the borrow of its owner.
+///
+/// Invariant in `'a`, so a context cannot be stretched to a longer lifetime, and `!Send`, so one thread allocates
+/// in an arena at a time. Values allocated through `Cx<'a>` are `Ptr<'a, T>`: the compiler rejects any use of them
+/// after the owner is freed or reset (`arena::ScratchRegion`).
+#[derive(Clone, Copy)]
+pub struct Cx<'a> {
+    arena: &'a Arena,
+    _brand: std::marker::PhantomData<fn(&'a ()) -> &'a ()>,
+    _one_thread: std::marker::PhantomData<*const ()>,
+}
+
+impl<'a> Cx<'a> {
+    /// The context of an arena borrowed for `'a` (`arena::ScratchRegion::cx`).
+    pub(crate) fn new(arena: &'a Arena) -> Cx<'a> {
+        Cx { arena, _brand: std::marker::PhantomData, _one_thread: std::marker::PhantomData }
+    }
+
+    /// `value` in this context's arena.
+    #[inline]
+    pub fn alloc<T: 'a>(self, value: T) -> Ptr<'a, T> {
+        let r = self.arena.alloc_with(p_layout::<T>(), value);
+        self.arena.track_drop(std::ptr::from_mut::<T>(r), 1);
+        // SAFETY: a fresh block of this arena, laid out by `p_layout`; the arena lives as long as `'a` (the borrow
+        // of its owner).
+        unsafe { Ptr::from_arena(r) }
+    }
+
+    /// `items` moved into this context's arena (the region runs their destructors when it is freed).
+    #[inline]
+    pub fn alloc_vec<T: 'a>(self, items: Vec<T>) -> &'a [T] {
+        if items.is_empty() {
+            return &[];
+        }
+        let s = self.arena.alloc_vec(items);
+        self.arena.track_drop(s.as_mut_ptr(), s.len());
+        s
+    }
+
+    /// A copy of `text` in this context's arena.
+    #[inline]
+    pub fn alloc_str(self, text: &str) -> &'a str {
+        self.arena.alloc_str(text)
+    }
+
+    /// A copy of `items` in this context's arena.
+    #[inline]
+    pub fn alloc_slice<T: Copy + 'a>(self, items: &[T]) -> &'a [T] {
+        if items.is_empty() {
+            return &[];
+        }
+        self.arena.alloc_slice_copy(items)
     }
 }
