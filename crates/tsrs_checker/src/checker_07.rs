@@ -1980,6 +1980,7 @@ impl Checker {
         &mut self,
         callback: impl FnOnce(&mut Checker) + Send + 'static,
     ) {
+        self.diagnostic_adds = self.diagnostic_adds.wrapping_add(1);
         self.deferred_diagnostic_callbacks.push(Box::new(callback));
     }
 

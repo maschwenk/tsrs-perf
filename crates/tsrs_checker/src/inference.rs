@@ -1405,6 +1405,16 @@ impl Checker {
         source: P<Signature>,
         target: P<Signature>,
     ) {
+        // tsrs-only (memo_hazards): assign_contextual_parameter_types later sets this signature's this parameter and
+        // type parameters in place.
+        if let Some(d) = source.declaration()
+            && (matches!(d.kind(), Kind::FunctionExpression | Kind::ArrowFunction)
+                || d.kind() == Kind::MethodDeclaration
+                    && d.parent().is_some_and(|p| p.kind() == Kind::ObjectLiteralExpression))
+            && !self.node_links.get(d).flags.get().intersects(NodeCheckFlags::ContextChecked)
+        {
+            self.memo_hazards = self.memo_hazards.wrapping_add(1);
+        }
         if !source.flags().intersects(SignatureFlags::IsNonInferrable) {
             let save_bivariant = n.bivariant.get();
             let kind = match target.declaration() {

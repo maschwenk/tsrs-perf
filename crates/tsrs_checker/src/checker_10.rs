@@ -2130,6 +2130,12 @@ impl Checker {
 
     // checker.go:20991
     pub(crate) fn resolve_anonymous_type_members(&mut self, t: P<Type>) {
+        self.memo_bypass += 1;
+        self.resolve_anonymous_type_members_worker(t);
+        self.memo_bypass -= 1;
+    }
+
+    fn resolve_anonymous_type_members_worker(&mut self, t: P<Type>) {
         let d = t.as_object_type();
         if let Some(target) = d.target.get() {
             self.set_structured_type_members(t, None, &[], &[], &[]);

@@ -265,6 +265,8 @@ impl Checker {
             let save_current_node = self.current_node;
             let save_within_unreachable_code = self.within_unreachable_code;
             self.current_node = Some(node);
+            // tsrs-only: a reset the memos can see (as in check_expression_ex).
+            self.expression_checks = self.expression_checks.wrapping_add(1);
             self.instantiation_count = 0;
             self.check_source_element_worker(node);
             self.current_node = save_current_node;
