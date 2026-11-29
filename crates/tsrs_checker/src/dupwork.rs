@@ -79,6 +79,13 @@ pub struct DStat {
     /// Origin of the key's own declaration and the most specific origin the key involves.
     pub(crate) decl_origin: u8,
     pub(crate) involved_origin: u8,
+    /// Process-wide time of the first finished computation of this key in this checker.
+    pub(crate) first_ns: u64,
+}
+
+fn global_now() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
 
 struct Frame {
@@ -163,6 +170,9 @@ impl DupWork {
 
     fn record_raw(&mut self, kind: DKind, key: DKey, _incl: u64, self_ns: u64, d: u8, i: u8) {
         let s = self.stats.entry((kind, key)).or_default();
+        if s.count == 0 {
+            s.first_ns = global_now();
+        }
         s.count += 1;
         s.self_ns += self_ns;
         s.decl_origin = s.decl_origin.max(d);
@@ -333,8 +343,8 @@ pub(crate) fn fingerprint(c: &mut Checker, t: P<Type>, depth: u32) -> Option<(u6
 
 #[derive(Default)]
 struct GlobalRow {
-    /// Per checker: (count, self_ns).
-    per: Vec<(u32, u64)>,
+    /// Per checker: (count, self_ns, first_ns).
+    per: Vec<(u32, u64, u64)>,
     decl_origin: u8,
     involved_origin: u8,
 }
@@ -455,9 +465,9 @@ impl Checker {
         for (k, s) in &d.stats {
             let r = g.rows.entry(*k).or_default();
             if r.per.len() <= idx {
-                r.per.resize(idx + 1, (0, 0));
+                r.per.resize(idx + 1, (0, 0, 0));
             }
-            r.per[idx] = (s.count, s.self_ns);
+            r.per[idx] = (s.count, s.self_ns, s.first_ns);
             r.decl_origin = r.decl_origin.max(s.decl_origin);
             r.involved_origin = r.involved_origin.max(s.involved_origin);
         }
@@ -481,10 +491,30 @@ impl Checker {
         }
         let mut cells: FxHashMap<(DKind, u8, u8), Cell> = FxHashMap::default();
         let mut holders = vec![0u64; n + 1];
+        let mut per_total = vec![0u64; n];
+        let mut per_saved = vec![0u64; n];
+        let mut per_origin = vec![[0u64; 4]; n];
+        let mut saved_first: FxHashMap<(DKind, u8, u8), u64> = FxHashMap::default();
         let mut holders_ns = vec![0u64; n + 1];
         for ((kind, key), r) in &g.rows {
             let c = cells.entry((*kind, r.decl_origin, r.involved_origin)).or_default();
-            let present: Vec<(u32, u64)> = r.per.iter().copied().filter(|p| p.0 > 0).collect();
+            for (i, p) in r.per.iter().enumerate() {
+                if p.0 > 0 {
+                    per_total[i] += p.1;
+                    per_origin[i][r.decl_origin as usize] += p.1;
+                }
+            }
+            if !matches!(key, DKey::Unkeyed) && r.per.iter().filter(|p| p.0 > 0).count() > 1 {
+                let keeper = r.per.iter().enumerate().filter(|(_, p)| p.0 > 0).min_by_key(|(_, p)| p.2).unwrap().0;
+                for (i, p) in r.per.iter().enumerate() {
+                    if p.0 > 0 && i != keeper {
+                        per_saved[i] += p.1;
+                        let c2 = saved_first.entry((*kind, r.decl_origin, r.involved_origin)).or_default();
+                        *c2 += p.1;
+                    }
+                }
+            }
+            let present: Vec<(u32, u64)> = r.per.iter().map(|p| (p.0, p.1)).filter(|p| p.0 > 0).collect();
             let sum: u64 = present.iter().map(|p| p.1).sum();
             c.computations += present.iter().map(|p| p.0 as u64).sum::<u64>();
             c.ns += sum;
@@ -508,14 +538,27 @@ impl Checker {
         let other_total: u64 = g.other_ns.iter().sum();
         let _ = writeln!(out, "# dupwork checkers={n} spans={} check_file_ns_total={file_total} other_self_ns_total={other_total}", g.spans);
         let _ = writeln!(out, "# per-checker check_file_ns: {:?}", g.file_ns);
-        let _ = writeln!(out, "kind\tdecl_origin\tinvolved_origin\tkeys\tkeys_in_2plus\tcomputations\tself_ns\tsaved_ns_keep_max\tsaved_ns_keep_min\tchecker_key_pairs_with_repeats");
+        for i in 0..n {
+            let _ = writeln!(
+                out,
+                "# checker\t{i}\tspanned_ns={}\tsaved_keep_first_ns={}\tfile_ns={}\tlib_ns={}\tnode_modules_ns={}\tproject_ns={}\tnone_ns={}",
+                per_total[i] + g.other_ns[i],
+                per_saved[i],
+                g.file_ns[i],
+                per_origin[i][1],
+                per_origin[i][2],
+                per_origin[i][3],
+                per_origin[i][0]
+            );
+        }
+        let _ = writeln!(out, "kind\tdecl_origin\tinvolved_origin\tkeys\tkeys_in_2plus\tcomputations\tself_ns\tsaved_ns_keep_max\tsaved_ns_keep_min\tchecker_key_pairs_with_repeats\tsaved_ns_keep_first");
         let mut keys: Vec<_> = cells.keys().copied().collect();
         keys.sort();
         for k in keys {
             let c = cells[&k];
             let _ = writeln!(
                 out,
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 KIND_NAMES[k.0 as usize],
                 ORIGIN_NAMES[k.1 as usize],
                 ORIGIN_NAMES[k.2 as usize],
@@ -525,7 +568,8 @@ impl Checker {
                 c.ns,
                 c.ns_saved_keep_max,
                 c.ns_saved_keep_min,
-                c.within_repeat
+                c.within_repeat,
+                saved_first.get(&k).copied().unwrap_or(0)
             );
         }
         let _ = writeln!(out, "# holders (checkers computing a key): count of keys, self_ns");
