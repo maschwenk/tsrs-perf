@@ -363,13 +363,14 @@ candidate lists, priority and `topLevel`, and whether it cleared the cached infe
 took at least 16 `inferFromTypes` steps (and an earlier walk to the same target did too), created no type, symbol or signature, instantiated nothing, added no
 diagnostic, took no impure union reduction, read no transient state (the flow memo's taint frame around it), did not
 start inside an instantiation and, if it started with the instantiation count at 0, checked no expression; the
-module comment has the argument. On with `--fast`, off under `--checkerAssignment go`. It pays where one generic call is
+module comment has the argument. On in both modes, including Go-compatible history; it also stores nothing
+computed while `memo_hazards` moved and is bypassed inside a reverse-mapped inference or a never-reduction. It pays where one generic call is
 inferred many times from the same contextual type (vscode's `mapSessionEvents.test.ts`:
 notes/perf-heavy-files-infer-memo.md).
 
 | variable | values | effect |
 | --- | --- | --- |
-| `TSRS_INFER_MEMO` | unset (off in Go history, on in fast mode), `0`/`off`, `1`/`on` (on in every mode), `shadow` | `shadow` also walks every hit from the same starting state and panics unless the walk again creates nothing but lazy member symbols, has no other effects and ends in the stored outcome (the panic names the type ids and both outcomes) |
+| `TSRS_INFER_MEMO` | unset (on in every mode), `0`/`off`, `1`/`on`, `shadow` | `shadow` also walks every hit from the same starting state and panics unless the walk again creates nothing but lazy member symbols, has no other effects and ends in the stored outcome (the panic names the type ids and both outcomes) |
 | `TSRS_INFER_MEMO_STATS` | `1` | at exit, one line on stderr: lookups, hits, the `inferFromTypes` steps the hits skipped, stores, and why long walks were not stored (shadow mode prints it too) |
 | `TSRS_INFER_MEMO_MIN_STEPS` | default `16` | the shortest walk (in `inferFromTypes` steps) that is stored; lower stores more walks (more memory, more lookups that pay) |
 
