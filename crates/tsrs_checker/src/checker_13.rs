@@ -2028,7 +2028,8 @@ impl Checker {
     #[cold]
     #[inline(never)]
     pub(crate) fn record_limit(&mut self, kind: crate::limits::LimitEvent) {
-        self.limit_event_counts[kind as usize] = self.limit_event_counts[kind as usize].wrapping_add(1);
+        self.limit_event_counts[kind as usize] =
+            self.limit_event_counts[kind as usize].wrapping_add(1);
         if kind.marks() {
             self.limit_events = self.limit_events.wrapping_add(1);
             crate::limits::publish(kind, 1);
