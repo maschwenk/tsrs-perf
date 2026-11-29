@@ -1,5 +1,5 @@
 //! Names for type constructors in the creation-time identity experiment. Zero propagates
-//! through a constructor if one of its semantic inputs is unknown. No compiler decision reads these names.
+//! through a constructor if one of its semantic inputs is unknown. Eligible fast-mode comparisons use these names to index exact operand certificates.
 
 use crate::types::{Type, TypeAlias};
 use tsrs_ast::{Node, NodeFlags, Symbol, SymbolFlags};
@@ -7,7 +7,7 @@ use tsrs_core::ptr::P;
 
 #[derive(Clone, Copy)]
 #[repr(u64)]
-pub(crate) enum Tag {
+pub enum Tag {
     Builtin = 1,
     StringLiteral,
     NumberLiteral,
@@ -45,7 +45,7 @@ fn fold(a: u64, b: u64) -> u64 {
     m as u64 ^ (m >> 64) as u64
 }
 
-pub(crate) fn hash_of<T: std::hash::Hash>(v: &T) -> u64 {
+pub fn hash_of<T: std::hash::Hash>(v: &T) -> u64 {
     use std::hash::Hasher;
     let mut h = rustc_hash::FxHasher::default();
     v.hash(&mut h);
@@ -53,7 +53,7 @@ pub(crate) fn hash_of<T: std::hash::Hash>(v: &T) -> u64 {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Ident(u64);
+pub struct Ident(u64);
 
 impl Ident {
     pub(crate) const NONE: Self = Self(0);
@@ -185,6 +185,13 @@ impl crate::checker::Checker {
     }
 
     #[inline]
+    #[cfg_attr(
+        not(feature = "identity-audit"),
+        expect(
+            clippy::unused_self,
+            reason = "audit builds validate the assignment in this checker"
+        )
+    )]
     pub(crate) fn set_tid(&self, t: P<Type>, ident: Ident) {
         if ident.0 != 0 {
             #[cfg(feature = "identity-audit")]
@@ -247,10 +254,20 @@ impl crate::checker::Checker {
 }
 
 #[cfg(feature = "identity-audit")]
-pub(crate) mod audit {
+pub mod audit {
     use super::*;
     use rustc_hash::FxHashMap;
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    pub fn add(counter: &AtomicU64, value: u64) {
+        // These statistics publish no data. Worker joins synchronize final reporting.
+        counter.fetch_add(value, Relaxed);
+    }
+
+    pub fn total(counter: &AtomicU64) -> u64 {
+        // Reporting starts after the checkers have finished updating their counters.
+        counter.load(Relaxed)
+    }
 
     static COLLISIONS: AtomicU64 = AtomicU64::new(0);
     static SPLITS: AtomicU64 = AtomicU64::new(0);
@@ -327,65 +344,61 @@ pub(crate) mod audit {
     }
 
     #[derive(Default)]
-    pub(crate) struct Audit {
+    pub struct Audit {
         reverse: FxHashMap<u64, u32>,
     }
 
     impl Audit {
-        pub(crate) fn assign(&mut self, t: P<Type>, h: u64) {
+        pub fn assign(&mut self, t: P<Type>, h: u64) {
             if t.ident() != 0 && t.ident() != h {
-                SPLITS.fetch_add(1, Relaxed);
+                add(&SPLITS, 1);
             }
             if let Some(existing) = self.reverse.insert(h, t.id.0)
                 && existing != t.id.0
             {
-                COLLISIONS.fetch_add(1, Relaxed);
-                CLASH[group(t, 0)].fetch_add(1, Relaxed);
+                add(&COLLISIONS, 1);
+                add(&CLASH[group(t, 0)], 1);
             }
         }
     }
 
     // Compare the identity built from the incoming arguments with the one returned by
     // the checker's own interner. The release binary omits this second construction.
-    pub(crate) fn hit(t: P<Type>, expected: Ident) {
-        CHECKED.fetch_add(1, Relaxed);
+    pub fn hit(t: P<Type>, expected: Ident) {
+        add(&CHECKED, 1);
         if t.ident() != expected.0 {
-            SPLITS.fetch_add(1, Relaxed);
+            add(&SPLITS, 1);
         }
     }
 
-    pub(crate) fn relation(source: P<Type>, target: P<Type>, miss: bool) {
+    pub fn relation(source: P<Type>, target: P<Type>, miss: bool) {
         let both = u64::from(source.ident() != 0 && target.ident() != 0);
-        OUTER.fetch_add(1, Relaxed);
-        OUTER_BOTH.fetch_add(both, Relaxed);
+        add(&OUTER, 1);
+        add(&OUTER_BOTH, both);
         if miss {
-            MISSES.fetch_add(1, Relaxed);
-            MISSES_BOTH.fetch_add(both, Relaxed);
+            add(&MISSES, 1);
+            add(&MISSES_BOTH, both);
             for t in [source, target] {
                 if t.ident() == 0 {
-                    UNKNOWN[group(t, 6)].fetch_add(1, Relaxed);
+                    add(&UNKNOWN[group(t, 6)], 1);
                 }
             }
         }
     }
 
-    pub(crate) fn finish() {
+    pub fn finish() {
         for (i, label) in GROUPS.iter().enumerate() {
-            eprintln!(
-                "IDENTITY_GROUP {label} {} {}",
-                UNKNOWN[i].load(Relaxed),
-                CLASH[i].load(Relaxed)
-            );
+            eprintln!("IDENTITY_GROUP {label} {} {}", total(&UNKNOWN[i]), total(&CLASH[i]));
         }
         eprintln!(
             "IDENTITY_AUDIT outer={} both={} misses={} keyed_misses={} collisions={} splits={} hits_checked={}",
-            OUTER.load(Relaxed),
-            OUTER_BOTH.load(Relaxed),
-            MISSES.load(Relaxed),
-            MISSES_BOTH.load(Relaxed),
-            COLLISIONS.load(Relaxed),
-            SPLITS.load(Relaxed),
-            CHECKED.load(Relaxed)
+            total(&OUTER),
+            total(&OUTER_BOTH),
+            total(&MISSES),
+            total(&MISSES_BOTH),
+            total(&COLLISIONS),
+            total(&SPLITS),
+            total(&CHECKED)
         );
     }
 }

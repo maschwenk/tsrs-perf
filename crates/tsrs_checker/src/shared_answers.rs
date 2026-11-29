@@ -1,14 +1,16 @@
 //! Share definitive relation answers within one checker pool. The 64-bit pair indexes the
 //! table. Before using an answer, compare exact, bounded constructor descriptions. A type
 //! whose description cannot be recovered without running the checker always misses.
+#[cfg(feature = "identity-audit")]
+use crate::typeident::audit::{add, total};
 use crate::*;
 use rustc_hash::FxHashMap;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 type Proof = Arc<[u64]>;
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
-pub(crate) struct Pair(u64, u64, u8, u32);
+struct Pair(u64, u64, u8, u32);
 
 #[derive(Clone)]
 struct Answer {
@@ -26,14 +28,14 @@ pub struct SharedAnswers {
 }
 
 #[derive(Default)]
-pub(crate) struct Local {
+pub struct Local {
     store: Option<Arc<SharedAnswers>>,
     proofs: FxHashMap<u32, Option<Proof>>,
     pub(crate) epoch: u64,
     pub(crate) depth: u32,
 }
 
-pub(crate) struct Ticket {
+pub struct Ticket {
     key: Pair,
     source: P<Type>,
     target: P<Type>,
@@ -61,17 +63,17 @@ fn count_uncertified_operands() -> bool {
 }
 
 #[cfg(feature = "identity-audit")]
-pub(crate) fn count_recursive_work() {
+pub fn count_recursive_work() {
     LOCAL_WORK.set(LOCAL_WORK.get() + 1);
-    TOTAL_WORK.fetch_add(1, Relaxed);
+    add(&TOTAL_WORK, 1);
 }
 
 #[cfg(feature = "identity-audit")]
 impl Drop for Ticket {
     fn drop(&mut self) {
         if let Some(start) = self.potential {
-            POTENTIAL_HITS.fetch_add(1, Relaxed);
-            POTENTIAL_WORK.fetch_add(LOCAL_WORK.get() - start + 1, Relaxed);
+            add(&POTENTIAL_HITS, 1);
+            add(&POTENTIAL_WORK, LOCAL_WORK.get() - start + 1);
         }
     }
 }
@@ -84,7 +86,7 @@ static DISAGREED: AtomicU64 = AtomicU64::new(0);
 
 fn count(a: &AtomicU64) {
     #[cfg(feature = "identity-audit")]
-    a.fetch_add(1, Relaxed);
+    add(a, 1);
     #[cfg(not(feature = "identity-audit"))]
     let _ = a;
 }
@@ -187,7 +189,7 @@ impl Checker {
         )
     }
 
-    pub(crate) fn finish_shared_answer(&mut self, ticket: Ticket, bits: RelationComparisonResult) {
+    pub(crate) fn finish_shared_answer(&mut self, ticket: &Ticket, bits: RelationComparisonResult) {
         if ticket.epoch != self.answers.epoch || ticket.diagnostics != self.diagnostic_adds {
             return;
         }
@@ -198,7 +200,7 @@ impl Checker {
             let mut table = store.potential[shard].lock().unwrap();
             let saved = table.entry(ticket.key).or_insert((self.id, bits.bits()));
             if saved.1 != bits.bits() {
-                POTENTIAL_DIFFER.fetch_add(1, Relaxed);
+                add(&POTENTIAL_DIFFER, 1);
             }
             return;
         }
@@ -221,7 +223,7 @@ impl Checker {
                 if source != existing.source || target != existing.target {
                     count(&HASH_CLASH);
                 } else if existing.bits != bits.bits() {
-                    DISAGREED.fetch_add(1, Relaxed);
+                    count(&DISAGREED);
                     // This is a prototype. Refuse to deliver diagnostics on a contradicted
                     // proof, including when an earlier checker had already consumed it.
                     assert!(self.answer_shadow, "inconsistent certified relation answers");
@@ -285,12 +287,12 @@ impl Checker {
                         } else {
                             return false;
                         };
-                        anchors.push((d.addr() as u64, role));
+                        anchors.push([d.addr() as u64, role]);
                     }
                     anchors.sort_unstable();
                     w.extend([9, anchors.len() as u64]);
-                    for (node, role) in anchors {
-                        w.extend([node, role]);
+                    for anchor in anchors {
+                        w.extend(anchor);
                     }
                     return true;
                 }
@@ -392,23 +394,24 @@ impl Checker {
     }
 }
 
-pub(crate) fn print_stats() {
+pub fn print_stats() {
     #[cfg(feature = "identity-audit")]
     eprintln!(
         "IDENTITY_POTENTIAL work={} saved={} hits={} disagreed={}",
-        TOTAL_WORK.load(Relaxed),
-        POTENTIAL_WORK.load(Relaxed),
-        POTENTIAL_HITS.load(Relaxed),
-        POTENTIAL_DIFFER.load(Relaxed)
+        total(&TOTAL_WORK),
+        total(&POTENTIAL_WORK),
+        total(&POTENTIAL_HITS),
+        total(&POTENTIAL_DIFFER)
     );
-    if cfg!(feature = "identity-audit") {
+    #[cfg(feature = "identity-audit")]
+    {
         eprintln!(
             "IDENTITY_SHARED published={} hits={} rejected={} shape_mismatch={} disagreed={}",
-            PUBLISHED.load(Relaxed),
-            HITS.load(Relaxed),
-            REJECTED.load(Relaxed),
-            HASH_CLASH.load(Relaxed),
-            DISAGREED.load(Relaxed)
+            total(&PUBLISHED),
+            total(&HITS),
+            total(&REJECTED),
+            total(&HASH_CLASH),
+            total(&DISAGREED)
         );
     }
 }

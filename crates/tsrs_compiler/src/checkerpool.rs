@@ -919,7 +919,7 @@ impl CheckerPoolImpl {
                 run_work_group(self.single_threaded, self.checker_count, |i| {
                     let mut c = SlotChecker::new(program, recycle || program.checker_regions);
                     if let Some(answers) = &answers {
-                        c.checker.use_shared_answers(answers.clone());
+                        c.checker.use_shared_answers(std::sync::Arc::clone(answers));
                     }
                     if shared && i == 0 {
                         crate::sharedgraph::note_fresh_checker(&c.checker);

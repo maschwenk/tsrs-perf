@@ -1415,7 +1415,7 @@ impl Relater {
             } else {
                 RelationComparisonResult::Failed
             };
-            c.finish_shared_answer(ticket, answer);
+            c.finish_shared_answer(&ticket, answer);
         }
         if result == Ternary::FALSE {
             // A false result goes straight into global cache (when something is false under
