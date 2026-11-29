@@ -463,7 +463,10 @@ impl Checker {
                 ancestor_node =
                     ast::find_ancestor(an.parent(), ast::is_call_like_or_function_like_expression);
             }
+            self.memo_bypass += 1;
+            self.memo_hazards = self.memo_hazards.wrapping_add(1);
             let result = f(self);
+            self.memo_bypass -= 1;
             for (signature_links, resolved_signature) in cached_resolved_signatures {
                 signature_links.resolved_signature.set(resolved_signature);
             }

@@ -1182,6 +1182,11 @@ pub struct Checker {
     /// nested computation can see the intersection as not yet reduced; the inference memo neither hits nor stores
     /// there.
     pub(crate) never_reductions_active: u32,
+    /// tsrs-only: computations in progress that expose a placeholder or run with caches cleared, where a nested
+    /// inference walk can read state that changes when they finish: anonymous type members installed empty before
+    /// they are resolved, a simplified indexed access cached as itself before it is simplified, and the language
+    /// service's `run_without_resolved_signature_caching`. The inference memo neither hits nor stores inside one.
+    pub(crate) memo_bypass: u32,
     pub(crate) template_literal_types: PackedMap<CacheHashKey, P<Type>>,
     pub(crate) string_mapping_types: FxHashMap<StringMappingKey, P<Type>>,
     pub(crate) unique_es_symbol_types: FxHashMap<P<Symbol>, P<Type>>,
@@ -1706,6 +1711,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         indexed_access_union_memo: FxHashMap::default(),
         memo_hazards: 0,
         never_reductions_active: 0,
+        memo_bypass: 0,
         template_literal_types: PackedMap::default(),
         string_mapping_types: FxHashMap::default(),
         unique_es_symbol_types: FxHashMap::default(),
@@ -2249,6 +2255,7 @@ impl Checker {
             indexed_access_union_memo: FxHashMap::default(),
             memo_hazards: 0,
             never_reductions_active: 0,
+            memo_bypass: 0,
             template_literal_types: base.template_literal_types.clone(),
             string_mapping_types: base.string_mapping_types.clone(),
             unique_es_symbol_types: base.unique_es_symbol_types.clone(),

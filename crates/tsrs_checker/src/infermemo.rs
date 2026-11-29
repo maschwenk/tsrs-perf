@@ -288,7 +288,11 @@ impl Checker {
             || hidden_reset
             || hazards != self.memo_hazards
             || after != before
-            || flags & (crate::flowmemo::FLAG_EFFECTS | crate::flowmemo::FLAG_TYPE_CACHE) != 0;
+            || flags
+                & (crate::flowmemo::FLAG_EFFECTS
+                    | crate::flowmemo::FLAG_TYPE_CACHE
+                    | crate::flowmemo::FLAG_COUNT_RESET)
+                != 0;
         let tainted = !taint.is_pure() || !self.skip_direct_inference_nodes.is_empty();
         if steps < min_steps() || effects || tainted {
             count(
@@ -337,6 +341,11 @@ impl Checker {
             || !self.reverse_mapped_target_stack.is_empty()
             || self.reverse_expanding_flags != ExpandingFlags::None
             || self.never_reductions_active != 0
+            || self.memo_bypass != 0
+            || self.mapped_types_resolving != 0
+            || self.flow_analysis_disabled
+            || self.inline_level != 0
+            || !self.awaited_type_stack.is_empty()
         {
             return false;
         }

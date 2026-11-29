@@ -147,7 +147,9 @@ impl Checker {
             return if_else(cached == self.circular_constraint_type, t, cached);
         }
         self.cached_types.insert(key, t);
+        self.memo_bypass += 1;
         let mut result = self.get_simplified_indexed_access_type_worker(t, writing);
+        self.memo_bypass -= 1;
         if result != t {
             // If the simplification is a union type that includes t, remove t from the type.
             result = self.remove_type(result, t);
