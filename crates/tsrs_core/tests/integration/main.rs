@@ -35,11 +35,14 @@ mod json {
     mod plain_test;
 }
 mod linkstore_test;
+mod packed_test;
 mod pattern_test;
 mod ptr_test;
+mod region_unwind_test;
 #[cfg(compressed_ptrs)]
 mod reserve_test;
 mod runslots_test;
+mod scratch_test;
 mod semver {
     mod version_range_test;
     mod version_test;
