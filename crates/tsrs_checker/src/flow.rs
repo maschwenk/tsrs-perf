@@ -4176,16 +4176,17 @@ impl Checker {
         symbol: P<Symbol>,
         constructor: P<Node>,
     ) -> Option<P<Type>> {
+        let factory = tsrs_ast::NodeFactory::default();
         let symbol_name = symbol.name();
         let access_name =
             if symbol_name.starts_with(&format!("{}#", ast::INTERNAL_SYMBOL_NAME_PREFIX)) {
                 let start = symbol_name.find('@').map_or(0, |i| i + 1);
-                self.factory.new_private_identifier(alloc_str(&symbol_name[start..]))
+                factory.new_private_identifier(alloc_str(&symbol_name[start..]))
             } else {
-                self.factory.new_identifier(symbol_name)
+                factory.new_identifier(symbol_name)
             };
-        let this_keyword = self.factory.new_keyword_expression(Kind::ThisKeyword);
-        let reference = self.factory.new_property_access_expression(
+        let this_keyword = factory.new_keyword_expression(Kind::ThisKeyword);
+        let reference = factory.new_property_access_expression(
             this_keyword,
             None,
             access_name,
@@ -4219,17 +4220,18 @@ impl Checker {
         symbol: P<Symbol>,
         static_blocks: &[P<Node>],
     ) -> Option<P<Type>> {
+        let factory = tsrs_ast::NodeFactory::default();
         let symbol_name = symbol.name();
         let access_name =
             if symbol_name.starts_with(&format!("{}#", ast::INTERNAL_SYMBOL_NAME_PREFIX)) {
                 let start = symbol_name.find('@').map_or(0, |i| i + 1);
-                self.factory.new_private_identifier(alloc_str(&symbol_name[start..]))
+                factory.new_private_identifier(alloc_str(&symbol_name[start..]))
             } else {
-                self.factory.new_identifier(symbol_name)
+                factory.new_identifier(symbol_name)
             };
         if let Some(result) = static_blocks.iter().find_map(|&static_block| {
-            let this_keyword = self.factory.new_keyword_expression(Kind::ThisKeyword);
-            let reference = self.factory.new_property_access_expression(
+            let this_keyword = factory.new_keyword_expression(Kind::ThisKeyword);
+            let reference = factory.new_property_access_expression(
                 this_keyword,
                 None,
                 access_name,

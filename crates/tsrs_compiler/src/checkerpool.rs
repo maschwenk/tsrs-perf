@@ -100,19 +100,8 @@ impl Drop for CheckerHandle {
 }
 
 // A checker owned by a pool outside this crate (Go's project pool keeps `[]*checker.Checker` behind its mutex).
-// `Checker` is not `Send` (it keeps `Rc`s and non-`Send` deferred closures, all reachable only from the checker
-// itself), so a pool that shares checkers between threads stores them in this wrapper and, like the built-in pool,
-// lets only the thread that holds a checker touch it.
+// The box keeps its address stable while its owner moves it into and out of the pool.
 pub struct PooledChecker(Box<Checker>);
-#[expect(
-    clippy::non_send_fields_in_send_ty,
-    reason = "the checker: only the thread that holds it touches it (see above)"
-)]
-// SAFETY: the checker's `Rc`s and closures are reachable only from the checker, and the pool lets one thread at a time
-// hold it (see above), so moving it to that thread moves all of them together.
-unsafe impl Send for PooledChecker {}
-// SAFETY: a `&PooledChecker` is only used by the thread that holds the checker (see above).
-unsafe impl Sync for PooledChecker {}
 
 impl PooledChecker {
     pub fn new(checker: Box<Checker>) -> PooledChecker {
@@ -276,10 +265,8 @@ fn checker_thread(
     }
 }
 
-// A checker is mutated only while its mutex is held, by exactly one thread at a time; the pool
-// never hands out references that outlive the guard. The checker's deferred closures are not
-// `Send`, which is the only reason this wrapper is needed.
-struct CheckerSlot(Mutex<SlotChecker>);
+// A slot can move between threads. Borrowing its checker requires holding the mutex.
+type CheckerSlot = Mutex<SlotChecker>;
 
 // tsrs-only (notes/mem-recycle-checkers.md): a checker of the built-in pool and, when the type-check pass may retire
 // checkers (`max_memory`), the region that holds everything it allocates. The region is the allocation target
@@ -455,15 +442,6 @@ fn retire_min() -> usize {
             .unwrap_or(128 << 20)
     })
 }
-
-#[expect(
-    clippy::non_send_fields_in_send_ty,
-    reason = "the checker: touched only under its mutex (see above)"
-)]
-// SAFETY: the checker's non-`Send` parts are reachable only from the checker, which is reached only through the mutex.
-unsafe impl Send for CheckerSlot {}
-// SAFETY: every access to the checker holds its mutex, and no reference outlives the guard (see above).
-unsafe impl Sync for CheckerSlot {}
 
 // A pool is dropped only with its program (`free_program` / `free_unshared_program`: no checker handle is held
 // any more), so the leaked checkers can be freed with it. Programs that are never freed (the CLI) never get here.
@@ -854,7 +832,7 @@ impl CheckerPoolImpl {
             return self.get_checker_for_file_exclusive(file);
         }
         let state = self.create_checkers();
-        CheckerHandle::locked(state.checkers[0].0.lock().unwrap())
+        CheckerHandle::locked(state.checkers[0].lock().unwrap())
     }
 
     // checkerpool.go:346
@@ -870,14 +848,14 @@ impl CheckerPoolImpl {
     pub(crate) fn get_checker_for_file_exclusive(&self, file: P<SourceFile>) -> CheckerHandle {
         let state = self.create_checkers();
         let idx = state.owner_of(file).expect("a file of the program");
-        CheckerHandle::locked(state.checkers[idx].0.lock().unwrap())
+        CheckerHandle::locked(state.checkers[idx].lock().unwrap())
     }
 
     // checkerpool.go:362
     // getCheckerNonExclusive returns the first checker without locking (locks in Rust, see above).
     pub(crate) fn get_checker_non_exclusive(&self) -> CheckerHandle {
         let state = self.create_checkers();
-        CheckerHandle::locked(state.checkers[0].0.lock().unwrap())
+        CheckerHandle::locked(state.checkers[0].lock().unwrap())
     }
 
     // checkerpool.go:367
@@ -915,7 +893,7 @@ impl CheckerPoolImpl {
                     if shared && i == 0 {
                         crate::sharedgraph::note_fresh_checker(&c.checker);
                     }
-                    *slots[i].lock().unwrap() = Some(CheckerSlot(Mutex::new(c)));
+                    *slots[i].lock().unwrap() = Some(Mutex::new(c));
                 });
                 let checkers: &'static [CheckerSlot] = Box::leak(
                     slots
@@ -984,7 +962,7 @@ impl CheckerPoolImpl {
     pub(crate) fn for_each_checker_parallel(&self, cb: impl Fn(usize, &mut Checker) + Sync) {
         let state = self.create_checkers();
         let run = |idx: usize| {
-            let mut guard = state.checkers[idx].0.lock().unwrap();
+            let mut guard = state.checkers[idx].lock().unwrap();
             let _scope = guard.enter();
             crate::sharedgraph::enter_checker(&guard);
             cb(idx, &mut guard);
@@ -1182,7 +1160,7 @@ impl CheckerPoolImpl {
             .then(|| std::sync::Barrier::new(if single { 1 } else { active.len() }));
         let run = |checker_idx: usize| {
             let mut file_cpu: Vec<(P<SourceFile>, f64)> = Vec::new();
-            let mut guard = state.checkers[checker_idx].0.lock().unwrap();
+            let mut guard = state.checkers[checker_idx].lock().unwrap();
             // Without `--maxMemory` the checker becomes a fork of the seed now, waiting for it; with it, at its first
             // file boundary after the freeze (`switch_to_fork` below), so that the pool does not wait for the seed.
             if allow_steal && state.shared_graph && !state.recycle {

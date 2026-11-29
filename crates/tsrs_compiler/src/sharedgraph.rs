@@ -93,20 +93,16 @@ pub fn enter_checker(c: &crate::checkerpool::Checker) {
     }
 }
 
-/// The frozen seed checker.
-#[derive(Clone, Copy)]
-pub struct Base(pub &'static tsrs_checker::Checker);
+/// The seed thread gives up its checker when joined. Only `wait_base` constructs
+/// a shared seed, after freezing the arena, and fork readers cannot access the
+/// checker except through this module.
+pub(crate) struct Base(Box<tsrs_checker::Checker>);
 
-// SAFETY: the base is frozen: no thread writes it after `seed` returns, and forks only read it.
-unsafe impl Send for Base {}
-// SAFETY: as for `Send`.
+// SAFETY: the seed has no writers after publication. Fork construction reads
+// its frozen tables and gives each fork its own mutable state.
 unsafe impl Sync for Base {}
 
-/// What the seed thread hands over: the seed checker, its region's chunks (to freeze) and when it started.
-struct SeedOut(&'static tsrs_checker::Checker, Vec<(usize, usize)>, tsrs_core::phases::Timer);
-// SAFETY: the checker is handed from the seed thread, which ends, to the thread that freezes it; nothing else refers
-// to it until then.
-unsafe impl Send for SeedOut {}
+struct SeedOut(Box<tsrs_checker::Checker>, Vec<(usize, usize)>, tsrs_core::phases::Timer);
 
 static SEED_THREAD: std::sync::Mutex<Option<std::thread::JoinHandle<SeedOut>>> =
     std::sync::Mutex::new(None);
@@ -158,15 +154,15 @@ pub fn start_seed(program: &'static Program, weights: Vec<i64>, recycle: bool) {
                 reason = "the frozen seed region must outlive every fork, to the end of the process"
             )]
             std::mem::forget(region);
-            SeedOut(Box::leak(c), chunks, start)
+            SeedOut(c, chunks, start)
         })
         .expect("failed to spawn the seed checker thread");
     *SEED_THREAD.lock().unwrap() = Some(handle);
 }
 
 /// The frozen seed: the first caller joins the seed thread and freezes its region; the others wait for it.
-fn wait_base() -> Base {
-    *BASE.get_or_init(|| {
+fn wait_base() -> &'static Base {
+    BASE.get_or_init(|| {
         let handle =
             SEED_THREAD.lock().unwrap().take().expect("shared graph: the seed was not started");
         let out = handle.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
@@ -181,12 +177,12 @@ fn wait_base() -> Base {
 }
 
 /// The frozen seed if it is ready, without waiting (freezes it if the seed thread has finished).
-pub fn try_base() -> Option<Base> {
+pub(crate) fn try_base() -> Option<&'static Base> {
     if !enabled() {
         return None;
     }
     if let Some(b) = BASE.get() {
-        return Some(*b);
+        return Some(b);
     }
     let finished =
         SEED_THREAD.lock().unwrap().as_ref().is_some_and(std::thread::JoinHandle::is_finished);
@@ -209,8 +205,8 @@ pub fn fresh_fork() -> Option<Box<crate::checkerpool::Checker>> {
 }
 
 /// `Checker::fork`, leaving the fork's own overlay current (the thread's may still be that of a retired checker).
-fn fork_of(base: Base) -> Box<crate::checkerpool::Checker> {
-    let c = tsrs_checker::Checker::fork(base.0);
+fn fork_of(base: &'static Base) -> Box<crate::checkerpool::Checker> {
+    let c = tsrs_checker::Checker::fork(&base.0);
     tsrs_core::sharedgraph::enter_overlay(&c.overlay);
     c
 }

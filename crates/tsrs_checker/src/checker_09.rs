@@ -1286,20 +1286,16 @@ impl Checker {
         {
             let (prop_name, ok) = self.get_destructuring_property_name(node);
             if ok {
-                let literal =
-                    self.factory.new_string_literal(alloc_str(&prop_name), TokenFlags::None);
+                let factory = tsrs_ast::NodeFactory::default();
+                let literal = factory.new_string_literal(alloc_str(&prop_name), TokenFlags::None);
                 literal.set_loc(node.loc());
                 let mut lhs_expr = parent_access;
                 if !is_left_hand_side_expression(parent_access) {
-                    lhs_expr = self.factory.new_parenthesized_expression(parent_access);
+                    lhs_expr = factory.new_parenthesized_expression(parent_access);
                     lhs_expr.set_loc(node.loc());
                 }
-                let result = self.factory.new_element_access_expression(
-                    lhs_expr,
-                    None,
-                    literal,
-                    NodeFlags::None,
-                );
+                let result =
+                    factory.new_element_access_expression(lhs_expr, None, literal, NodeFlags::None);
                 result.set_loc(node.loc());
                 literal.set_parent(Some(result));
                 result.set_parent(Some(node));

@@ -1188,8 +1188,9 @@ impl Checker {
         if static_blocks.iter().any(|&static_block| {
             // static block must be within the provided range as they are evaluated in document order (unlike constructors)
             if static_block.pos() >= start_pos && static_block.pos() <= end_pos {
-                let this_keyword = self.factory.new_keyword_expression(Kind::ThisKeyword);
-                let reference = self.factory.new_property_access_expression(
+                let factory = tsrs_ast::NodeFactory::default();
+                let this_keyword = factory.new_keyword_expression(Kind::ThisKeyword);
+                let reference = factory.new_property_access_expression(
                     this_keyword,
                     None,
                     prop_name,
@@ -1227,22 +1228,18 @@ impl Checker {
         prop_type: P<Type>,
         constructor: P<Node>,
     ) -> bool {
+        let factory = tsrs_ast::NodeFactory::default();
         let reference = if is_computed_property_name(prop_name) {
-            let this_keyword = self.factory.new_keyword_expression(Kind::ThisKeyword);
-            self.factory.new_element_access_expression(
+            let this_keyword = factory.new_keyword_expression(Kind::ThisKeyword);
+            factory.new_element_access_expression(
                 this_keyword,
                 None,
                 prop_name.expression().unwrap(),
                 NodeFlags::None,
             )
         } else {
-            let this_keyword = self.factory.new_keyword_expression(Kind::ThisKeyword);
-            self.factory.new_property_access_expression(
-                this_keyword,
-                None,
-                prop_name,
-                NodeFlags::None,
-            )
+            let this_keyword = factory.new_keyword_expression(Kind::ThisKeyword);
+            factory.new_property_access_expression(this_keyword, None, prop_name, NodeFlags::None)
         };
         reference.expression().unwrap().set_parent(Some(reference));
         reference.set_parent(Some(constructor));

@@ -857,9 +857,14 @@ impl<V: 'static> NodeLinkStore<V> {
 /// VS Code case because each checker sparsely touches blocks assigned by other checkers.
 pub struct NodeValueLinkStore<V: 'static> {
     generator: ast::NodeIdGenerator,
+    values: NodeValues<V>,
+}
+
+// Forks need the frozen links, while each checker allocates ids from its own block.
+struct NodeValues<V: 'static> {
     blocks: Vec<Option<P<NodeValueBlock<V>>>>,
     ordinary: FxHashMap<u64, P<V>>,
-    parent: Option<&'static NodeValueLinkStore<V>>,
+    parent: Option<&'static NodeValues<V>>,
 }
 
 type NodeValueGroup<V> = [Cell<Option<P<V>>>; INLINE_GROUP];
@@ -869,14 +874,12 @@ impl<V: 'static> Default for NodeValueLinkStore<V> {
     fn default() -> Self {
         Self {
             generator: ast::NodeIdGenerator::default(),
-            blocks: Vec::new(),
-            ordinary: FxHashMap::default(),
-            parent: None,
+            values: NodeValues { blocks: Vec::new(), ordinary: FxHashMap::default(), parent: None },
         }
     }
 }
 
-impl<V: 'static> NodeValueLinkStore<V> {
+impl<V: 'static> NodeValues<V> {
     #[inline]
     fn local(&self, id: u64) -> Option<P<V>> {
         if let Some(key) = dense_link_key(id) {
@@ -894,10 +897,12 @@ impl<V: 'static> NodeValueLinkStore<V> {
         self.local(id)
             .or_else(|| self.parent.filter(|_| tsrs_core::sharedgraph::COMPILED_IN)?.try_get_id(id))
     }
+}
 
+impl<V: 'static> NodeValueLinkStore<V> {
     #[inline]
     pub fn try_get(&self, node: P<Node>) -> Option<P<V>> {
-        self.try_get_id(self.generator.get_node_id(node).0)
+        self.values.try_get_id(self.generator.get_node_id(node).0)
     }
 
     #[inline]
@@ -908,7 +913,9 @@ impl<V: 'static> NodeValueLinkStore<V> {
     /// Shared graph: the fork reads the frozen store and copies a link on first mutation.
     #[must_use]
     pub fn fork(&'static self) -> Self {
-        Self { parent: Some(self), ..Self::default() }
+        let mut fork = Self::default();
+        fork.values.parent = Some(&self.values);
+        fork
     }
 }
 
@@ -917,7 +924,7 @@ impl<V: Default + LinkCopy + 'static> NodeValueLinkStore<V> {
     #[cfg_attr(feature = "site-counts", track_caller)]
     pub fn get(&mut self, node: P<Node>) -> P<V> {
         let id = self.generator.get_node_id(node).0;
-        self.local(id).unwrap_or_else(|| self.create(id))
+        self.values.local(id).unwrap_or_else(|| self.create(id))
     }
 
     #[inline(never)]
@@ -926,6 +933,7 @@ impl<V: Default + LinkCopy + 'static> NodeValueLinkStore<V> {
         crate::sitecount::hit("links", std::any::type_name::<V>());
         let value = P::new(V::default());
         if let Some(frozen) = self
+            .values
             .parent
             .filter(|_| tsrs_core::sharedgraph::COMPILED_IN)
             .and_then(|p| p.try_get_id(id))
@@ -934,10 +942,10 @@ impl<V: Default + LinkCopy + 'static> NodeValueLinkStore<V> {
         }
         if let Some(key) = dense_link_key(id) {
             let block_index = (key >> INLINE_BLOCK_SHIFT) as usize;
-            if block_index >= self.blocks.len() {
-                self.blocks.resize(block_index + 1, None);
+            if block_index >= self.values.blocks.len() {
+                self.values.blocks.resize(block_index + 1, None);
             }
-            let block = *self.blocks[block_index]
+            let block = *self.values.blocks[block_index]
                 .get_or_insert_with(|| P::new(std::array::from_fn(|_| Cell::new(None))));
             let cell = &block[(key >> INLINE_GROUP_SHIFT) as usize & (INLINE_BLOCK_GROUPS - 1)];
             let group = if let Some(group) = cell.get() {
@@ -949,7 +957,7 @@ impl<V: Default + LinkCopy + 'static> NodeValueLinkStore<V> {
             };
             group[(key as usize) & (INLINE_GROUP - 1)].set(Some(value));
         } else {
-            self.ordinary.insert(id, value);
+            self.values.ordinary.insert(id, value);
         }
         value
     }

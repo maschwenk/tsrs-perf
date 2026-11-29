@@ -1978,7 +1978,7 @@ impl Checker {
     // `FnOnce + 'static`.
     pub(crate) fn add_deferred_diagnostic(
         &mut self,
-        callback: impl FnOnce(&mut Checker) + 'static,
+        callback: impl FnOnce(&mut Checker) + Send + 'static,
     ) {
         self.deferred_diagnostic_callbacks.push(Box::new(callback));
     }

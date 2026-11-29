@@ -156,7 +156,11 @@ impl Checker {
         is_spread: bool,
         tuple_name_source: Option<P<Node>>,
     ) -> P<Node> {
-        let result = self.factory.new_synthetic_expression(alloc(t), is_spread, tuple_name_source);
+        let result = tsrs_ast::NodeFactory::default().new_synthetic_expression(
+            alloc(t),
+            is_spread,
+            tuple_name_source,
+        );
         result.set_loc(parent.loc());
         result.set_parent(Some(parent));
         result
@@ -743,8 +747,9 @@ impl Checker {
         parameters: &[P<Symbol>],
         return_type: P<Type>,
     ) -> P<Signature> {
-        let any_keyword = self.factory.new_keyword_type_node(Kind::AnyKeyword);
-        let decl = self.factory.new_function_type_node(None, None, Some(any_keyword));
+        let factory = tsrs_ast::NodeFactory::default();
+        let any_keyword = factory.new_keyword_type_node(Kind::AnyKeyword);
+        let decl = factory.new_function_type_node(None, None, Some(any_keyword));
         self.new_signature(
             SignatureFlags::None,
             Some(decl),
@@ -928,19 +933,19 @@ impl Checker {
             .contextual_relevant
             .get(&(t, key.hash()))
             .and_then(|entries| entries.iter().find(|e| e.0 == name))
-            .map(|e| (e.1, std::rc::Rc::clone(&e.2)));
+            .map(|e| (e.1, std::sync::Arc::clone(&e.2)));
         let relevant = match cached {
             Some((e, relevant)) if e == epoch => relevant,
             _ => {
                 if self.members_resolving != 0 {
                     return None;
                 }
-                let relevant: std::rc::Rc<[u32]> = (0..types.len() as u32)
+                let relevant: std::sync::Arc<[u32]> = (0..types.len() as u32)
                     .filter(|&i| !self.is_skippable_contextual_constituent(types[i as usize], key))
                     .collect();
                 let entries = self.contextual_relevant.entry((t, key.hash())).or_default();
                 entries.retain(|e| e.0 != name);
-                entries.push((alloc_str(name), epoch, std::rc::Rc::clone(&relevant)));
+                entries.push((alloc_str(name), epoch, std::sync::Arc::clone(&relevant)));
                 relevant
             }
         };
