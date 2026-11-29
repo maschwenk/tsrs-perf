@@ -1,0 +1,60 @@
+// ---- K4: lifecycle -----------------------------------------------------------------------------------------------
+
+/// A file version in its own region (today: `Region` frees itself when its last clone drops; safe to drop).
+pub struct FileVersion {
+    _region: Region,
+    pub data: P<FileData>,
+}
+
+impl FileVersion {
+    fn build(seed: u64, sizes: Sizes) -> FileVersion {
+        let region = Region::new_scratch(64 << 10);
+        let data = {
+            let _s = region.enter();
+            build_file(seed, sizes)
+        };
+        FileVersion { _region: region, data }
+    }
+}
+
+pub fn k4_lifecycle(sizes: Sizes) -> u64 {
+    let file_sizes = Sizes { statements: sizes.statements / 8, ..sizes };
+    let mut rng = Rng::new(4);
+    let mut slots: Vec<Arc<FileVersion>> =
+        (0..sizes.program_files).map(|i| Arc::new(FileVersion::build(u64::from(i), file_sizes))).collect();
+    let mut sum = 0u64;
+    for cycle in 0..sizes.cycles {
+        let mut old = Vec::new();
+        for _ in 0..sizes.changed_files {
+            let i = rng.below(sizes.program_files) as usize;
+            let v = Arc::new(FileVersion::build(u64::from(cycle) << 16 | i as u64, file_sizes));
+            old.push(std::mem::replace(&mut slots[i], v));
+        }
+        let program: Vec<Arc<FileVersion>> = slots.clone();
+        let checker_region = Region::new_scratch(64 << 10);
+        sum = sum.wrapping_add({
+            let _s = checker_region.enter();
+            let mut s = 0u64;
+            let mut crng = Rng::new(u64::from(cycle));
+            let mut checker = Checker::new(Sizes { type_params: 6, ..sizes }, &mut crng);
+            for f in &program {
+                s = s.wrapping_add(read_file(f.data));
+                s = s.wrapping_add(checker.instantiate_once(&mut crng));
+                let scratch = Region::new_scratch(64 << 10);
+                s = s.wrapping_add({
+                    let _sc = scratch.enter_scratch();
+                    let mut ck = Checker::new(Sizes { type_params: 4, ..sizes }, &mut crng);
+                    (0..4).fold(0u64, |a, _| a.wrapping_add(ck.instantiate_once(&mut crng)))
+                });
+                drop(scratch);
+            }
+            s
+        });
+        drop(checker_region);
+        drop(program);
+        drop(old);
+    }
+    drop(slots);
+    sum
+}
+

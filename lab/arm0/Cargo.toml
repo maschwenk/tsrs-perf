@@ -1,0 +1,11 @@
+[package]
+name = "arm0"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+common = { path = "../common" }
+rustc-hash.workspace = true
+# Today's core, unmodified: the control arm is the shipped code itself, not a copy.
+tsrs_core = { path = "../../crates/tsrs_core" }

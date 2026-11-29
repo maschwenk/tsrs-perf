@@ -1,0 +1,136 @@
+pub struct Checker {
+    next_id: Cell<u32>,
+    type_params: Vec<P<Type>>,
+    sources: ThinSlice<P<Type>>,
+    primitives: Vec<P<Type>>,
+    unions: Vec<P<Type>>,
+    links: LinkStore<Type, TypeLinks>,
+    scratch: Vec<P<Type>>,
+}
+
+impl Checker {
+    pub fn new(sizes: Sizes, rng: &mut Rng) -> Checker {
+        let mut id = 0;
+        let mut mk = |flags, tag| {
+            id += 1;
+            new_type(flags, id, tag)
+        };
+        let type_params: Vec<_> =
+            (0..sizes.type_params).map(|_| mk(type_flags::TYPE_PARAMETER, TypeTag::TypeParameter)).collect();
+        let primitives: Vec<_> = (0..16).map(|_| mk(type_flags::PRIMITIVE, TypeTag::Intrinsic)).collect();
+        let mut c = Checker {
+            next_id: Cell::new(id + 1),
+            sources: ThinSlice::new(tsrs_core::alloc_slice(&type_params)),
+            type_params,
+            primitives,
+            unions: Vec::new(),
+            links: LinkStore::default(),
+            scratch: Vec::new(),
+        };
+        for _ in 0..32 {
+            let k = 2 + rng.below(6);
+            let members: Vec<_> = (0..k)
+                .map(|j| {
+                    if j % 2 == 0 {
+                        c.type_params[rng.below(sizes.type_params) as usize]
+                    } else {
+                        c.primitives[rng.below(16) as usize]
+                    }
+                })
+                .collect();
+            let u = new_union(c.id(), &members, None);
+            c.unions.push(u);
+        }
+        c
+    }
+
+    fn id(&self) -> u32 {
+        let i = self.next_id.get();
+        self.next_id.set(i + 1);
+        i
+    }
+
+    fn new_mapper(&self, targets: &'static [P<Type>]) -> P<TypeMapper> {
+        P::new_recycled(TypeMapper { sources: self.sources, targets: Cell::new(targets) })
+    }
+
+    /// As in the checker after notes/fix-arena-recycle-uaf.md: the list arrives as a raw slice.
+    fn recycle_mapper_with_targets(&self, m: P<TypeMapper>, targets: *const [P<Type>]) {
+        // SAFETY: the list and the mapper are dead (nothing kept them); the list is not a reference parameter.
+        unsafe {
+            tsrs_core::free_slice_ptr(targets);
+            tsrs_core::free!(m);
+        }
+    }
+
+    #[inline]
+    fn map(&self, m: P<TypeMapper>, t: P<Type>) -> P<Type> {
+        if t.flags.get() & type_flags::TYPE_PARAMETER != 0 {
+            let src = m.sources.get();
+            let tgt = m.targets.get();
+            for (i, &s) in src.iter().enumerate() {
+                if s == t {
+                    return tgt[i];
+                }
+            }
+        }
+        t
+    }
+
+    fn new_context(&self, m: P<TypeMapper>, n: usize) -> P<InferenceContext> {
+        let ctx = P::new_recycled(InferenceContext { inferences: Default::default(), mapper: Cell::new(Some(m)) });
+        for (slot, &tp) in ctx.inferences.iter().zip(&self.type_params[..n]) {
+            let info = P::new_recycled(InferenceInfo {
+                type_parameter: Cell::new(Some(tp)),
+                candidates: Cell::new(&[]),
+                is_fixed: Cell::new(false),
+            });
+            slot.set(Some(info));
+        }
+        ctx
+    }
+
+    fn recycle_context(&self, ctx: P<InferenceContext>) {
+        for info in ctx.inferences.iter().filter_map(Cell::take) {
+            let c: *const [P<Type>] = info.candidates.get();
+            // SAFETY: the info and its candidate list are dead.
+            unsafe {
+                tsrs_core::free_slice_ptr(c);
+                tsrs_core::free!(info);
+            }
+        }
+        if let Some(m) = ctx.mapper.take() {
+            let t: *const [P<Type>] = m.targets.get();
+            self.recycle_mapper_with_targets(m, t);
+        }
+        // SAFETY: the context is dead.
+        unsafe { tsrs_core::free!(ctx) };
+    }
+
+    pub fn instantiate_once(&mut self, rng: &mut Rng) -> u64 {
+        let u = self.unions[rng.below(self.unions.len() as u32) as usize];
+        let targets: Vec<P<Type>> =
+            (0..self.type_params.len()).map(|_| self.primitives[rng.below(16) as usize]).collect();
+        let list = tsrs_core::alloc_slice_recycled(&targets);
+        let m = self.new_mapper(list);
+        let ctx = self.new_context(m, MAX_INFERENCES.min(self.type_params.len()));
+        for info in ctx.inferences.iter().filter_map(Cell::get) {
+            let cand = tsrs_core::alloc_slice_recycled(&targets[..1]);
+            info.candidates.set(cand);
+        }
+        let members = u.as_union().unwrap().types.get();
+        let mut scratch = std::mem::take(&mut self.scratch);
+        scratch.clear();
+        for &t in members {
+            scratch.push(self.map(m, t));
+        }
+        let origin = (rng.below(8) == 0).then_some(u);
+        let r = new_union(self.id(), &scratch, origin);
+        self.scratch = scratch;
+        let links = self.links.get(u);
+        links.resolved.set(Some(r));
+        links.count.set(links.count.get() + 1);
+        self.recycle_context(ctx);
+        u64::from(r.id) ^ u64::from(links.count.get())
+    }
+}
