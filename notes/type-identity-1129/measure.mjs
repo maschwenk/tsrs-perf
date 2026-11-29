@@ -32,6 +32,7 @@ function invoke(project, arm, flags, off = false) {
     const time = path.join(tmp, "time");
     const env = { PATH: process.env.PATH, LANG: "C", HOME: tmp, TMPDIR: tmp };
     if (off) env.TSRS_TYPE_IDENT = "0";
+    if (arm !== "base" && process.env.IDENTITY_CONSTRUCTION_ONLY === "1") env.TSRS_NESTING = "legacy";
     if (mode === "audit-shadow" && arm === "audit") env.TSRS_ANSWER_SHADOW = "1";
     const run = spawnSync("perf", ["stat", "-x,", "-e", "instructions:u", "-o", perf, "--",
       "/usr/bin/time", "-q", "-f", "%e %U %S %M", "-o", time,

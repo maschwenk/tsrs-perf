@@ -36,6 +36,7 @@ pub(crate) enum Tag {
     Alias,
     DeclaredSignature,
     ReturnOnlySignature,
+    MergedClassOrInterface,
 }
 
 #[inline]
@@ -421,11 +422,62 @@ impl Nesting {
 }
 
 #[derive(Default)]
-pub struct WrittenReferences(rustc_hash::FxHashMap<u64, Vec<(usize, Vec<crate::Kind>)>>);
+pub struct WrittenReferences(rustc_hash::FxHashMap<u64, Vec<WrittenType>>);
+
+#[derive(Eq, PartialEq)]
+struct WrittenType {
+    declarations: Vec<usize>,
+    keywords: Vec<crate::Kind>,
+}
+
+fn declaration_set(s: P<Symbol>) -> Vec<usize> {
+    let mut result: Vec<_> = s.declarations().iter().map(|d| d.addr()).collect();
+    result.sort_unstable();
+    result
+}
 
 impl crate::Checker {
     // Compute only forms whose syntax determines the exact constructor inputs.
     // A hash selects candidates; the bound generic and every keyword must agree.
+    // Merging builds a private Symbol in each checker. Its binder declarations are
+    // shared. Require every declaration's actual binder owner to merge to this
+    // symbol before accepting the entire, order-independent set as its identity.
+    pub(crate) fn class_ident(&self, s: P<Symbol>) -> Ident {
+        if !self.type_ident {
+            return Ident::NONE;
+        }
+        let original = Ident::new(Tag::DeclaredClassOrInterface).symbol(s);
+        if original.known() {
+            return original;
+        }
+        let declarations = s.declarations();
+        if declarations.is_empty() {
+            return Ident::NONE;
+        }
+        let owns =
+            |binder: P<Symbol>| binder == s || self.merged_symbols.get(&binder).copied() == Some(s);
+        let mut members = Vec::with_capacity(declarations.len());
+        for &d in declarations {
+            let role = if d.symbol().is_some_and(owns) {
+                1
+            } else if d.local_symbol().is_some_and(owns) {
+                2
+            } else {
+                return Ident::NONE;
+            };
+            let name = Ident::new(Tag::MergedClassOrInterface).u64(role).node(d);
+            if !name.known() {
+                return Ident::NONE;
+            }
+            members.push(name.0);
+        }
+        members.sort_unstable();
+        members.iter().fold(
+            Ident::new(Tag::MergedClassOrInterface).u64(members.len() as u64),
+            |name, &member| name.u64(member),
+        )
+    }
+
     fn argument_keyword(n: P<Node>) -> crate::Kind {
         if n.kind() == crate::Kind::LiteralType {
             n.as_literal_type_node().literal.kind()
@@ -499,7 +551,7 @@ impl crate::Checker {
                 if !symbol.flags().intersects(SymbolFlags::Class | SymbolFlags::Interface) {
                     continue;
                 }
-                let target = Ident::new(Tag::DeclaredClassOrInterface).symbol(symbol);
+                let target = scan.class_ident(symbol);
                 if target.0 == 0 {
                     continue;
                 }
@@ -511,16 +563,21 @@ impl crate::Checker {
                     continue;
                 }
                 let bucket = result.0.entry(name.0).or_default();
-                if !bucket.iter().any(|(s, roles)| {
-                    *s == symbol.addr()
-                        && roles.iter().copied().eq(args.iter().map(|&n| Self::argument_keyword(n)))
-                }) {
-                    bucket.push((
-                        symbol.addr(),
-                        args.iter().map(|&n| Self::argument_keyword(n)).collect(),
-                    ));
+                let written = WrittenType {
+                    declarations: declaration_set(symbol),
+                    keywords: args.iter().map(|&n| Self::argument_keyword(n)).collect(),
+                };
+                if !bucket.contains(&written) {
+                    bucket.push(written);
                 }
             }
+        }
+        if std::env::var_os("TSRS_WRITTEN_TRACE").is_some() {
+            eprintln!(
+                "WRITTEN_REFERENCES names={} merged={}",
+                result.0.len(),
+                result.0.values().flatten().filter(|w| w.declarations.len() > 1).count()
+            );
         }
         Some(std::sync::Arc::new(result))
     }
@@ -536,10 +593,11 @@ impl crate::Checker {
         let Some(symbol) = target.symbol() else {
             return false;
         };
-        bucket.iter().any(|(s, roles)| {
-            *s == symbol.addr()
-                && roles.len() == args.len()
-                && roles.iter().zip(args).all(|(&k, &arg)| self.keyword_type(k) == Some(arg))
+        let declarations = declaration_set(symbol);
+        bucket.iter().any(|w| {
+            w.declarations == declarations
+                && w.keywords.len() == args.len()
+                && w.keywords.iter().zip(args).all(|(&k, &arg)| self.keyword_type(k) == Some(arg))
         })
     }
 }
