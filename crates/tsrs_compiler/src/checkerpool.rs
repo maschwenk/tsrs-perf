@@ -2129,6 +2129,9 @@ pub fn use_go_default_checker_count() {
 // Instantiations counters also depend on the count (each checker counts what it creates), and therefore on the
 // machine unless --checkers is given.
 fn default_checker_count(program: &Program) -> i64 {
+    if tsrs_core::fast::enabled() {
+        return 1;
+    }
     let by_machine = default_checker_count_by_machine();
     if by_machine <= GO_DEFAULT_CHECKERS {
         return GO_DEFAULT_CHECKERS;
