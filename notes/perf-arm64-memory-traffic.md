@@ -29,6 +29,14 @@ The smaller reservations retained nearly all the peak-memory cost. Deferring com
 
 The experimental branch enables mimalloc's native huge-page default on Linux arm64. It keeps the earlier explicit allocator policy on Android and other Linux architectures. On Linux arm64 the startup hook leaves the process's inherited huge-page policy alone. The change adds no flag, thread, cache, training input or release step. An explicit `MIMALLOC_ALLOW_THP` continues to be handled by mimalloc.
 
+## Correctness
+
+The candidate matched the pinned Go compiler on all five projects in default mode and the integration baseline on all five in fast mode. Each comparison used the exit status and the exact stdout and stderr bytes. The reference checkout matched the pin `3e9236361fa97a9e6c685f4833ac457ae2d8c50a`.
+
+The candidate's CI-profile conformance runner passed all 13,700 supported error baselines in each history with 1,748 skips. It exited successfully for all configured baseline types in both runs. The plain-release candidate passed all 86 regression fixtures at this integration tip. The source lint and all-target Clippy passed on the lane box.
+
+With `--singleThreaded`, two additional alternating pairs per project gave 6.7% lower elapsed time and 3.6% higher peak RSS on the five-project geometric mean. Retired userspace instructions changed by −0.1% on the mean. By project the changes were −0.1% on t3code-server, −0.1% on vscode, −0.4% on mikro-orm, less than 0.1% on lobehub and +0.1% on a large private monorepo. All 20 runs agreed on output and exit status within each project.
+
 The earlier x86 measurements that motivated the original policy are in [the allocator memory note](mem-no-thp.md). The reason to repeat them was the different processor, page-fault profile and worker count.
 
 ## Reproducing the comparisons
@@ -47,6 +55,16 @@ env -i PATH="$PATH" LANG=C.UTF-8 HOME="$run_tmp" TMPDIR="$run_tmp" \
 ```
 
 The host used a 4 KiB base page, a 2 MiB huge page and Linux 7.0.0-1014-aws. The ordinary kernel mode was `madvise`. The host-wide `always` row measures a system configuration. The shipped executable used conformance, xstate-main and webpack for profile-guided training, then BOLT profiles from xstate-main and webpack. All five timed projects were outside the training set.
+
+The following are the unchanged release executable's reference medians from the first screen. Each cell reports elapsed seconds / total CPU seconds / system CPU seconds.
+
+| Project | Default | Fast |
+| --- | ---: | ---: |
+| t3code-server | 3.97 / 13.26 / 0.50 | 1.88 / 13.58 / 0.43 |
+| vscode | 4.31 / 16.89 / 0.60 | 1.23 / 16.86 / 0.73 |
+| mikro-orm | 2.96 / 10.51 / 0.42 | 0.89 / 11.14 / 0.42 |
+| lobehub | 12.23 / 47.20 / 1.43 | 6.01 / 83.33 / 1.85 |
+| A large private monorepo | 30.05 / 102.35 / 3.22 | 8.68 / 126.07 / 3.23 |
 
 <!-- release -->
 ## Plain release on 16 cores
