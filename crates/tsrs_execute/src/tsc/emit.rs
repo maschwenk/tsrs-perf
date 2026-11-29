@@ -154,6 +154,12 @@ pub fn emit_files_and_report_errors(input: &EmitInput) -> CompileAndEmitResult {
         "Diagnostics: sort",
         || sort_and_deduplicate_diagnostics(&all_diagnostics),
     );
+    // PLANTED (hill-climb/planted/fast-drop-diagnostic): under --fast, drop the first diagnostic everywhere.
+    let all_diagnostics = if tsrs_core::fast::enabled() && !all_diagnostics.is_empty() {
+        all_diagnostics[1..].to_vec()
+    } else {
+        all_diagnostics
+    };
     tsrs_core::phases::time(
         input.program.options().diagnostics_enabled(),
         "Diagnostics: report",
