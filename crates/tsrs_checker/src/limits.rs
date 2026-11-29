@@ -49,9 +49,14 @@ pub enum LimitEvent {
     /// frequent, so they do not move `Checker::limit_events()`; the elaboration text they change is the census's A4
     /// row, which is fixed by recursion identity, not by refusing to cache.
     DeeplyNested,
+    /// A cached base constraint was read where Go's identity rule would have cut it had it not been cached: ten or
+    /// more levels down, with its recursion identity already on the stack. No cut happened, but in another order of
+    /// work the type is first computed here and cut (TanStack/router, open-history-dependence.md section 1), so the
+    /// event is history dependent though nothing is cut. Does not mark.
+    PotentialBaseConstraintCut,
 }
 
-pub const KINDS: usize = 10;
+pub const KINDS: usize = 11;
 
 impl LimitEvent {
     pub const ALL: [LimitEvent; KINDS] = [
@@ -65,6 +70,7 @@ impl LimitEvent {
         LimitEvent::InferenceCycle,
         LimitEvent::FlowDepth,
         LimitEvent::DeeplyNested,
+        LimitEvent::PotentialBaseConstraintCut,
     ];
 
     pub fn name(self) -> &'static str {
@@ -79,6 +85,7 @@ impl LimitEvent {
             LimitEvent::InferenceCycle => "inference_cycle",
             LimitEvent::FlowDepth => "flow_depth",
             LimitEvent::DeeplyNested => "deeply_nested",
+            LimitEvent::PotentialBaseConstraintCut => "potential_base_constraint_cut",
         }
     }
 
@@ -94,7 +101,8 @@ impl LimitEvent {
     /// dependent but does not mark: refusing to cache the 99 instantiations above every depth cut turns an infinitely
     /// expanding type into millions of cuts (`recursiveMappedTypes`: 0.06 s to 6.6 s, notes/determinism-limit-events.md).
     pub fn marks(self) -> bool {
-        self.history_dependent() && self != LimitEvent::InstantiationDepth
+        self.history_dependent()
+            && !matches!(self, LimitEvent::InstantiationDepth | LimitEvent::PotentialBaseConstraintCut)
     }
 }
 

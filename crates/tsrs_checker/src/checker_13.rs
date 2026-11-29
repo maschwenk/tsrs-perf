@@ -3671,6 +3671,9 @@ impl Checker {
             return t;
         }
         if let Some(resolved) = self.resolved_base_constraint_of(t) {
+            if stack.len >= 10 {
+                self.note_potential_base_constraint_cut(t, stack);
+            }
             return resolved;
         }
         if !self.push_type_resolution(
@@ -3753,6 +3756,17 @@ impl Checker {
         match t.try_as_constrained_type() {
             Some(constrained) => constrained.resolved_base_constraint.get(),
             None => self.structured_type_base_constraints.get(&t).copied(),
+        }
+    }
+
+    /// tsrs-only: a cached base constraint read ten or more levels down: records `PotentialBaseConstraintCut` when Go's
+    /// rule would have cut the type here had it not been cached (limits.rs). Go's rule, in both histories, since the
+    /// certificate it serves is about Go's order of work.
+    #[cold]
+    #[inline(never)]
+    fn note_potential_base_constraint_cut(&mut self, t: P<Type>, stack: BaseConstraintStack<'_>) {
+        if stack.len >= 50 || stack.contains(get_recursion_identity(self, t)) {
+            self.record_limit(crate::limits::LimitEvent::PotentialBaseConstraintCut);
         }
     }
 
