@@ -1,0 +1,1 @@
+{"compilerOptions":{"strict":true,"noEmit":true,"target":"es2020","types":[],"module":"esnext","moduleResolution":"bundler"},"files":["lib.ts","b.ts"]}

@@ -1282,6 +1282,7 @@ impl Relater {
             }
         }
         if self.relation_count.get() <= 0 {
+            crate::purity::mark(crate::purity::Mark::RelationOverflow);
             self.overflow.set(true);
             return Ternary::FALSE;
         }
@@ -1340,6 +1341,7 @@ impl Relater {
         c.reliability_flags = RelationComparisonResult::None;
         let too_complex_before = c.too_complex_reports;
         let result = if self.expanding_flags.get() == ExpandingFlags::Both {
+            crate::purity::mark(crate::purity::Mark::DeeplyNestedCut);
             Ternary::MAYBE
         } else {
             self.structured_type_related_to(c, source, target, report_errors, intersection_state)

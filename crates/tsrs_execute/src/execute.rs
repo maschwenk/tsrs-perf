@@ -361,7 +361,9 @@ fn tsc_compilation(
             testing,
         );
     }
-    perform_compilation(
+    // tsrs-only: certified default mode (certified.rs).
+    let certify = crate::certified::begin(sys, &config_options, testing.is_some());
+    let result = perform_compilation(
         sys,
         config_for_compilation,
         &report_diagnostic,
@@ -370,7 +372,8 @@ fn tsc_compilation(
         extended_config_cache,
         compile_times,
         testing,
-    )
+    );
+    crate::certified::finish(sys, certify, result)
 }
 
 fn find_config_file(

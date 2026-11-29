@@ -254,6 +254,7 @@ impl Checker {
             let save_within_unreachable_code = self.within_unreachable_code;
             self.current_node = Some(node);
             self.instantiation_count = 0;
+            self.go_instantiation_carry = 0;
             self.check_source_element_worker(node);
             self.current_node = save_current_node;
             self.within_unreachable_code = save_within_unreachable_code;
@@ -505,6 +506,7 @@ impl Checker {
         let save_current_node = self.current_node;
         self.current_node = Some(node);
         self.instantiation_count = 0;
+        self.go_instantiation_carry = 0;
         match node.kind() {
             Kind::CallExpression
             | Kind::NewExpression
@@ -1331,6 +1333,7 @@ impl Checker {
         for node in nodes {
             let save_current_node = self.current_node.replace(node);
             self.instantiation_count = 0;
+            self.go_instantiation_carry = 0;
             let type_parameters = self.get_type_parameters_for_type_reference_or_import(node);
             if !type_parameters.is_empty() {
                 self.check_type_argument_constraints(node, &type_parameters);

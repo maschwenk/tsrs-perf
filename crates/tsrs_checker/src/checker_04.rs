@@ -2025,6 +2025,7 @@ impl Checker {
         let save_current_node = self.current_node;
         self.current_node = Some(node);
         self.instantiation_count = 0;
+        self.go_instantiation_carry = 0;
         self.expression_checks = self.expression_checks.wrapping_add(1);
         let uninstantiated_type = self.check_expression_worker(node, check_mode);
         let t = self.instantiate_type_with_single_generic_call_signature(
@@ -2047,6 +2048,8 @@ impl Checker {
     #[inline]
     pub(crate) fn end_instantiation_count(&mut self) {
         if !tsrs_core::compat::go_compatible_history() {
+            self.go_instantiation_carry =
+                self.go_instantiation_carry.saturating_add(self.instantiation_count);
             self.instantiation_count = 0;
         }
     }

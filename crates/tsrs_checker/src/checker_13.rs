@@ -1959,6 +1959,7 @@ impl Checker {
     /// TS2590 at `current_node` for the too-complex evaluation `key` (`too_complex_key`), counted for
     /// `too_complex_since`.
     fn report_too_complex(&mut self, key: u64) {
+        crate::purity::mark(crate::purity::Mark::TooComplex);
         self.too_complex_reports = self.too_complex_reports.wrapping_add(1);
         match self.current_node {
             // tsrs-only: each file reports a too-complex type once, at the first site in it that evaluated the type,
@@ -3654,6 +3655,8 @@ impl Checker {
                 simplified,
                 BaseConstraintStack { len: stack.len + 1, top: Some(&frame) },
             );
+        } else {
+            crate::purity::mark(crate::purity::Mark::BaseConstraintCut);
         }
         if !self.pop_type_resolution() {
             if t.flags().intersects(TypeFlags::TypeParameter) {
@@ -3802,6 +3805,7 @@ impl Checker {
             return self.get_next_base_constraint(indexed, stack);
         } else if flags.intersects(TypeFlags::Conditional) {
             if self.conditional_constraint_depth >= 100 {
+                crate::purity::mark(crate::purity::Mark::BaseConstraintCut);
                 return None;
             }
             self.conditional_constraint_depth += 1;

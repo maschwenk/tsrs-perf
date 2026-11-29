@@ -68,6 +68,8 @@ fn poll_out(fd: &impl std::os::fd::AsFd) -> std::io::Result<()> {
 
 pub struct OsSys {
     writer: Mutex<std::io::BufWriter<StdoutWriter>>,
+    // tsrs-only: output held by `hold_output` (certified default mode).
+    held: Mutex<Option<String>>,
     fs: Arc<dyn FS>,
     default_library_path: String,
     cwd: String,
@@ -96,11 +98,29 @@ impl System for OsSys {
     }
 
     fn write(&self, text: &str) {
+        if let Some(held) = self.held.lock().unwrap().as_mut() {
+            held.push_str(text);
+            return;
+        }
         exit_on_broken_pipe(&self.writer.lock().unwrap().write_all(text.as_bytes()));
     }
 
     fn flush(&self) {
+        if self.held.lock().unwrap().is_some() {
+            return;
+        }
         exit_on_broken_pipe(&self.writer.lock().unwrap().flush());
+    }
+
+    fn hold_output(&self) {
+        *self.held.lock().unwrap() = Some(String::new());
+    }
+
+    fn release_output(&self, keep: bool) {
+        let held = self.held.lock().unwrap().take();
+        if keep && let Some(text) = held {
+            self.write(&text);
+        }
     }
 
     fn write_output_is_tty(&self) -> bool {
@@ -154,6 +174,7 @@ pub fn new_system() -> OsSys {
         fs: Arc::new(bundled::wrap_fs(osvfs::fs())),
         default_library_path: bundled::default_lib_path(),
         writer: Mutex::new(std::io::BufWriter::new(StdoutWriter(std::io::stdout()))),
+        held: Mutex::new(None),
         start: Instant::now(),
     }
 }

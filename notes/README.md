@@ -62,6 +62,7 @@ starting another experiment.
 | Reclaiming file trees after checking | [Leaf-file regions](mem-free-leaf-files.md) and [their cost](mem-leaf-regions-cost.md) |
 | Emit scratch lifetimes | [Per-file emit regions](mem-emit-regions.md) |
 | Shared checker graphs, an opt-in experiment | [Shared-graph design and measurements](spike-shared-graph.md) |
+| Default mode on the fast engine with a history certificate (negative, opt-in) | [Certified purity](certified-purity.md) |
 | Persisting parse and bind results, a deferred design | [Persisted front end](../docs/PERSISTED_FRONTEND.md) |
 | Release build optimization | [PGO](perf-pgo.md) and [build configuration](perf-build-level.md) |
 | Decimal number parsing | [Rust decimal parsing](rust-decimal-parsing.md) |

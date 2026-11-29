@@ -2572,6 +2572,7 @@ impl Checker {
             self.find_resolution_cycle_start_index(target, property_name)
         {
             // A cycle was found
+            crate::purity::mark(crate::purity::Mark::ResolutionCycle);
             for element in self.type_resolutions.iter_mut().skip(resolution_cycle_start_index) {
                 element.result = false;
             }
@@ -4102,6 +4103,7 @@ impl Checker {
             self.base_types_resolved_log.clear();
             return;
         }
+        crate::purity::mark(crate::purity::Mark::BaseTypeCycle);
         let resolved = std::mem::take(&mut self.base_types_resolved_log);
         let circular = std::mem::take(&mut self.base_types_circular);
         // The cycle was entered at the circular type resolved outermost, the last one to finish. Class cycles also

@@ -300,6 +300,7 @@ impl Checker {
             }
             // We have made 2000 recursive invocations. To avoid overflowing the call stack we report an error
             // and disable further control flow analysis in the containing function or module body.
+            crate::purity::mark(crate::purity::Mark::FlowDepthLimit);
             self.flow_memo.taint(0);
             self.flow_analysis_disabled = true;
             self.report_flow_control_error(f.ref_node());

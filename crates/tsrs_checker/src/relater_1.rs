@@ -1582,19 +1582,28 @@ impl Checker {
             } else {
                 let identity = get_recursion_identity_from_target(target);
                 let mut count = 0;
+                let mut matching = 0;
                 let mut last_type_id = TypeId(0);
                 for &t in stack {
                     if has_matching_recursion_identity(self, t, identity) {
                         // We only count occurrences with a higher type id than the previous occurrence, since higher
                         // type ids are an indicator of newer instantiations caused by recursion.
+                        matching += 1;
                         if t.id >= last_type_id {
                             count += 1;
                             if count >= max_depth {
+                                if matching != count {
+                                    crate::purity::mark(crate::purity::Mark::NonMonotoneTypeId);
+                                }
                                 return true;
                             }
                         }
                         last_type_id = t.id;
                     }
+                }
+                if matching >= max_depth {
+                    // tsrs-only: the type-id order, which depends on check history, decided the answer.
+                    crate::purity::mark(crate::purity::Mark::NonMonotoneTypeId);
                 }
             }
         }
@@ -1679,6 +1688,7 @@ impl Checker {
             top.identity_key.set(key);
         }
         let mut count = 0;
+        let mut matching = 0;
         let mut last_type_id = TypeId(0);
         for e in stack {
             let mut entry_key = e.identity_key.get();
@@ -1704,14 +1714,22 @@ impl Checker {
             if matches {
                 // We only count occurrences with a higher type id than the previous occurrence, since higher
                 // type ids are an indicator of newer instantiations caused by recursion.
+                matching += 1;
                 if e.t.id >= last_type_id {
                     count += 1;
                     if count >= max_depth {
+                        if matching != count {
+                            crate::purity::mark(crate::purity::Mark::NonMonotoneTypeId);
+                        }
                         return true;
                     }
                 }
                 last_type_id = e.t.id;
             }
+        }
+        if matching >= max_depth {
+            // tsrs-only: the type-id order, which depends on check history, decided the answer.
+            crate::purity::mark(crate::purity::Mark::NonMonotoneTypeId);
         }
         false
     }
@@ -2945,6 +2963,7 @@ impl Checker {
                     self.resolution_start = save_resolution_start;
                 }
             } else if let Some(stack_index) = stack_index {
+                crate::purity::mark(crate::purity::Mark::VarianceRecursion);
                 // We've detected a circularity. Since we may compute different variances depending on where
                 // we enter a circularity, we find the generic type with the "smallest" symbol in the circular
                 // region of the variance stack and restart the computation from there if necessary. This

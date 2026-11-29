@@ -21,3 +21,9 @@ pub fn enabled() -> bool {
         _ => *ENV.get_or_init(|| std::env::var("TSRS_FAST").is_ok_and(|v| v == "1")),
     }
 }
+
+/// Whether `--fast` (true or false) or `TSRS_FAST` chose the mode, rather than the default.
+pub fn explicit() -> bool {
+    // Relaxed: see `set_enabled`.
+    MODE.load(Ordering::Relaxed) != 0 || std::env::var("TSRS_FAST").is_ok_and(|v| !v.is_empty())
+}

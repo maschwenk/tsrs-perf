@@ -1276,6 +1276,9 @@ impl Checker {
         // Check once per checker, but report on the first interface declaration,
         // independently of which declaration is checked first.
         if self.is_interface_check_site(symbol, node) {
+            // tsrs-only: outside Go history every file runs these checks at its own first declaration, where Go runs
+            // them once per checker; the two agree when the checks report nothing (purity::Mark::InterfaceAcrossFiles).
+            let diagnostics_before = self.diagnostics.count();
             let first_interface_declaration =
                 get_declaration_of_kind(symbol, Kind::InterfaceDeclaration).unwrap();
             let t = self.get_declared_type_of_symbol(symbol);
@@ -1297,6 +1300,15 @@ impl Checker {
                     );
                 }
                 self.check_index_constraints(t, symbol /*isStaticIndex*/, false);
+            }
+            if self.diagnostics.count() != diagnostics_before
+                && !tsrs_core::compat::go_compatible_history()
+                && symbol.declarations().iter().any(|&d| {
+                    is_interface_declaration(d)
+                        && get_source_file_of_node(d) != get_source_file_of_node(node)
+                })
+            {
+                crate::purity::mark(crate::purity::Mark::InterfaceAcrossFiles);
             }
         }
         self.check_object_type_for_duplicate_declarations(node, false /*checkPrivateNames*/);

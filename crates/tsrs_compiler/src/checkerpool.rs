@@ -1368,9 +1368,14 @@ impl PoolState {
 // --extendedDiagnostics counters can vary too. Off under Go's check history and when an assignment is named
 // (`--checkerAssignment` / TSRS_CHECKER_ASSIGNMENT fixes placement and visit order for the oracles and harnesses).
 fn stealing_enabled() -> bool {
-    let named = CLI_CHECKER_ASSIGNMENT.get().is_some()
-        || std::env::var("TSRS_CHECKER_ASSIGNMENT").is_ok_and(|v| !v.is_empty());
-    !named && !tsrs_core::compat::go_compatible_history()
+    !checker_assignment_named() && !tsrs_core::compat::go_compatible_history()
+}
+
+/// tsrs-only: whether `--checkerAssignment` or `TSRS_CHECKER_ASSIGNMENT` named an assignment (certified default mode
+/// then keeps today's exact path).
+pub fn checker_assignment_named() -> bool {
+    CLI_CHECKER_ASSIGNMENT.get().is_some()
+        || std::env::var("TSRS_CHECKER_ASSIGNMENT").is_ok_and(|v| !v.is_empty())
 }
 
 // A file heavier than 1/HEAVY_SHARE_DIVISOR of an average checker's share of a pass is "heavy": a single such file
@@ -2112,6 +2117,15 @@ const MIN_CHECKED_FILES_PER_DEFAULT_CHECKER: i64 = 32;
 // stops at 16 (fileregions.rs `MAX_DEFAULT_CHECKERS`).
 const SMALL_MACHINE_CHECKERS: i64 = 16;
 
+// tsrs-only: cores left to another process (the Go-history check that certified default mode races; tsrs_execute
+// certified.rs). The default checker count is sized for the rest.
+static RESERVED_CORES: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Leaves `n` cores out of the default checker count. Call before creating programs.
+pub fn reserve_cores(n: i64) {
+    RESERVED_CORES.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
 static GO_DEFAULT_CHECKER_COUNT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -2153,7 +2167,9 @@ fn default_checker_count_by_machine() -> i64 {
         return GO_DEFAULT_CHECKERS;
     }
     default_checkers_for_parallelism(
-        std::thread::available_parallelism().map_or(1, std::num::NonZero::get) as i64,
+        (std::thread::available_parallelism().map_or(1, std::num::NonZero::get) as i64
+            - RESERVED_CORES.load(std::sync::atomic::Ordering::Relaxed))
+        .max(1),
     )
 }
 

@@ -92,6 +92,7 @@ pub mod merged_symbols;
 pub mod nodebuilder_types;
 pub mod printer_types;
 pub mod program;
+pub mod purity;
 pub mod relater_types;
 pub mod sitecount;
 pub mod types;

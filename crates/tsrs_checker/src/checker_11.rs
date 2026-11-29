@@ -1315,6 +1315,7 @@ impl Checker {
         alias: Option<P<TypeAlias>>,
     ) -> P<Type> {
         if self.instantiation_stack.len() == 100 || self.instantiation_count >= 5_000_000 {
+            crate::purity::mark(crate::purity::Mark::InstantiationLimit);
             // We have reached 100 recursive type instantiations, or 5M type instantiations caused by the same statement
             // or expression. There is a very high likelihood we're dealing with a combination of infinite generic types
             // that perpetually generate new type identities, so we stop the recursion here by yielding the error type.
@@ -1368,6 +1369,11 @@ impl Checker {
         );
         self.total_instantiation_count += 1;
         self.instantiation_count += 1;
+        if self.go_instantiation_carry != 0
+            && self.instantiation_count.saturating_add(self.go_instantiation_carry) == 5_000_000
+        {
+            crate::purity::mark(crate::purity::Mark::InstantiationCountShadow);
+        }
         crate::sitecount::hit("instantiation", type_kind_label(t.flags(), t.object_flags()));
         self.instantiation_stack.push(t);
         let result = self.instantiate_type_worker(t, m, alias);

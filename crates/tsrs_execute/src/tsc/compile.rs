@@ -52,6 +52,13 @@ pub trait System: Sync {
     fn diagnostic_sink(&self) -> Option<&(dyn Fn(P<Diagnostic>) + Sync)> {
         None
     }
+
+    /// tsrs-only: from now on keep what `write` is given instead of writing it (certified default mode, which may
+    /// discard a run's output for the Go-history check's). Systems that cannot hold keep writing.
+    fn hold_output(&self) {}
+
+    /// tsrs-only: ends `hold_output`, writing what was held when `keep`, dropping it otherwise.
+    fn release_output(&self, _keep: bool) {}
 }
 
 /// Uses the command's clock only when compilation statistics were requested.

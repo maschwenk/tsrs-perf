@@ -1107,6 +1107,9 @@ pub struct Checker {
     pub(crate) signature_count: u32,
     pub total_instantiation_count: u32,
     pub(crate) instantiation_count: u32,
+    /// tsrs-only: the part of typescript-go's instantiation count that `end_instantiation_count` discarded outside
+    /// Go history, so that a limit Go would reach is still marked (`purity::Mark::InstantiationCountShadow`).
+    pub(crate) go_instantiation_carry: u32,
     /// `TSRS_WORK_CENSUS` (workcensus.rs); None unless the variable is set.
     pub(crate) census: Option<Box<crate::workcensus::Census>>,
     /// `TSRS_UNION_CACHE` (unioncache.rs; on by default, off under Go-compatible history).
@@ -1639,6 +1642,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         signature_count: 0,
         total_instantiation_count: 0,
         instantiation_count: 0,
+        go_instantiation_carry: 0,
         census: crate::workcensus::census_path().map(|_| crate::workcensus::Census::new()),
         union_front_cache: crate::unioncache::UnionFrontCache::new(),
         infer_memo: crate::infermemo::InferMemo::new(),
@@ -2185,6 +2189,7 @@ impl Checker {
             signature_count: base.signature_count,
             total_instantiation_count: base.total_instantiation_count,
             instantiation_count: base.instantiation_count,
+            go_instantiation_carry: base.go_instantiation_carry,
             census: crate::workcensus::census_path().map(|_| crate::workcensus::Census::new()),
             union_front_cache: crate::unioncache::UnionFrontCache::new(),
             infer_memo: crate::infermemo::InferMemo::new(),
