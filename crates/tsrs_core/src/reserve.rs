@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Handles count units of `1 << UNIT_SHIFT` bytes, so every `P` target is 8-aligned.
 pub(crate) const UNIT_SHIFT: u32 = 3;
@@ -50,7 +50,32 @@ static RESERVED: AtomicBool = AtomicBool::new(false);
 /// The start of the reservation. A handle exists only after the first chunk, i.e. after the reservation.
 #[inline]
 pub fn base() -> *mut u8 {
+    if cfg!(miri) {
+        // Relaxed: set once by `reserve` under the chunk lock, before any handle exists to be turned into an address.
+        return std::ptr::with_exposed_provenance_mut(MIRI_BASE.load(Ordering::Relaxed));
+    }
     std::ptr::with_exposed_provenance_mut(BASE_ADDR)
+}
+
+/// Under Miri, which cannot map memory at a fixed address, the reservation is an ordinary allocation of
+/// `MIRI_RESERVE` bytes (never freed) whose address `base()` loads: a test base with real provenance, so Miri runs
+/// the compressed-handle path the shipped build uses. Every `if cfg!(miri)` branch here is a constant `false` in
+/// other builds and folds away. Released ranges are not reused under Miri (fresh ones are zero, as `alloc_chunk`
+/// promises, without a commit), and nothing is committed or decommitted.
+const MIRI_RESERVE: usize = 256 << 20;
+static MIRI_BASE: AtomicUsize = AtomicUsize::new(0);
+
+/// The Miri test base: `MIRI_RESERVE` zero bytes, `GRANULE`-aligned inside a leaked allocation one granule larger.
+fn miri_reserve() {
+    let bytes = Vec::leak(vec![0u8; MIRI_RESERVE + GRANULE]);
+    let base = bytes.as_mut_ptr().expose_provenance().next_multiple_of(GRANULE);
+    // Relaxed: `alloc_chunk` calls this under the chunk lock, which orders it before every `base()` of a handle.
+    MIRI_BASE.store(base, Ordering::Relaxed);
+}
+
+/// Bytes of address space behind the handles: `RESERVE`, or the Miri test base's size.
+const fn reserve_len() -> usize {
+    if cfg!(miri) { MIRI_RESERVE } else { RESERVE }
 }
 
 pub struct Chunks {
@@ -81,6 +106,9 @@ fn fail(what: &str) -> ! {
 
 #[cfg(unix)]
 fn reserve() {
+    if cfg!(miri) {
+        return miri_reserve();
+    }
     // SAFETY: a fresh anonymous mapping with no access at a hint; nothing else refers to it.
     let p = unsafe {
         libc::mmap(
@@ -109,6 +137,9 @@ fn reserve() {
 
 #[cfg(unix)]
 fn commit(p: *mut u8, len: usize, huge: bool) {
+    if cfg!(miri) {
+        return;
+    }
     // Before `mprotect`, so the range joins an advised read-write neighbour instead of splitting it again. A release
     // (`decommit`) replaces the mapping and drops the advice; the next commit of the range gives it again.
     #[cfg(target_os = "linux")]
@@ -163,7 +194,7 @@ impl Chunks {
             start
         } else {
             let start = self.next.next_multiple_of(align);
-            if start + size > RESERVE {
+            if start + size > reserve_len() {
                 return None;
             }
             // No free range ends at `next` (`put` lowers `next` instead), so the gap is a range of its own.
@@ -230,6 +261,9 @@ pub fn alloc_chunk(size: usize, huge: bool) -> *mut u8 {
 /// # Safety
 /// Nothing may use the chunk afterwards.
 pub unsafe fn release_chunk(p: *mut u8, size: usize) {
+    if cfg!(miri) {
+        return;
+    }
     let size = size.next_multiple_of(GRANULE);
     decommit(p, size);
     let off = p.addr() - base().addr();
@@ -269,6 +303,9 @@ pub fn page_size() -> usize {
 /// Nothing may use the memory afterwards.
 #[cfg(unix)]
 pub(crate) unsafe fn discard(p: *mut u8, len: usize) {
+    if cfg!(miri) {
+        return;
+    }
     let page = page_size();
     let start = p.addr().next_multiple_of(page);
     let end = (p.addr() + len) & !(page - 1);

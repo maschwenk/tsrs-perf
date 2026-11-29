@@ -1,5 +1,5 @@
 use crate::*;
-use tsrs_core::{PKey, PSlot};
+use tsrs_core::{PChunk, PKey};
 
 /// Go `core.LinkStore` keyed by node or symbol identity.
 ///
@@ -18,7 +18,7 @@ use tsrs_core::{PKey, PSlot};
 /// `run_without_resolved_signature_caching` keeps them in a vector across a nested check.
 pub struct LinkStore<K: 'static, V: 'static> {
     slots: hashbrown::HashTable<LinkSlot>,
-    chunks: Vec<P<PSlot<V>>>, // first slot of each chunk
+    chunks: Vec<PChunk<V, LINK_CHUNK>>,
     len: u32,
     key: std::marker::PhantomData<P<K>>,
     /// Shared graph: the frozen seed's store, read through; a record is copied on first `get`.
@@ -76,8 +76,7 @@ impl<K: 'static, V: 'static> LinkStore<K, V> {
         )]
         // SAFETY: every stored index is below `len`, and `chunks` holds `LINK_CHUNK` values per started chunk.
         let chunk = unsafe { *self.chunks.get_unchecked((index >> LINK_CHUNK_SHIFT) as usize) };
-        // SAFETY: `chunk` is the first slot of a `LINK_CHUNK`-slot array, and the offset is below `LINK_CHUNK`.
-        unsafe { PSlot::nth(chunk, index as usize & (LINK_CHUNK - 1)) }
+        chunk.get(index as usize)
     }
 
     #[inline]
@@ -143,9 +142,7 @@ impl<K: 'static, V: Default + LinkCopy + 'static> LinkStore<K, V> {
         self.slots
             .insert_unique(Self::hash(key), LinkSlot { key, index }, |slot| Self::hash(slot.key));
         if (index as usize).is_multiple_of(LINK_CHUNK) {
-            self.chunks.push(PSlot::first(alloc_vec(
-                std::iter::repeat_with(|| PSlot(V::default())).take(LINK_CHUNK).collect(),
-            )));
+            self.chunks.push(PChunk::new_default());
         }
         self.len += 1;
         if let Some(frozen) = self
@@ -222,7 +219,7 @@ pub trait KeyedLinks {
 /// around it.
 pub struct KeyedLinkStore<K: 'static, V: 'static> {
     slots: hashbrown::HashTable<u32>, // the value's position in `chunks`
-    chunks: Vec<P<PSlot<V>>>,         // first slot of each chunk
+    chunks: Vec<PChunk<V, LINK_CHUNK>>,
     len: u32,
     key: std::marker::PhantomData<P<K>>,
     /// Shared graph: as `LinkStore::parent`.
@@ -244,15 +241,14 @@ impl<K: 'static, V: 'static> Default for KeyedLinkStore<K, V> {
 /// The value at `index` of a store's chunks (`LinkStore::at`, as a function so that a probe closure can borrow the
 /// chunks while the table is borrowed mutably).
 #[inline]
-fn keyed_at<V>(chunks: &[P<PSlot<V>>], index: u32) -> P<V> {
+fn keyed_at<V>(chunks: &[PChunk<V, LINK_CHUNK>], index: u32) -> P<V> {
     #[expect(
         clippy::disallowed_methods,
         reason = "measured with the other link-store lookups (see LinkStore::at)"
     )]
     // SAFETY: every stored index is below the store's `len`, and `chunks` holds `LINK_CHUNK` values per started chunk.
     let chunk = unsafe { *chunks.get_unchecked((index >> LINK_CHUNK_SHIFT) as usize) };
-    // SAFETY: `chunk` is the first slot of a `LINK_CHUNK`-slot array, and the offset is below `LINK_CHUNK`.
-    unsafe { PSlot::nth(chunk, index as usize & (LINK_CHUNK - 1)) }
+    chunk.get(index as usize)
 }
 
 impl<K: 'static, V: KeyedLinks + 'static> KeyedLinkStore<K, V> {
@@ -306,9 +302,7 @@ impl<K: 'static, V: KeyedLinks + Default + LinkCopy + 'static> KeyedLinkStore<K,
         crate::sitecount::hit("links", std::any::type_name::<V>());
         let index = self.len;
         if (index as usize).is_multiple_of(LINK_CHUNK) {
-            self.chunks.push(PSlot::first(alloc_vec(
-                std::iter::repeat_with(|| PSlot(V::default())).take(LINK_CHUNK).collect(),
-            )));
+            self.chunks.push(PChunk::new_default());
         }
         self.len += 1;
         let value = keyed_at(&self.chunks, index);
@@ -414,7 +408,7 @@ impl SymbolReferenceLinkStore {
 pub struct IdLinkStore<V: 'static> {
     pub index: Vec<Option<P<IdGroup>>>,
     wide_slots: FxHashMap<u64, u32>, // ids >= 2^32 (long-running processes such as the test runner)
-    chunks: Vec<P<PSlot<V>>>,        // first slot of each chunk
+    chunks: Vec<PChunk<V, ID_LINK_CHUNK>>,
     len: u32,
     /// Shared graph: as `LinkStore::parent`.
     parent: Option<&'static IdLinkStore<V>>,
@@ -474,13 +468,9 @@ impl<V: 'static> IdLinkStore<V> {
             clippy::disallowed_methods,
             reason = "measured with the other link-store lookups (see LinkStore::at)"
         )]
-        // SAFETY: every stored slot is below `len`; chunks hold `ID_LINK_CHUNK` values per started chunk.
-        unsafe {
-            PSlot::nth(
-                *self.chunks.get_unchecked((slot >> ID_LINK_CHUNK_SHIFT) as usize),
-                slot as usize & (ID_LINK_CHUNK - 1),
-            )
-        }
+        // SAFETY: every stored slot is below `len`; `chunks` holds one chunk per started `ID_LINK_CHUNK` slots.
+        let chunk = unsafe { *self.chunks.get_unchecked((slot >> ID_LINK_CHUNK_SHIFT) as usize) };
+        chunk.get(slot as usize)
     }
 
     #[inline]
@@ -565,9 +555,7 @@ impl<V: Default + LinkCopy + 'static> IdLinkStore<V> {
         crate::sitecount::hit("links", std::any::type_name::<V>());
         let slot = self.len;
         if (slot as usize).is_multiple_of(ID_LINK_CHUNK) {
-            self.chunks.push(PSlot::first(alloc_vec(
-                std::iter::repeat_with(|| PSlot(V::default())).take(ID_LINK_CHUNK).collect(),
-            )));
+            self.chunks.push(PChunk::new_default());
         }
         self.len += 1;
         if u32::try_from(id).is_ok() {

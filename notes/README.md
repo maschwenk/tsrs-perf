@@ -59,6 +59,7 @@ starting another experiment.
 | topic | record |
 | --- | --- |
 | Compressed arena handles | [Pointer compression](mem-pointer-compression.md) |
+| Packed words and the typed node header | [Safety: packed words](safety-packed-words.md) |
 | Reclaiming file trees after checking | [Leaf-file regions](mem-free-leaf-files.md) and [their cost](mem-leaf-regions-cost.md) |
 | Emit scratch lifetimes | [Per-file emit regions](mem-emit-regions.md) |
 | Shared checker graphs, an opt-in experiment | [Shared-graph design and measurements](spike-shared-graph.md) |
@@ -216,6 +217,7 @@ Every note is listed once below by subject. The links above are suggested starti
 - [mem-lazy](mem-lazy.md)
 - [mem-lazy-dts-members](mem-lazy-dts-members.md)
 - [mem-pointer-compression](mem-pointer-compression.md)
+- [safety-packed-words](safety-packed-words.md)
 - [mem-signature-links](mem-signature-links.md)
 - [mem-small](mem-small.md)
 - [perf-dense-link-id-cap](perf-dense-link-id-cap.md)
