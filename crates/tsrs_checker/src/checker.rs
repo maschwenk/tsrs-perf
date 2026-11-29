@@ -1126,6 +1126,9 @@ pub struct Checker {
     /// tsrs-only: the counts of the record-only kinds already added to the process-wide counts (they are frequent, so
     /// they are added once per checked file instead of per event; `Checker::attribute_limit_events`).
     pub(crate) limit_counts_published: [u32; crate::limits::KINDS],
+    /// tsrs-only: the cold-depth probe of base constraints, only under `TSRS_LIMIT_EVENTS=cold`
+    /// (`get_resolved_base_constraint_probed`).
+    pub(crate) cold_depth_probe: Option<Box<crate::limits::ColdDepthProbe>>,
     /// tsrs-only: history-dependent limit events per checked file, attributed to the file being checked when they
     /// fired.
     pub(crate) limit_events_by_file: rustc_hash::FxHashMap<P<SourceFile>, u32>,
@@ -1658,6 +1661,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         limit_event_counts: [0; crate::limits::KINDS],
         history_limit_events: 0,
         limit_counts_published: [0; crate::limits::KINDS],
+        cold_depth_probe: crate::limits::ColdDepthProbe::new_if_enabled(),
         limit_events_by_file: rustc_hash::FxHashMap::default(),
         too_complex_nodes: Vec::new(),
         too_complex_reported: rustc_hash::FxHashSet::default(),
@@ -2209,6 +2213,7 @@ impl Checker {
             limit_event_counts: base.limit_event_counts,
             history_limit_events: base.history_limit_events,
             limit_counts_published: base.limit_counts_published,
+            cold_depth_probe: crate::limits::ColdDepthProbe::new_if_enabled(),
             limit_events_by_file: rustc_hash::FxHashMap::default(),
             too_complex_nodes: base.too_complex_nodes.clone(),
             too_complex_reported: base.too_complex_reported.clone(),

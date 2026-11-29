@@ -141,6 +141,9 @@ pub fn report() {
         line.push_str(&format!(" {}={n}", k.name()));
     }
     line.push_str(&format!(" history_dependent_total={}", total()));
+    if std::env::var("TSRS_LIMIT_EVENTS").is_ok_and(|v| v == "cold") {
+        line.push_str(&format!(" potential_cold_cuts={}", potential_cold_cuts()));
+    }
     eprintln!("{line}");
 }
 
@@ -152,4 +155,31 @@ pub(crate) fn publish(kind: LimitEvent, n: u32) {
     if n != 0 {
         COUNTS[kind as usize].fetch_add(u64::from(n), Ordering::Relaxed);
     }
+}
+
+/// `TSRS_LIMIT_EVENTS=cold`: per checker, the depth an uncached base-constraint computation of each type reaches
+/// (`Checker::get_resolved_base_constraint_probed`). A measurement aid, off otherwise.
+#[derive(Default)]
+pub struct ColdDepthProbe {
+    pub(crate) depths: rustc_hash::FxHashMap<tsrs_core::P<crate::types::Type>, u8>,
+    pub(crate) nested: u8,
+}
+
+impl ColdDepthProbe {
+    pub(crate) fn new_if_enabled() -> Option<Box<ColdDepthProbe>> {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let on = *ON.get_or_init(|| std::env::var("TSRS_LIMIT_EVENTS").is_ok_and(|v| v == "cold"));
+        on.then(Box::default)
+    }
+}
+
+static POTENTIAL_COLD: AtomicU64 = AtomicU64::new(0);
+
+/// Requests whose base constraint, computed cold from there, would reach Go's ten levels (`ColdDepthProbe`).
+pub fn potential_cold_cuts() -> u64 {
+    POTENTIAL_COLD.load(Ordering::Relaxed)
+}
+
+pub(crate) fn note_potential_cold_cut() {
+    POTENTIAL_COLD.fetch_add(1, Ordering::Relaxed);
 }

@@ -3667,6 +3667,50 @@ impl Checker {
         t: P<Type>,
         stack: BaseConstraintStack<'_>,
     ) -> P<Type> {
+        if self.cold_depth_probe.is_some() {
+            return self.get_resolved_base_constraint_probed(t, stack);
+        }
+        self.get_resolved_base_constraint_worker(t, stack)
+    }
+
+    /// tsrs-only, `TSRS_LIMIT_EVENTS=cold` (limits.rs): `get_resolved_base_constraint` that also keeps, per type, the
+    /// depth an uncached computation of its base constraint reaches (one more than its deepest nested request, cached
+    /// or not), and counts the requests where that depth plus the stack's reaches Go's ten levels: in some order of
+    /// work this request is the first and computes the whole chain from here, where Go's identity rule may cut it.
+    /// An over-approximation (it does not know whether an identity repeats), measured to size the "potential" mark.
+    #[cold]
+    #[inline(never)]
+    fn get_resolved_base_constraint_probed(
+        &mut self,
+        t: P<Type>,
+        stack: BaseConstraintStack<'_>,
+    ) -> P<Type> {
+        if t.try_as_constrained_type().is_none() && t.try_as_structured_type().is_none() {
+            return t;
+        }
+        if self.resolved_base_constraint_of(t).is_some() {
+            let probe = self.cold_depth_probe.as_mut().unwrap();
+            let depth = probe.depths.get(&t).copied().unwrap_or(1);
+            probe.nested = probe.nested.max(depth);
+            if stack.len + usize::from(depth) >= 10 {
+                crate::limits::note_potential_cold_cut();
+            }
+            return self.get_resolved_base_constraint_worker(t, stack);
+        }
+        let saved = std::mem::replace(&mut self.cold_depth_probe.as_mut().unwrap().nested, 0);
+        let r = self.get_resolved_base_constraint_worker(t, stack);
+        let probe = self.cold_depth_probe.as_mut().unwrap();
+        let depth = probe.nested.saturating_add(1);
+        probe.depths.insert(t, depth);
+        probe.nested = saved.max(depth);
+        r
+    }
+
+    fn get_resolved_base_constraint_worker(
+        &mut self,
+        t: P<Type>,
+        stack: BaseConstraintStack<'_>,
+    ) -> P<Type> {
         if t.try_as_constrained_type().is_none() && t.try_as_structured_type().is_none() {
             return t;
         }
