@@ -1,7 +1,13 @@
 # mem-safe-recycle: recycling without raw writes (type-stable pools)
 
-Hill-climb run 2026-11-29, safety lane L3 (design m_hspxbzttp#m_bkknxkvv6, section 2). Follow-up to
-notes/mem-recycle.md (why recycling exists) and notes/fix-arena-recycle-uaf.md (the bug it caused).
+Result: the checker and binder now reuse the memory of objects they are done with without any unsafe code, and the
+class of bug behind the `panic = "abort"` crash can no longer happen. The scorer's count of unsafe sites outside the
+operating-system layer fell from 356 to 309 (37 of the 47 removals are real; see the table). The change costs about
+0.1% more single-threaded instructions and no measurable peak memory on three public projects; memory on the large
+private monorepo, where recycling saved the most, has not been measured yet.
+
+This was the recycling piece of the 2026-11-29 hill-climb's memory-model plan. It follows notes/mem-recycle.md (why
+recycling exists) and notes/fix-arena-recycle-uaf.md (the bug it caused).
 
 ## In plain words
 
@@ -88,18 +94,18 @@ decree, lane L5's subject.
 
 ## Results
 
-Box: m8g.4xlarge (run tsrs-safety-recycle), release profile as committed, candidate against the integration tip
-6fdd5f14 on the same box, alternating pairs.
+One rented m8g.4xlarge server, release profile as committed. Each number is the median, over alternating pairs of
+runs on that server, of this change against the commit it started from (the campaign's integration branch).
 
 | measure | t3code-server | mikro-orm | webpack | vscode |
 | --- | --- | --- | --- | --- |
-| single-threaded instructions:u, 3 pairs (commit 1a13bb53) | +0.155% | +0.191% | +0.074% | |
-| default-mode peak RSS, 5 pairs (commit 1a13bb53) | +0.21% | +0.38% | | -0.04% |
+| single-threaded instructions:u, 3 pairs (first version) | +0.155% | +0.191% | +0.074% | |
+| default-mode peak RSS, 5 pairs (first version) | +0.21% | +0.38% | | -0.04% |
 | output bytes, single-threaded and default | identical | identical | identical | identical |
 | `TSRS_ARENA_POISON=1` output | identical | | identical | |
 
-Final pool (commit 54a2c471: arena check before the pool's list, and no pool destructor, so the thread-local access
-has no registration check), 5 pairs:
+Final version (the pool checks its arena before touching its list, and has no destructor, so reaching the
+thread-local pool needs no registration check), 5 pairs:
 
 | measure | t3code-server | mikro-orm | webpack | vscode |
 | --- | --- | --- | --- | --- |
@@ -153,5 +159,8 @@ Unsafe count (scorer `unsafe.mjs --lexical-only`, against the integration tip): 
 - A per-checker pool (the brief's wording): it would need the checker in every mapper and flow constructor, for the
   same reach as the per-thread pool with its arena tag.
 - Instruction cost could likely drop further (the pools' thread-local access per allocation); it is within budget.
-- tsgo was not run on the new fixture; the conformance and fourslash gates were left to the scorer's dev tier
-  (measure task m_22r5hjx6d).
+- tsgo was not run on the new fixture; the conformance and fourslash suites, and memory on the private monorepo, were
+  left to the campaign scorer's full measurement, which had not reported when this note was written.
+
+References: design m_hspxbzttp#m_bkknxkvv6 section 2; lane task m_j536835b4; measurement request m_nzv1rf309; base
+commit 6fdd5f14; first version 1a13bb53; final code 54a2c471; box run tsrs-safety-recycle.
