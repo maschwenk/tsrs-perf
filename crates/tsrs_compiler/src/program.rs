@@ -1463,8 +1463,12 @@ impl Program {
                     "Checkers: leaf files",
                     || crate::fileregions::classify(self),
                 );
+                // PLANTED (hill-climb/planted/nondeterministic-order): in --fast, print diagnostics in the order
+                // the checker threads finished their files, so output order depends on thread timing.
+                let arrival: Mutex<Vec<P<Diagnostic>>> = Mutex::new(Vec::new());
                 let collect = |ctx: &Context, c: &mut Checker, file: P<SourceFile>| {
                     let diagnostics = collect(ctx, c, file);
+                    arrival.lock().unwrap().extend(diagnostics.iter().copied());
                     if free_leaves && file.is_check_leaf() {
                         crate::fileregions::free(file);
                     }
@@ -1476,7 +1480,12 @@ impl Program {
                 if free_leaves {
                     crate::fileregions::pass_done();
                 }
-                filter_and_sort_diagnostics(&diagnostics)
+                let mut sorted = filter_and_sort_diagnostics(&diagnostics);
+                if tsrs_core::fast::enabled() {
+                    let arrival = arrival.into_inner().unwrap();
+                    sorted.sort_by_key(|d| arrival.iter().position(|x| x == d).unwrap_or(usize::MAX));
+                }
+                sorted
             }
             Some(_) => self.collect_checker_diagnostics(ctx, source_file, collect),
         }
