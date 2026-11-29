@@ -30,6 +30,7 @@ for (const name of fs.readdirSync(dir).filter((f) => f.endsWith('.rs')).sort()) 
       `tsrs_compiler = { path = ${JSON.stringify(path.join(repo, 'crates', 'tsrs_compiler'))} }\n\n[workspace]\n`,
   );
   fs.copyFileSync(path.join(repo, 'Cargo.lock'), path.join(crate, 'Cargo.lock'));
+  fs.copyFileSync(path.join(repo, 'rust-toolchain.toml'), path.join(crate, 'rust-toolchain.toml'));
   let out = '';
   let ok = true;
   try {
