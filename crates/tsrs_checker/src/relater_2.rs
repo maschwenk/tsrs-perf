@@ -1291,7 +1291,7 @@ impl Relater {
         }
         // If source and target are already being compared, consider them related with assumptions
         if self.maybe_stack_has(&id) {
-            if tsrs_core::fast::enabled() && !tsrs_core::compat::go_compatible_history() {
+            if c.fast_canonical_history {
                 c.reliability_flags |= RelationComparisonResult::CycleAssumption;
             }
             crate::sitecount::hit("relation cache (recursiveTypeRelatedTo)", "maybe stack hit");
@@ -1310,7 +1310,7 @@ impl Relater {
                 true, /*ignoreConstraints*/
             );
             if self.maybe_stack_has(&broadest_equivalent_id) {
-                if tsrs_core::fast::enabled() && !tsrs_core::compat::go_compatible_history() {
+                if c.fast_canonical_history {
                     c.reliability_flags |= RelationComparisonResult::CycleAssumption;
                 }
                 crate::sitecount::hit(
@@ -3449,8 +3449,7 @@ impl Relater {
             && !optionals_only
             && excluded_properties.is_empty()
             && self.rel() != c.comparable_relation
-            && tsrs_core::fast::enabled()
-            && !tsrs_core::compat::go_compatible_history()
+            && c.fast_canonical_history
         {
             let interface = source.object_target().unwrap_or(source);
             if interface.object_flags().intersects(ObjectFlags::Interface)

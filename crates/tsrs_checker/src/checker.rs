@@ -1127,6 +1127,7 @@ pub struct Checker {
     /// Calls of `check_expression_ex`, each of which resets `instantiation_count` (wrapping; the inference memo).
     pub(crate) expression_checks: u32,
     pub(crate) instantiation_stack: Vec<P<Type>>,
+    pub(crate) fast_canonical_history: bool,
     pub(crate) resolving_parameter_defaults: Vec<P<Type>>,
     pub(crate) conditional_constraint_depth: u32,
     pub(crate) inline_level: u32,
@@ -1649,6 +1650,8 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         too_complex_reported: rustc_hash::FxHashSet::default(),
         expression_checks: 0,
         instantiation_stack: Vec::new(),
+        fast_canonical_history: tsrs_core::fast::enabled()
+            && !tsrs_core::compat::go_compatible_history(),
         resolving_parameter_defaults: Vec::new(),
         conditional_constraint_depth: 0,
         inline_level: 0,
@@ -2199,6 +2202,7 @@ impl Checker {
             diagnostic_adds: base.diagnostic_adds,
             expression_checks: base.expression_checks,
             instantiation_stack: Vec::new(),
+            fast_canonical_history: base.fast_canonical_history,
             resolving_parameter_defaults: Vec::new(),
             conditional_constraint_depth: base.conditional_constraint_depth,
             inline_level: base.inline_level,

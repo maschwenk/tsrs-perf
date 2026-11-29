@@ -1145,8 +1145,7 @@ impl Checker {
                         None
                     });
                     if let Some(default_declaration) = default_declaration {
-                        let track_cycle = tsrs_core::fast::enabled()
-                            && !tsrs_core::compat::go_compatible_history();
+                        let track_cycle = self.fast_canonical_history;
                         if track_cycle {
                             self.resolving_parameter_defaults.push(t);
                         }

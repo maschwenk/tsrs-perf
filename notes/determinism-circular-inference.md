@@ -2,7 +2,7 @@
 
 On the integration tip, an inferred field in Sequelize could acquire the type `any` if another
 file compared two instantiations of its class first. Fast mode now obtains the field's class type
-from its explicit constructor and type arguments. The same release binary also stabilized six of
+from its explicit constructor and type arguments. The same fixes also stabilized five of
 ten small projects involving circular types. None of the four changes below alters a conformance
 expectation.
 
@@ -36,14 +36,20 @@ experiments reversed root files and used fixed random assignments.
 | --- | ---: | --- |
 | 02, circular type parameter defaults | 4 of 4 | Mark every parameter whose default depends on itself. Previously the first repeated parameter received the error, and two checkers could also report neither. |
 | 11, recursive comparison and overloads | 4 of 4 | A comparison that succeeds by assuming its active outer pair relates keeps that assumption when read from the relation cache. Turning it into an unconditional success changed overload selection. |
-| 23, 26, 27, 28, mutually importing callback initializers | 16 of 16 | Starting a contextual signature check can restart local argument inference. It now keeps an unfinished module-level constant visible when the cycle includes a top-level binding in another file. A local recursive getter retains its normal contextual inference. |
+| 23, 26, 28, mutually importing callback initializers | 12 of 12 | An unfinished module constant can temporarily have type `any`. The checker only saves its completed type. A consumer now sees a function or an object, so the invalid number argument consistently produces TS2345 or TS2322. |
+| 27, tuples returned by callbacks | 0 of 4 | Callback inference can still choose `unknown` or `number` within nested tuples. The original one-checker program reports no circular constant. |
 | 10 and 13, mutually dependent variance measurements | 0 of 8 | Recomputing variance to a fixed point stabilized both in experiments. It changed five existing diagnostic baselines, including an override error becoming an implementation error. |
 | 30, a circular mapped property | 0 of 4 | Reporting the error at the original property's declaration stabilized the sample, but moved an expected error location in the conformance suite. |
 | 60, a missing import and a spelling suggestion | 0 of 4 | Checking spelling before resolving an irrelevant alias stabilized this sample. The two corresponding conformance tests are discussed below. |
 
-The six stabilized projects include the four callback projects. The earlier change that skipped
-variable-type caching stabilized three callback projects and changed 39 baseline entries. Its
-effects on the conformance suite are recorded in [the Dify investigation](determinism-dify-optional-member.md).
+An earlier variant forced all four callback cycles to remain visible across local inference
+restarts. It made their bytes repeat, but it lost real assignment errors in three projects.
+For example, a conditional expression whose two branches are functions still returns a
+function regardless of a cycle in the return value. A changed fixture requires the checker
+to reject this function where a number is needed. The five-line historical cache change also
+recovered these three errors, but changed 39 conformance entries. The narrower rule only
+withholds the result of the variable's own unfinished inference. Measurements of the broader
+rule appear in [the Dify investigation](determinism-dify-optional-member.md).
 
 ### Which conformance changes have direct order evidence?
 

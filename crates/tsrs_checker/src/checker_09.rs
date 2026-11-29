@@ -2595,44 +2595,13 @@ impl Checker {
         target: TypeSystemEntity,
         property_name: TypeSystemPropertyName,
     ) -> Option<usize> {
-        // Contextual signature resolution can restart an argument's local inference. A
-        // module-level constant has its own initializer, independent of the importing call.
-        // Keep an unfinished resolution of that binding visible across the restart.
         let mut start = self.resolution_start;
-        if start != 0
-            && property_name == TypeSystemPropertyName::Type
-            && let TypeSystemEntity::Symbol(symbol) = target
-            && symbol.flags().intersects(SymbolFlags::BlockScopedVariable)
-            && tsrs_core::fast::enabled()
-            && !tsrs_core::compat::go_compatible_history()
-            && let Some(repeated) = self.type_resolutions[..start]
+        if self.fast_canonical_history {
+            // An acyclic lookup cannot use any resolution link. Check for the active pair
+            // before inspecting links, including when an unfinished variable is retried.
+            start += self.type_resolutions[start..]
                 .iter()
-                .rposition(|r| r.target == target && r.property_name == property_name)
-            && let Some(decl) = symbol.value_declaration()
-            && is_variable_declaration(decl)
-            && decl.type_node().is_none()
-            && decl.initializer().is_some()
-            && let Some(list) = decl.parent()
-            && list.flags().intersects(NodeFlags::Const)
-            && let Some(file) = list.parent().and_then(|statement| statement.parent())
-            && is_source_file(file)
-            && is_external_module(file.as_source_file_p())
-            && self.type_resolutions[repeated + 1..].iter().any(|r| {
-                if let (TypeSystemPropertyName::Type, TypeSystemEntity::Symbol(other)) =
-                    (r.property_name, r.target)
-                    && let Some(other_decl) = other.value_declaration()
-                    && is_variable_declaration(other_decl)
-                    && let Some(other_file) = other_decl
-                        .parent()
-                        .and_then(|list| list.parent())
-                        .and_then(|statement| statement.parent())
-                {
-                    return is_source_file(other_file) && other_file != file;
-                }
-                false
-            })
-        {
-            start = 0;
+                .rposition(|r| r.target == target && r.property_name == property_name)?;
         }
         for i in (start..self.type_resolutions.len()).rev() {
             let resolution = self.type_resolutions[i];

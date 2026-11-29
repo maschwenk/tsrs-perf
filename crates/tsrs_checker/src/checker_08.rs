@@ -2647,7 +2647,20 @@ impl Checker {
     fn get_type_of_variable_or_parameter_or_property(&mut self, symbol: P<Symbol>) -> P<Type> {
         let links = self.value_symbol_links.get(symbol);
         if links.resolved_type.get().is_none() {
-            let t = self.get_type_of_variable_or_parameter_or_property_worker(symbol);
+            let t = if let Some(t) =
+                self.get_type_of_variable_or_parameter_or_property_worker(symbol)
+            {
+                t
+            } else {
+                let provisional = self.report_circularity_error(symbol);
+                // An imported constant may be requested while its own initializer is being
+                // inferred. Publish only a completed type. A provisional 'any' would erase
+                // even the known shape of a function or an object wrapping the circular value.
+                if self.fast_canonical_history && Self::is_inferred_module_constant(symbol) {
+                    return provisional;
+                }
+                provisional
+            };
             // For a contextually typed parameter it is possible that a type has already
             // been assigned (in assignTypeToParameterAndFixTypeParameters), and we want
             // to preserve this type. In fact, we need to _prefer_ that type, but it won't
@@ -2678,18 +2691,31 @@ impl Checker {
         false
     }
 
+    fn is_inferred_module_constant(symbol: P<Symbol>) -> bool {
+        let Some(decl) = symbol.value_declaration().filter(|&n| is_variable_declaration(n)) else {
+            return false;
+        };
+        let Some(list) = decl.parent() else { return false };
+        decl.type_node().is_none()
+            && decl.initializer().is_some()
+            && list.flags().intersects(NodeFlags::Const)
+            && list.parent().and_then(|statement| statement.parent()).is_some_and(|file| {
+                is_source_file(file) && is_external_module(file.as_source_file_p())
+            })
+    }
+
     // checker.go:16901
     fn get_type_of_variable_or_parameter_or_property_worker(
         &mut self,
         symbol: P<Symbol>,
-    ) -> P<Type> {
+    ) -> Option<P<Type>> {
         // Handle prototype property
         if symbol.flags().intersects(SymbolFlags::Prototype) {
-            return self.get_type_of_prototype_property(symbol);
+            return Some(self.get_type_of_prototype_property(symbol));
         }
         // CommonsJS require and module both have type any.
         if symbol == self.require_symbol {
-            return self.any_type;
+            return Some(self.any_type);
         }
         assert!(symbol.value_declaration().is_some());
         let declaration = symbol.value_declaration().unwrap();
@@ -2698,11 +2724,11 @@ impl Checker {
         {
             let statements = declaration.statements();
             if statements.is_empty() {
-                return self.empty_object_type;
+                return Some(self.empty_object_type);
             }
             let t = self.check_expression(statements[0].expression().unwrap());
             let t = self.get_widened_literal_type(t);
-            return self.get_widened_type(t);
+            return Some(self.get_widened_type(t));
         }
         // A variance check needs the field's type. Checking the constructor arguments here can
         // ask for the same class's variance and turn this field into a circular 'any'.
@@ -2713,24 +2739,23 @@ impl Checker {
             && let Some(init) = declaration.initializer()
             && init.kind() == Kind::NewExpression
             && !init.type_arguments().is_empty()
-            && tsrs_core::fast::enabled()
-            && !tsrs_core::compat::go_compatible_history()
+            && self.fast_canonical_history
             && let Some(instance) = self.explicit_constructor_instance_for_variance(init)
         {
-            return instance;
+            return Some(instance);
         }
         // Handle variable, parameter or property
         if !self.push_type_resolution(symbol.into(), TypeSystemPropertyName::Type) {
-            return self.report_circularity_error(symbol);
+            return None;
         }
         if symbol.flags().intersects(SymbolFlags::ModuleExports) {
             if symbol.name() == "exports" {
                 let module_symbol = symbol.value_declaration().unwrap().symbol().unwrap();
                 let resolved = self
                     .resolve_external_module_symbol(module_symbol, false /*dontResolveAlias*/);
-                return self.get_type_of_symbol(resolved);
+                return Some(self.get_type_of_symbol(resolved));
             }
-            return self.new_anonymous_type(Some(symbol), symbol.members(), &[], &[], &[]);
+            return Some(self.new_anonymous_type(Some(symbol), symbol.members(), &[], &[], &[]));
         }
         let result = match declaration.kind() {
             Kind::Parameter
@@ -2790,9 +2815,9 @@ impl Checker {
             ),
         };
         if !self.pop_type_resolution() {
-            return self.report_circularity_error(symbol);
+            return None;
         }
-        result
+        Some(result)
     }
 
     /// A concrete class with a public constructor always constructs its instance type. Only
