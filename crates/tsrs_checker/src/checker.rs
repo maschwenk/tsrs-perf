@@ -1086,6 +1086,7 @@ pub struct VarianceStackEntry {
 }
 
 pub(crate) const MAX_SERIALIZATION_LEVEL: u32 = 2;
+pub(crate) const MAX_INSTANTIATION_DEPTH: usize = 100;
 
 // Checker
 
@@ -1131,6 +1132,9 @@ pub struct Checker {
     pub(crate) inline_level: u32,
     pub(crate) serialization_level: u32,
     pub(crate) current_node: Option<P<Node>>,
+    /// Type syntax being evaluated from an empty instantiation stack. A closed alias can own a
+    /// limit diagnostic even when another file was first to ask for its type.
+    pub(crate) limit_origin: Option<P<Node>>,
     /// tsrs-only: the file `check_source_file` is checking. The one check leaf (`SourceFile::is_check_leaf`) whose tree
     /// this checker may read.
     pub(crate) checking_file: Option<P<SourceFile>>,
@@ -1652,6 +1656,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         inline_level: 0,
         serialization_level: 0,
         current_node: None,
+        limit_origin: None,
         checking_file: None,
         statements_checked_in_pieces: None,
         tuple_elements: Vec::new(),
@@ -2201,6 +2206,7 @@ impl Checker {
             inline_level: base.inline_level,
             serialization_level: base.serialization_level,
             current_node: None,
+            limit_origin: None,
             checking_file: None,
             statements_checked_in_pieces: None,
             // The seed's history: its checks deferred to files it did not check run in the fork that checks them.

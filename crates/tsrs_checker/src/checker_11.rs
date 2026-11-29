@@ -1314,15 +1314,22 @@ impl Checker {
         m: P<TypeMapper>,
         alias: Option<P<TypeAlias>>,
     ) -> P<Type> {
-        if self.instantiation_stack.len() == 100 || self.instantiation_count >= 5_000_000 {
+        if self.instantiation_stack.len() == MAX_INSTANTIATION_DEPTH
+            || self.instantiation_count >= 5_000_000
+        {
             // We have reached 100 recursive type instantiations, or 5M type instantiations caused by the same statement
             // or expression. There is a very high likelihood we're dealing with a combination of infinite generic types
             // that perpetually generate new type identities, so we stop the recursion here by yielding the error type.
+            let location = if self.instantiation_stack.len() == MAX_INSTANTIATION_DEPTH {
+                self.instantiation_limit_location()
+            } else {
+                self.current_node
+            };
             let circular_type_names = self.get_circular_type_names();
             match circular_type_names.len().cmp(&1) {
                 std::cmp::Ordering::Equal => {
                     self.error(
-                        self.current_node,
+                        location,
                         &diagnostics::INSTANTIATIONS_OF_TYPE_0_APPEAR_INFINITELY_CIRCULAR,
                         &[&circular_type_names[0]],
                     );
@@ -1331,11 +1338,11 @@ impl Checker {
                     let names: Vec<&str> =
                         circular_type_names.iter().map(std::string::String::as_str).collect();
                     let quoted = quoted_and_comma_separated(&names);
-                    self.error(self.current_node, &diagnostics::INSTANTIATIONS_OF_THE_FOLLOWING_TYPES_APPEAR_INFINITELY_CIRCULAR_COLON_0, &[&quoted]);
+                    self.error(location, &diagnostics::INSTANTIATIONS_OF_THE_FOLLOWING_TYPES_APPEAR_INFINITELY_CIRCULAR_COLON_0, &[&quoted]);
                 }
                 std::cmp::Ordering::Less => {
                     self.error(
-                        self.current_node,
+                        location,
                         &diagnostics::TYPE_INSTANTIATION_IS_EXCESSIVELY_DEEP_AND_POSSIBLY_INFINITE,
                         &[],
                     );
@@ -1449,6 +1456,29 @@ impl Checker {
         };
         let key_candidate = self.instantiate_type(key, Some(m));
         self.try_fast_tuple_indexed_access(object_type, key_candidate)
+    }
+
+    /// A top-level alias without parameters is checked at its declaration. When a reference
+    /// first evaluates the same syntax elsewhere, report an intrinsic limit at that syntax.
+    pub(crate) fn instantiation_limit_location(&self) -> Option<P<Node>> {
+        if tsrs_core::fast::enabled()
+            && !tsrs_core::compat::go_compatible_history()
+            && let Some(origin) = self.limit_origin
+            && Some(origin) != self.current_node
+            && self.current_node.is_some_and(is_part_of_type_node)
+            && matches!(origin.kind(), Kind::TypeReference | Kind::TupleType)
+            && let Some(declaration) = ast::find_ancestor(origin, ast::is_statement)
+            && declaration.kind() == Kind::TypeAliasDeclaration
+            && declaration.type_parameters().is_empty()
+            && declaration.parent().is_some_and(|p| p.kind() == Kind::SourceFile)
+            && let Some(file) = ast::get_source_file_of_node(origin)
+            && !file.is_declaration_file()
+            && file.check_js_directive.get().is_none_or(|directive| directive.enabled)
+            && self.program.get_project_reference_from_source(file.path()).is_none()
+        {
+            return Some(origin);
+        }
+        self.current_node
     }
 
     // checker.go:22551
@@ -2742,7 +2772,12 @@ impl Checker {
 
     // checker.go:23232
     pub fn get_type_from_type_node(&mut self, node: P<Node>) -> P<Type> {
+        let outer = self.limit_origin;
+        if self.instantiation_stack.is_empty() {
+            self.limit_origin = Some(node);
+        }
         let t = self.get_type_from_type_node_worker(node);
+        self.limit_origin = outer;
         self.get_conditional_flow_type_of_type(t, Some(node))
     }
 
@@ -3574,12 +3609,13 @@ impl TupleNormalizer {
                 } else if is_tuple_type(t) {
                     let spread_types = c.get_element_types(t);
                     if spread_types.len() + self.types.len() >= 10_000 {
-                        let message = if c.current_node.is_some_and(is_part_of_type_node) {
+                        let location = c.instantiation_limit_location();
+                        let message = if location.is_some_and(is_part_of_type_node) {
                             &diagnostics::TYPE_PRODUCES_A_TUPLE_TYPE_THAT_IS_TOO_LARGE_TO_REPRESENT
                         } else {
                             &diagnostics::EXPRESSION_PRODUCES_A_TUPLE_TYPE_THAT_IS_TOO_LARGE_TO_REPRESENT
                         };
-                        c.error(c.current_node, message, &[]);
+                        c.error(location, message, &[]);
                         return false;
                     }
                     // Spread variadic elements with tuple types into the resulting tuple.

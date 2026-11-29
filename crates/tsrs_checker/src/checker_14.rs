@@ -2042,7 +2042,7 @@ impl Checker {
         let sb: &str = sb;
         if !spans_ok {
             if state.too_large {
-                let current_node = self.current_node;
+                let current_node = self.instantiation_limit_location();
                 self.error(
                     current_node,
                     &diagnostics::TYPE_INSTANTIATION_IS_EXCESSIVELY_DEEP_AND_POSSIBLY_INFINITE,

@@ -1,0 +1,1 @@
+decl.ts(2,15): error TS5114: Instantiations of type 'Loop' appear infinitely circular.

@@ -1333,15 +1333,16 @@ impl Checker {
         let result: P<Type>;
         let mut extra_types: Option<Vec<P<Type>>> = None;
         let mut tail_count = 0;
+        let mut union_depth = 0;
         // We loop here for an immediately nested conditional type in the false position, effectively treating
         // types of the form 'A extends B ? X : C extends D ? Y : E extends F ? Z : ...' as a single construct for
         // purposes of resolution. We also loop here when resolution of a conditional type ends in resolution of
         // another (or, through recursion, possibly the same) conditional type. In the potentially tail-recursive
         // cases we increment the tail recursion counter and stop after 1000 iterations.
         loop {
-            if tail_count == 1000 {
+            if tail_count == 1000 || union_depth == MAX_INSTANTIATION_DEPTH {
                 self.error(
-                    self.current_node,
+                    self.instantiation_limit_location(),
                     &diagnostics::TYPE_INSTANTIATION_IS_EXCESSIVELY_DEEP_AND_POSSIBLY_INFINITE,
                     &[],
                 );
@@ -1494,7 +1495,9 @@ impl Checker {
                         extra_types.get_or_insert_with(Vec::new).push(check_type);
                         mapper = next_mapper;
                         alias = None;
-                        tail_count += 1;
+                        // Each pending union is one level in the result, independent of the
+                        // caller's stack. Keep the ordinary depth bound on nonterminating aliases.
+                        union_depth += 1;
                         continue;
                     }
                     if false_type.flags().intersects(TypeFlags::Conditional) {
