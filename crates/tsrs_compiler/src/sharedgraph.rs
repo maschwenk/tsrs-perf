@@ -96,7 +96,7 @@ pub fn enter_checker(c: &crate::checkerpool::Checker) {
 /// The seed thread gives up its checker when joined. Only `wait_base` constructs
 /// a shared seed, after freezing the arena, and fork readers cannot access the
 /// checker except through this module.
-pub(crate) struct Base(Box<tsrs_checker::Checker>);
+pub struct Base(Box<tsrs_checker::Checker>);
 
 // SAFETY: the seed has no writers after publication. Fork construction reads
 // its frozen tables and gives each fork its own mutable state.
@@ -177,7 +177,7 @@ fn wait_base() -> &'static Base {
 }
 
 /// The frozen seed if it is ready, without waiting (freezes it if the seed thread has finished).
-pub(crate) fn try_base() -> Option<&'static Base> {
+pub fn try_base() -> Option<&'static Base> {
     if !enabled() {
         return None;
     }

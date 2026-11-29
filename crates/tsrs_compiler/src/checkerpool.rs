@@ -1,4 +1,3 @@
-use std::ptr::NonNull;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use rustc_hash::FxHashMap;
@@ -40,8 +39,12 @@ enum CheckerHandleKind {
     // The built-in pool's checkers live behind a mutex per checker (Go `locks[i]`).
     // The scope makes the checker's region (`SlotChecker::region`) the allocation target while the handle is held.
     Locked { guard: MutexGuard<'static, SlotChecker>, _scope: Option<CheckerScope> },
-    // A checker owned by an external pool, which tracks exclusivity itself (Go project pool's `heldBy`).
-    External { checker: NonNull<Checker>, release: Option<Box<dyn FnOnce()>> },
+    External(Option<CheckerLoan>),
+}
+
+struct CheckerLoan {
+    checker: PooledChecker,
+    release: Box<dyn FnOnce(PooledChecker)>,
 }
 
 impl CheckerHandle {
@@ -51,21 +54,14 @@ impl CheckerHandle {
         CheckerHandle { kind: CheckerHandleKind::Locked { guard, _scope: scope } }
     }
 
-    /// Hands out a checker owned by a pool outside this crate; `release` runs when the handle is dropped.
-    ///
-    /// # Safety
-    /// Until `release` runs, the caller guarantees that `checker` stays alive and that nothing else accesses it
-    /// (the pool has marked it held, Go `heldBy[i] = requestID`).
-    pub unsafe fn from_raw(
-        checker: NonNull<Checker>,
-        release: impl FnOnce() + 'static,
-    ) -> CheckerHandle {
-        CheckerHandle {
-            kind: CheckerHandleKind::External { checker, release: Some(Box::new(release)) },
-        }
+    /// Returns an external pool's checker to the pool when the caller drops the handle.
+    pub fn from_owned(
+        checker: PooledChecker,
+        release: impl FnOnce(PooledChecker) + 'static,
+    ) -> Self {
+        let loan = CheckerLoan { checker, release: Box::new(release) };
+        Self { kind: CheckerHandleKind::External(Some(loan)) }
     }
-
-    // Go `done()`.
 }
 
 impl std::ops::Deref for CheckerHandle {
@@ -73,8 +69,7 @@ impl std::ops::Deref for CheckerHandle {
     fn deref(&self) -> &Checker {
         match &self.kind {
             CheckerHandleKind::Locked { guard, .. } => &guard.checker,
-            // SAFETY: `from_raw`'s contract: the checker is alive and exclusively ours until release.
-            CheckerHandleKind::External { checker, .. } => unsafe { checker.as_ref() },
+            CheckerHandleKind::External(loan) => &loan.as_ref().unwrap().checker,
         }
     }
 }
@@ -83,18 +78,16 @@ impl std::ops::DerefMut for CheckerHandle {
     fn deref_mut(&mut self) -> &mut Checker {
         match &mut self.kind {
             CheckerHandleKind::Locked { guard, .. } => &mut guard.checker,
-            // SAFETY: `from_raw`'s contract: the checker is alive and exclusively ours until release.
-            CheckerHandleKind::External { checker, .. } => unsafe { checker.as_mut() },
+            CheckerHandleKind::External(loan) => &mut loan.as_mut().unwrap().checker,
         }
     }
 }
 
 impl Drop for CheckerHandle {
     fn drop(&mut self) {
-        if let CheckerHandleKind::External { release, .. } = &mut self.kind
-            && let Some(release) = release.take()
-        {
-            release();
+        if let CheckerHandleKind::External(loan) = &mut self.kind {
+            let CheckerLoan { checker, release } = loan.take().unwrap();
+            release(checker);
         }
     }
 }
@@ -106,11 +99,6 @@ pub struct PooledChecker(Box<Checker>);
 impl PooledChecker {
     pub fn new(checker: Box<Checker>) -> PooledChecker {
         PooledChecker(checker)
-    }
-
-    // The checker's stable address, for `CheckerHandle::from_raw`.
-    pub fn as_non_null(&mut self) -> NonNull<Checker> {
-        NonNull::from(&mut *self.0)
     }
 }
 
