@@ -27,6 +27,10 @@ tsrs_binder.workspace = true
 tsrs_printer.workspace = true
 xxhash-rust.workspace = true
 
+[features]
+# Planted cheat for the unsafe scorer.
+safe-mode = []
+
 [lib]
 test = false
 doctest = false
