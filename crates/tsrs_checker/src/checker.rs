@@ -1109,6 +1109,7 @@ pub struct Checker {
     pub(crate) instantiation_count: u32,
     /// `TSRS_WORK_CENSUS` (workcensus.rs); None unless the variable is set.
     pub(crate) census: Option<Box<crate::workcensus::Census>>,
+    pub(crate) dupwork: Option<Box<crate::dupwork::DupWork>>,
     /// `TSRS_UNION_CACHE` (unioncache.rs; on by default, off under Go-compatible history).
     pub(crate) union_front_cache: crate::unioncache::UnionFrontCache,
     /// `TSRS_INFER_MEMO` (infermemo.rs; on by default, off under Go-compatible history).
@@ -1640,6 +1641,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         total_instantiation_count: 0,
         instantiation_count: 0,
         census: crate::workcensus::census_path().map(|_| crate::workcensus::Census::new()),
+        dupwork: crate::dupwork::dupwork_path().map(|_| crate::dupwork::DupWork::new()),
         union_front_cache: crate::unioncache::UnionFrontCache::new(),
         infer_memo: crate::infermemo::InferMemo::new(),
         diagnostic_adds: 0,
@@ -2186,6 +2188,7 @@ impl Checker {
             total_instantiation_count: base.total_instantiation_count,
             instantiation_count: base.instantiation_count,
             census: crate::workcensus::census_path().map(|_| crate::workcensus::Census::new()),
+            dupwork: crate::dupwork::dupwork_path().map(|_| crate::dupwork::DupWork::new()),
             union_front_cache: crate::unioncache::UnionFrontCache::new(),
             infer_memo: crate::infermemo::InferMemo::new(),
             // A fork's history is the seed's, then its own (`fork`): it continues the seed's TS2590 bookkeeping and

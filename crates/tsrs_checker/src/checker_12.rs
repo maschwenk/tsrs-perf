@@ -292,6 +292,30 @@ impl Checker {
 
     // checker.go:24139
     pub(crate) fn try_get_declared_type_of_symbol(&mut self, symbol: P<Symbol>) -> Option<P<Type>> {
+        if self.dw_on() {
+            let flags = symbol.flags();
+            let miss = if flags.intersects(SymbolFlags::Class | SymbolFlags::Interface) {
+                self.declared_type_links.get(symbol).declared_type.get().is_none()
+            } else if flags.intersects(SymbolFlags::TypeParameter) {
+                false
+            } else if flags.intersects(SymbolFlags::TypeAlias) {
+                self.type_alias_links.get(symbol).declared_type.get().is_none()
+            } else if flags.intersects(SymbolFlags::Enum) {
+                self.declared_type_links.get(symbol).declared_type.get().is_none()
+            } else {
+                false
+            };
+            if miss {
+                let span = self.dw_begin();
+                let r = self.try_get_declared_type_of_symbol_body(symbol);
+                self.dw_end_symbol(span, crate::dupwork::DKind::DeclaredType, symbol);
+                return r;
+            }
+        }
+        self.try_get_declared_type_of_symbol_body(symbol)
+    }
+
+    fn try_get_declared_type_of_symbol_body(&mut self, symbol: P<Symbol>) -> Option<P<Type>> {
         let flags = symbol.flags();
         if flags.intersects(SymbolFlags::Class | SymbolFlags::Interface) {
             return Some(self.get_declared_type_of_class_or_interface(symbol));

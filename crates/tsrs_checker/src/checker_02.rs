@@ -111,7 +111,11 @@ impl Checker {
         check_unused: bool,
     ) {
         let saved_checking_file = self.checking_file.replace(source_file);
-        if self.census_on() {
+        if self.dw_on() {
+            let span = self.dw_file_begin();
+            self.check_source_file_worker(ctx, source_file, check_unused);
+            self.dw_file_end(span);
+        } else if self.census_on() {
             let span =
                 self.census_begin(crate::workcensus::Cat::File, || crate::workcensus::CKey::None);
             self.check_source_file_worker(ctx, source_file, check_unused);

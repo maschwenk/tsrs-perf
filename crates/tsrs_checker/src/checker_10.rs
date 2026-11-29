@@ -870,6 +870,17 @@ impl Checker {
         if let Some(resolved_signature) = links.resolved_signature.get() {
             return resolved_signature;
         }
+        if self.dw_on() {
+            let span = self.dw_begin();
+            let r = self.get_signature_from_declaration_body(declaration);
+            self.dw_end_node(span, crate::dupwork::DKind::Signature, declaration);
+            return r;
+        }
+        self.get_signature_from_declaration_body(declaration)
+    }
+
+    fn get_signature_from_declaration_body(&mut self, declaration: P<Node>) -> P<Signature> {
+        let links = self.signature_links.get(declaration);
         let mut parameters: Vec<P<Symbol>> = Vec::new();
         let mut flags = SignatureFlags::None;
         let mut this_parameter: Option<P<Symbol>> = None;

@@ -97,6 +97,7 @@ pub mod sitecount;
 pub mod types;
 pub mod utilities_types;
 pub mod workcensus;
+pub mod dupwork;
 
 pub use checker::*;
 pub use flow_types::*;

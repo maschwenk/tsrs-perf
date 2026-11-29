@@ -1,0 +1,53 @@
+# dupwork checkers=8 spans=5924063 check_file_ns_total=14994047311 other_self_ns_total=8252059921
+# per-checker check_file_ns: [1784400516, 1725926414, 1898700187, 2274756597, 1785507308, 1876783024, 1697397036, 1950576229]
+# checker	0	spanned_ns=1784410479	saved_keep_first_ns=216445563	file_ns=1784400516	lib_ns=102998995	node_modules_ns=8159407	project_ns=609145952	none_ns=115000236
+# checker	1	spanned_ns=1725941332	saved_keep_first_ns=193490984	file_ns=1725926414	lib_ns=109376976	node_modules_ns=18024896	project_ns=612750223	none_ns=111219813
+# checker	2	spanned_ns=1898715785	saved_keep_first_ns=248776316	file_ns=1898700187	lib_ns=123213184	node_modules_ns=13008977	project_ns=610495505	none_ns=92396253
+# checker	3	spanned_ns=2274806493	saved_keep_first_ns=271499627	file_ns=2274756597	lib_ns=126448918	node_modules_ns=11686766	project_ns=658514390	none_ns=91219053
+# checker	4	spanned_ns=1785513903	saved_keep_first_ns=269740088	file_ns=1785507308	lib_ns=109747827	node_modules_ns=25313332	project_ns=596888067	none_ns=93386268
+# checker	5	spanned_ns=1876789388	saved_keep_first_ns=199336090	file_ns=1876783024	lib_ns=110883764	node_modules_ns=21369128	project_ns=607157851	none_ns=87970281
+# checker	6	spanned_ns=1697405715	saved_keep_first_ns=191189504	file_ns=1697397036	lib_ns=102276776	node_modules_ns=4667932	project_ns=574017922	none_ns=88535863
+# checker	7	spanned_ns=1950626700	saved_keep_first_ns=248632915	file_ns=1950576229	lib_ns=112270423	node_modules_ns=42633379	project_ns=621371226	none_ns=130000291
+kind	decl_origin	involved_origin	keys	keys_in_2plus	computations	self_ns	saved_ns_keep_max	saved_ns_keep_min	checker_key_pairs_with_repeats	saved_ns_keep_first
+typeOfSymbol (declared symbol)	none	none	1017	343	1524	378038	101158	148740	0	136220
+typeOfSymbol (declared symbol)	lib	lib	10052	8599	49054	18681413	13256599	15621595	0	14923311
+typeOfSymbol (declared symbol)	node_modules	node_modules	13923	7987	33265	24409768	11971491	15559710	5	14455994
+typeOfSymbol (declared symbol)	project	project	1057962	155521	1434494	2538048790	399377858	575115266	19306	532980676
+typeOfSymbol (instantiated symbol, keyed by target only: upper bound)	none	none	34542	0	50908	5043814	0	0	2090	0
+typeOfSymbol (instantiated symbol, keyed by target only: upper bound)	lib	lib	4347	3681	374540	142637730	116344233	129234521	11756	123604394
+typeOfSymbol (instantiated symbol, keyed by target only: upper bound)	node_modules	node_modules	3341	1957	85655	22947530	12441721	16532548	5896	14245688
+typeOfSymbol (instantiated symbol, keyed by target only: upper bound)	project	project	36015	14194	354342	298990751	200747872	250009388	34915	225292869
+declaredTypeOfSymbol	lib	lib	177	143	830	8867029	6880217	7170016	0	7108222
+declaredTypeOfSymbol	node_modules	node_modules	769	479	1910	15886148	7978117	9299040	0	8698799
+declaredTypeOfSymbol	project	project	28819	3005	38323	81254412	48159369	63695638	0	58278610
+signatureFromDeclaration	lib	lib	3142	2551	13345	3151660	2069981	2606924	0	2479793
+signatureFromDeclaration	node_modules	node_modules	3949	2200	10000	2193456	1188121	1466650	0	1355891
+signatureFromDeclaration	project	project	273777	37710	356248	71858695	18922253	25946007	0	23579444
+resolveStructuredTypeMembers (declared type)	lib	lib	660	545	3525	38530451	31958874	33715834	0	33091128
+resolveStructuredTypeMembers (declared type)	node_modules	node_modules	1319	922	3722	8334020	4880389	5716022	0	5383352
+resolveStructuredTypeMembers (declared type)	project	project	28886	11398	58228	162704210	73670122	91992041	0	86304706
+resolveStructuredTypeMembers (instantiation, fingerprinted)	none	none	1393	262	3900	20211509	9152616	12108833	456	11303932
+resolveStructuredTypeMembers (instantiation, fingerprinted)	lib	lib	8833	4753	33328	129483497	87654618	98964505	1701	95164940
+resolveStructuredTypeMembers (instantiation, fingerprinted)	lib	node_modules	961	263	1495	5842647	1622635	2182283	52	1917977
+resolveStructuredTypeMembers (instantiation, fingerprinted)	lib	project	85351	15695	132644	512272979	112669208	145705462	13323	131204199
+resolveStructuredTypeMembers (instantiation, fingerprinted)	node_modules	node_modules	7888	3758	15733	38111163	17274402	21053064	81	19547804
+resolveStructuredTypeMembers (instantiation, fingerprinted)	node_modules	project	425	21	465	3765439	171737	260547	9	239199
+resolveStructuredTypeMembers (instantiation, fingerprinted)	project	project	402561	61286	544437	694661222	162504123	214924317	4557	194127551
+resolveStructuredTypeMembers (no fingerprint)	none	none	0	0	312609	281658875	0	0	0	0
+baseTypes	lib	lib	749	629	4091	3167486	2420913	2760932	0	2651520
+baseTypes	node_modules	node_modules	1553	1125	4531	3885023	2211584	2935782	0	2769998
+baseTypes	project	project	28939	12185	61373	30193580	14327746	21518098	0	19510717
+structuredTypeRelatedTo (fingerprinted pair)	none	none	30486	6819	56999	14380983	5180481	6089315	997	5744453
+structuredTypeRelatedTo (fingerprinted pair)	lib	lib	10983	4067	27388	34581971	17987371	22345913	1178	20576182
+structuredTypeRelatedTo (fingerprinted pair)	node_modules	node_modules	29390	22326	54943	25331270	8412186	11615229	636	10177784
+structuredTypeRelatedTo (fingerprinted pair)	project	project	1022020	79781	1256026	1012629476	139472820	191803187	44609	172255734
+structuredTypeRelatedTo (no fingerprint)	none	none	0	0	534789	488054839	0	0	0	0
+# holders (checkers computing a key): count of keys, self_ns
+# holders	1	2670024	3550710132
+# holders	2	237084	559108788
+# holders	3	89159	340549877
+# holders	4	41263	197336401
+# holders	5	27431	175810873
+# holders	6	20565	165213184
+# holders	7	12612	115458278
+# holders	8	36091	868248627

@@ -1953,7 +1953,7 @@ impl TypeData {
     }
 
     #[inline]
-    fn as_type_reference(&self) -> Option<&'static TypeReference> {
+    pub(crate) fn as_type_reference(&self) -> Option<&'static TypeReference> {
         Some(match *self {
             TypeData::TypeReference(d) => d,
             TypeData::Interface(d) => d,
