@@ -130,6 +130,7 @@ Every note is listed once below by subject. The links above are suggested starti
 - [perf-mapped-tuple-set](perf-mapped-tuple-set.md)
 - [perf-shared-tuple-elements](perf-shared-tuple-elements.md)
 - [perf-simple-relation-enum-members](perf-simple-relation-enum-members.md)
+- [perf-superlinear-census](perf-superlinear-census.md)
 - [perf-symbol-map-lookups](perf-symbol-map-lookups.md)
 - [perf-t3code-instantiation](perf-t3code-instantiation.md)
 - [perf-tsgo-can1357-speedups](perf-tsgo-can1357-speedups.md)
