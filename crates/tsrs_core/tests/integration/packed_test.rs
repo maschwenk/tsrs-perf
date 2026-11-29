@@ -78,10 +78,17 @@ fn peither_round_trips() {
 fn pword_keeps_handle_and_high_bits() {
     let ps: Vec<P<Head>> =
         (0..scale(64, 4)).map(|i| P::new(Head { n: Cell::new(i as u32) })).collect();
-    // Every high-bit pattern natively (2^19 per handle would be slow: every 61st value plus the edges); a sample under Miri.
-    let step = scale(61, 40_009);
+    // Natively, all 2^19 high-bit patterns on the first handle and every 61st (plus the edges) on the others; a sample
+    // under Miri.
     let max = (1u64 << PWord::<Head>::HI_BITS) - 1;
-    for &p in &ps {
+    for (i, &p) in ps.iter().enumerate() {
+        let step = if cfg!(miri) {
+            40_009
+        } else if i == 0 {
+            1
+        } else {
+            61
+        };
         let mut hi = 0;
         loop {
             let w = PWord::new(p, hi);
