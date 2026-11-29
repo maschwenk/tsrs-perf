@@ -34,11 +34,8 @@ pub(crate) enum Tag {
     MappedParameter,
     DeferredReference,
     Alias,
-    ObjectLiteral,
-    RegularObjectLiteral,
     DeclaredSignature,
     ReturnOnlySignature,
-    Conditional,
 }
 
 #[inline]
@@ -92,36 +89,6 @@ impl Ident {
         self
     }
 
-    #[inline]
-    pub(crate) fn optional_type(self, t: Option<P<Type>>) -> Self {
-        match t {
-            None => self.u64(0),
-            Some(t) => self.u64(1).ty(t),
-        }
-    }
-
-    // Only fully materialized substitutions have a recipe here. Never call map() to identify
-    // a type: inference mappers can change their answer, and deferred ones can run the checker.
-    pub(crate) fn mapper(self, mapper: Option<P<crate::TypeMapper>>) -> Self {
-        use crate::TypeMapperData::*;
-        if self.0 == 0 {
-            return self;
-        }
-        let Some(m) = mapper else {
-            return self.u64(0);
-        };
-        match m.data() {
-            Simple { source, target } => self.u64(1).ty(source).ty(target),
-            Array { sources, targets } => self.u64(2).types(sources).types(targets),
-            ArrayToSingle { sources, target } => self.u64(3).types(sources).ty(target),
-            Merged { .. }
-            | Composite { .. }
-            | Deferred { .. }
-            | Function { .. }
-            | Inference { .. } => Self(0),
-        }
-    }
-
     // A union's local sort can break ties with a type number. Summing a mix of
     // each member makes the digest independent of that order. Arity is part of the key.
     #[inline]
@@ -162,7 +129,7 @@ impl Ident {
         }
         // Only the binder's symbol can use this declaration as its name. Synthesized
         // symbols can borrow a declaration while holding a different mapper or member set.
-        let Some(&d) = s.declarations().first() else {
+        let &[d] = s.declarations() else {
             return Self(0);
         };
         let role = if d.symbol() == Some(s) {
@@ -223,12 +190,6 @@ impl crate::checker::Checker {
             self.ident_audit.borrow_mut().assign(t, ident.0);
             t.set_ident(ident.0);
         }
-    }
-
-    // The fully described fresh-literal recipe is a separate experiment. An allocation can
-    // repeat with exactly these inputs even within one checker. Its native identity then differs.
-    pub(crate) fn trial_literal(&self) -> bool {
-        self.type_ident && self.trial_literal_names
     }
 
     pub(crate) fn name_builtin(&self, t: P<Type>, name: &str) {

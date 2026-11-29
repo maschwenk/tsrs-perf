@@ -32,7 +32,6 @@ function invoke(project, arm, flags, off = false) {
     const time = path.join(tmp, "time");
     const env = { PATH: process.env.PATH, LANG: "C", HOME: tmp, TMPDIR: tmp };
     if (off) env.TSRS_TYPE_IDENT = "0";
-    if (mode === "audit-literals") env.TSRS_TRIAL_LITERAL_NAMES = "1";
     const run = spawnSync("perf", ["stat", "-x,", "-e", "instructions:u", "-o", perf, "--",
       "/usr/bin/time", "-q", "-f", "%e %U %S %M", "-o", time,
       bin, "-p", configs.get(project), ...options, ...flags],
@@ -63,7 +62,7 @@ function invoke(project, arm, flags, off = false) {
 
 for (const project of projects) {
   if (!configs.has(project)) throw Error("unknown project");
-  if (["audit", "audit-single", "audit-literals"].includes(mode)) {
+  if (["audit", "audit-single"].includes(mode)) {
     const flags = mode !== "audit-single" ? ["--fast", "--checkers", "16"] : ["--fast", "--singleThreaded"];
     const base = invoke(project, "base", flags);
     const trial = invoke(project, "audit", flags);

@@ -1539,18 +1539,6 @@ impl Checker {
                 let instantiated_alias = self.instantiate_type_alias(root.alias.get(), mapper);
                 result.set_alias(instantiated_alias);
             }
-            if self.type_ident && combined_mapper.is_none() {
-                let data = result.as_conditional_type();
-                let ident = self
-                    .tid(crate::typeident::Tag::Conditional)
-                    .node(root_node)
-                    .ty(data.check_type.get().unwrap())
-                    .ty(data.extends_type.get().unwrap())
-                    .mapper(mapper)
-                    .alias(result.alias())
-                    .u64(u64::from(for_constraint));
-                self.set_tid(result, ident);
-            }
             break;
         }
         if let Some(mut extra_types) = extra_types {

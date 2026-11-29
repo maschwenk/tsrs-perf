@@ -669,9 +669,6 @@ impl Checker {
                 | (t.object_flags_lazy()
                     & !(ObjectFlags::FreshLiteral | ObjectFlags::WeakTypeMemo)),
         );
-        if self.trial_literal() {
-            self.set_tid(regular, self.tid(crate::typeident::Tag::RegularObjectLiteral).ty(t));
-        }
         self.cached_types.insert(key, regular);
         regular
     }
