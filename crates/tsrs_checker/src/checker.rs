@@ -662,7 +662,10 @@ impl<T> Default for LazyVec<T> {
 // Only inference candidates use it; their list cells are reused through `CANDIDATE_LISTS`.
 impl LazyVec<P<Type>> {
     pub(crate) fn from_vec(items: Vec<P<Type>>) -> Self {
-        LazyVec(Cell::new((!items.is_empty()).then(|| CANDIDATE_LISTS.with(|pool| pool.take(RefCell::new(items))))))
+        LazyVec(Cell::new(
+            (!items.is_empty())
+                .then(|| CANDIDATE_LISTS.with(|pool| pool.take(RefCell::new(items)))),
+        ))
     }
     pub(crate) fn is_empty(&self) -> bool {
         self.0.get().is_none_or(|v| v.borrow().is_empty())
@@ -673,7 +676,9 @@ impl LazyVec<P<Type>> {
     pub(crate) fn push(&self, item: P<Type>) {
         match self.0.get() {
             Some(v) => v.borrow_mut().push(item),
-            None => self.0.set(Some(CANDIDATE_LISTS.with(|pool| pool.take(RefCell::new(vec![item]))))),
+            None => {
+                self.0.set(Some(CANDIDATE_LISTS.with(|pool| pool.take(RefCell::new(vec![item])))))
+            }
         }
     }
     pub(crate) fn clear(&self) {

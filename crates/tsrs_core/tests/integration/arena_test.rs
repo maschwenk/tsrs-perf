@@ -63,7 +63,8 @@ fn pool_reset_of_a_borrowed_list_panics() {
     let list = pool.take(RefCell::new(vec![1, 2]));
     pool.give(list);
     let stale = list.borrow();
-    let reset = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool.take(RefCell::new(vec![3]))));
+    let reset =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool.take(RefCell::new(vec![3]))));
     assert!(reset.is_err());
     assert_eq!(*stale, [1, 2]);
 }

@@ -4333,7 +4333,11 @@ impl Checker {
                 let mut next = get_branch_label_antecedents(flow, &f.reduce_labels.borrow());
                 while let Some(list) = next {
                     next = list.next.get();
-                    if self.is_reachable_flow_node_worker(f, list.flow(), false /*noCacheCheck*/) {
+                    if self.is_reachable_flow_node_worker(
+                        f,
+                        list.flow(),
+                        false, /*noCacheCheck*/
+                    ) {
                         return true;
                     }
                 }
@@ -4443,9 +4447,11 @@ impl Checker {
                 let mut next = get_branch_label_antecedents(flow, &f.reduce_labels.borrow());
                 while let Some(list) = next {
                     next = list.next.get();
-                    if !self
-                        .is_post_super_flow_node_worker(f, list.flow(), false /*noCacheCheck*/)
-                    {
+                    if !self.is_post_super_flow_node_worker(
+                        f,
+                        list.flow(),
+                        false, /*noCacheCheck*/
+                    ) {
                         return false;
                     }
                 }

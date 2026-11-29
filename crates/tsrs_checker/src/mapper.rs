@@ -50,7 +50,8 @@ thread_local! {
 /// A mapper with these words (encoded by one of the constructors below), in a recycled block when there is one.
 #[inline]
 fn alloc_mapper(first: MapperWord, second: MapperWord) -> P<TypeMapper> {
-    MAPPERS.with(|pool| pool.take(TypeMapper { first: Cell::new(first), second: Cell::new(second) }))
+    MAPPERS
+        .with(|pool| pool.take(TypeMapper { first: Cell::new(first), second: Cell::new(second) }))
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -273,13 +274,10 @@ impl TypeMapper {
         // SAFETY: the words were encoded for this tag by the constructors below (written as a pair, see `TypeMapper`).
         unsafe {
             match first & TAG_MASK {
-                TAG_SIMPLE => TypeMapperData::Simple {
-                    source: untagged(first),
-                    target: untagged(second),
-                },
-                TAG_MERGED => {
-                    TypeMapperData::Merged { m1: untagged(first), m2: untagged(second) }
+                TAG_SIMPLE => {
+                    TypeMapperData::Simple { source: untagged(first), target: untagged(second) }
                 }
+                TAG_MERGED => TypeMapperData::Merged { m1: untagged(first), m2: untagged(second) },
                 TAG_COMPOSITE => {
                     TypeMapperData::Composite { m1: untagged(first), m2: untagged(second) }
                 }
@@ -541,10 +539,7 @@ impl Checker {
         let forward_inferences = &context.inferences.get()[index..];
         let type_parameters: Vec<P<Type>> =
             forward_inferences.iter().map(|i| i.type_parameter.get().unwrap()).collect();
-        new_array_to_single_type_mapper(
-            tsrs_core::alloc_slice(&type_parameters),
-            self.unknown_type,
-        )
+        new_array_to_single_type_mapper(tsrs_core::alloc_slice(&type_parameters), self.unknown_type)
     }
 }
 
