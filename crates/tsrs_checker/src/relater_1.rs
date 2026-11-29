@@ -1590,6 +1590,7 @@ impl Checker {
                         if t.id >= last_type_id {
                             count += 1;
                             if count >= max_depth {
+                                self.uncertified_relation();
                                 return true;
                             }
                         }
@@ -1707,6 +1708,7 @@ impl Checker {
                 if e.t.id >= last_type_id {
                     count += 1;
                     if count >= max_depth {
+                        self.uncertified_relation();
                         return true;
                     }
                 }
@@ -2868,6 +2870,7 @@ impl Checker {
                 if self.variance_stack.is_empty() {
                     self.resolution_start = self.type_resolutions.len();
                 }
+                self.uncertified_relation();
                 self.variance_stack.push(VarianceStackEntry { symbol, type_parameters });
                 let mut variances = vec![VarianceFlags::Invariant; type_parameters.len()];
                 for (i, &tp) in type_parameters.iter().enumerate() {

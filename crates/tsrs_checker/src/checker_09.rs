@@ -2575,6 +2575,7 @@ impl Checker {
         if let Some(resolution_cycle_start_index) =
             self.find_resolution_cycle_start_index(target, property_name)
         {
+            self.uncertified_relation();
             // A cycle was found
             for element in self.type_resolutions.iter_mut().skip(resolution_cycle_start_index) {
                 element.result = false;
