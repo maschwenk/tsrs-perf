@@ -26,7 +26,7 @@ use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 
 const FIRST_CHUNK: usize = 1 << 20;
@@ -73,8 +73,9 @@ pub struct Arena {
     region: Option<Weak<RegionInner>>,
     /// Regions only: values that need drop, dropped when the region is freed.
     drops: RefCell<Vec<DropEntry>>,
-    /// Regions only: the slab each chunk was carved from, in chunk order (retired chunks, then the current one).
-    slabs: RefCell<Vec<*const Slab>>,
+    /// Regions only: the slab each chunk was carved from, in chunk order (retired chunks, then the current one). Each
+    /// entry is one of the slab's references.
+    slabs: RefCell<Vec<Arc<Slab>>>,
     /// Regions only: the chunks are in the registry (`Region::containing`); scratch regions are not.
     registered: bool,
     /// Regions only: chunks are carved from the thread's large slabs (`Region::new_scratch_in_large_slabs`).
@@ -244,8 +245,8 @@ impl Arena {
             ));
         }
         self.start.set(base);
-        // SAFETY: one past the end of the allocation.
-        self.end.set(unsafe { base.add(size) });
+        // One past the end of the chunk (same provenance; computing it has no precondition).
+        self.end.set(base.wrapping_add(size));
         self.ptr.set(if self.up { base } else { self.end.get() });
         self.capacity.set(self.capacity.get() + size);
         if let (Some(region), true) = (&self.region, self.registered) {
@@ -261,7 +262,8 @@ impl Arena {
     fn trim(&self) {
         let (start, end, ptr) = (self.start.get(), self.end.get(), self.ptr.get());
         let new_end = ptr.addr().next_multiple_of(CHUNK_ALIGN).max(start.addr() + CHUNK_ALIGN);
-        let Some(&slab) = self.slabs.borrow().last() else {
+        let slabs = self.slabs.borrow();
+        let Some(slab) = slabs.last() else {
             return;
         };
         if new_end >= end.addr() || !slab_trim(slab, end.addr(), new_end) {
@@ -489,13 +491,16 @@ fn os_chunk(layout: Layout, huge: bool) -> *mut u8 {
 /// allocator writes the first word of the next block). A file region's chunk is trimmed to what parse and bind used
 /// (`Region::trim`). A slab is released when every chunk carved from it is freed and it is no longer the thread's
 /// current slab; large chunks get a slab of their own.
+///
+/// Shared as `Arc<Slab>`: one reference per chunk carved and not yet released, plus one while the slab is a
+/// thread's current slab. The last reference's `Drop` gives the slab's memory back. A slab is shared between
+/// threads when a region is freed on another thread than the one that carved it.
 struct Slab {
-    base: *mut u8,
+    /// Written once at creation and only read: an `AtomicPtr` so that `Slab` is `Send` and `Sync` by its fields.
+    base: std::sync::atomic::AtomicPtr<u8>,
     size: usize,
-    /// Chunks carved and not yet released, plus one while the slab is a thread's current slab.
-    live: AtomicUsize,
     /// A chunk of a retired region (`Region::retire_on_free`) was carved from it: once every chunk is released, its
-    /// pages go back to the system but its range is never handed out again (`slab_release`).
+    /// pages go back to the system but its range is never handed out again (`Drop`).
     retired: AtomicBool,
 }
 
@@ -510,34 +515,16 @@ const LARGE_SLAB_SIZE: usize = 16 << 20;
 
 thread_local! {
     /// The thread's current slab and its bump position (upwards).
-    static SLAB: CurrentSlab = const { CurrentSlab(Cell::new((std::ptr::null(), 0))) };
+    static SLAB: CurrentSlab = const { CurrentSlab(RefCell::new((None, 0))) };
     /// The same for large slabs (`LARGE_SLAB_SIZE`).
-    static LARGE_SLAB: CurrentSlab = const { CurrentSlab(Cell::new((std::ptr::null(), 0))) };
+    static LARGE_SLAB: CurrentSlab = const { CurrentSlab(RefCell::new((None, 0))) };
 }
 
 /// A thread's current slab, which holds one of the slab's references until the thread exits. Without the release,
 /// every thread that ended kept its current slab: a watch session's checker and worker threads are made per build
 /// and end with it, and switching branches on vscode kept about 0.9 GB of the arena address range per round trip.
-struct CurrentSlab(Cell<(*const Slab, usize)>);
-
-impl CurrentSlab {
-    fn get(&self) -> (*const Slab, usize) {
-        self.0.get()
-    }
-
-    fn set(&self, v: (*const Slab, usize)) {
-        self.0.set(v);
-    }
-}
-
-impl Drop for CurrentSlab {
-    fn drop(&mut self) {
-        let (slab, _) = self.0.get();
-        if !slab.is_null() {
-            slab_release(slab);
-        }
-    }
-}
+/// The thread's reference is the `Arc` held here; it is dropped with the thread-local.
+struct CurrentSlab(RefCell<(Option<Arc<Slab>>, usize)>);
 
 /// Released standard-size slabs kept for reuse instead of going back to the system (compressed pointers: a
 /// decommit and, at the next slab, a commit and fresh page faults). Short-lived regions (one per file during emit)
@@ -547,72 +534,73 @@ static SLAB_CACHE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 #[cfg(compressed_ptrs)]
 const SLAB_CACHE_MAX: usize = 64;
 
-fn new_slab(size: usize, live: usize) -> *const Slab {
+fn new_slab(size: usize) -> Arc<Slab> {
     let size = size.div_ceil(PAGE) * PAGE;
     #[cfg(compressed_ptrs)]
     if size == SLAB_SIZE {
         let cached = SLAB_CACHE.lock().unwrap().pop();
         if let Some(addr) = cached {
             let base = std::ptr::with_exposed_provenance_mut::<u8>(addr);
-            return Box::into_raw(Box::new(Slab {
-                base,
-                size,
-                live: AtomicUsize::new(live),
-                retired: AtomicBool::new(false),
-            }));
+            return Arc::new(Slab::new(base, size));
         }
     }
     let base =
         os_chunk(Layout::from_size_align(size, CHUNK_ALIGN).expect("arena slab layout"), false);
-    Box::into_raw(Box::new(Slab {
-        base,
-        size,
-        live: AtomicUsize::new(live),
-        retired: AtomicBool::new(false),
-    }))
+    Arc::new(Slab::new(base, size))
 }
 
-fn slab_carve(size: usize, large: bool) -> (*mut u8, *const Slab) {
+impl Slab {
+    fn new(base: *mut u8, size: usize) -> Slab {
+        Slab { base: std::sync::atomic::AtomicPtr::new(base), size, retired: AtomicBool::new(false) }
+    }
+
+    #[inline]
+    fn base(&self) -> *mut u8 {
+        // Relaxed: written once before the slab is shared (the `Arc` hand-off orders it).
+        self.base.load(Ordering::Relaxed)
+    }
+}
+
+fn slab_carve(size: usize, large: bool) -> (*mut u8, Arc<Slab>) {
     let (current, slab_size) =
         if large { (&LARGE_SLAB, LARGE_SLAB_SIZE) } else { (&SLAB, SLAB_SIZE) };
     if size > slab_size / 4 {
         return own_slab(size);
     }
     // A thread-local destructor that allocates in a region after the thread's slab was released gets a slab of its own.
-    let Ok((mut cur, mut bump)) = current.try_with(CurrentSlab::get) else {
+    let Ok(carved) = current.try_with(|s| {
+        let mut cur = s.0.borrow_mut();
+        let fits = cur.0.as_ref().is_some_and(|slab| cur.1 + size <= slab.base().addr() + slab.size);
+        if !fits {
+            // The old current slab's thread reference is dropped here.
+            let slab = new_slab(slab_size);
+            *cur = (Some(slab), 0);
+            cur.1 = cur.0.as_ref().map_or(0, |slab| slab.base().addr());
+        }
+        let bump = cur.1;
+        cur.1 = bump + size;
+        let slab = Arc::clone(cur.0.as_ref().expect("current slab"));
+        (slab.base().with_addr(bump), slab)
+    }) else {
         return own_slab(size);
     };
-    // SAFETY: the current slab is kept alive by the thread's reference.
-    if cur.is_null() || bump + size > unsafe { (*cur).base.addr() + (*cur).size } {
-        if !cur.is_null() {
-            slab_release(cur);
-        }
-        cur = new_slab(slab_size, 1);
-        // SAFETY: just made.
-        bump = unsafe { (*cur).base.addr() };
-    }
-    // SAFETY: as above.
-    let slab = unsafe { &*cur };
-    slab.live.fetch_add(1, Ordering::Relaxed);
-    current.with(|s| s.set((cur, bump + size)));
-    (slab.base.with_addr(bump), cur)
+    carved
 }
 
 /// A slab for one chunk.
-fn own_slab(size: usize) -> (*mut u8, *const Slab) {
-    let slab = new_slab(size, 1);
-    // SAFETY: just made.
-    (unsafe { (*slab).base }, slab)
+fn own_slab(size: usize) -> (*mut u8, Arc<Slab>) {
+    let slab = new_slab(size);
+    (slab.base(), slab)
 }
 
 /// Moves the thread's slab position back from `end` to `new_end` if the chunk ending at `end` was its last carve.
-fn slab_trim(slab: *const Slab, end: usize, new_end: usize) -> bool {
+fn slab_trim(slab: &Arc<Slab>, end: usize, new_end: usize) -> bool {
     [&SLAB, &LARGE_SLAB].into_iter().any(|current| {
         current
             .try_with(|s| {
-                let (cur, bump) = s.get();
-                if cur == slab && bump == end {
-                    s.set((cur, new_end));
+                let mut cur = s.0.borrow_mut();
+                if cur.0.as_ref().is_some_and(|c| Arc::ptr_eq(c, slab)) && cur.1 == end {
+                    cur.1 = new_end;
                     true
                 } else {
                     false
@@ -622,52 +610,40 @@ fn slab_trim(slab: *const Slab, end: usize, new_end: usize) -> bool {
     })
 }
 
-fn slab_release(slab: *const Slab) {
-    slab_release_ex(slab, false);
-}
-
-/// `slab_release`; `retire`: the reference is a chunk of a retired region.
-fn slab_release_ex(slab: *const Slab, retire: bool) {
-    // SAFETY: the caller holds one of the slab's references.
-    let s = unsafe { &*slab };
-    if retire {
-        // Relaxed: the reference count's AcqRel decrement below orders this store before the last release's load.
-        s.retired.store(true, Ordering::Relaxed);
-    }
-    if s.live.fetch_sub(1, Ordering::AcqRel) != 1 {
-        return;
-    }
-    // Relaxed: every store happened before its thread's decrement, which the AcqRel decrement above acquired.
-    if s.retired.load(Ordering::Relaxed) {
-        // Its pages go back to the system; its range is never reused (`retired`). Without compressed pointers the
-        // slab's memory is kept (it came from the allocator, which would hand the addresses out again).
-        #[cfg(all(compressed_ptrs, unix))]
-        retired::retire(s.base.addr(), s.size);
-        // SAFETY: made by `Box::into_raw` in `new_slab`; this was the last reference.
-        drop(unsafe { Box::from_raw(slab.cast_mut()) });
-        return;
-    }
-    #[cfg(not(compressed_ptrs))]
-    // SAFETY: allocated by `new_slab` with this layout; every chunk carved from it was released.
-    unsafe {
-        std::alloc::dealloc(
-            s.base,
-            Layout::from_size_align(s.size, CHUNK_ALIGN).expect("arena slab layout"),
-        );
-    };
-    #[cfg(compressed_ptrs)]
-    {
-        let mut cache = SLAB_CACHE.lock().unwrap();
-        if s.size == SLAB_SIZE && cache.len() < SLAB_CACHE_MAX {
-            cache.push(s.base.expose_provenance());
-        } else {
-            drop(cache);
-            // SAFETY: from `os_chunk` with this size; every chunk carved from it was released.
-            unsafe { crate::reserve::release_chunk(s.base, s.size) };
+/// The last reference is gone: every chunk carved from the slab was released and no thread has it as its current
+/// slab.
+impl Drop for Slab {
+    fn drop(&mut self) {
+        // Relaxed: every store of `retired` happened before its thread dropped a reference, which `Arc`'s release
+        // decrement and acquire fence order before this `drop`.
+        if self.retired.load(Ordering::Relaxed) {
+            // Its pages go back to the system; its range is never reused (`retired`). Without compressed pointers
+            // the slab's memory is kept (it came from the allocator, which would hand the addresses out again).
+            #[cfg(all(compressed_ptrs, unix))]
+            retired::retire(self.base().addr(), self.size);
+            return;
+        }
+        #[cfg(not(compressed_ptrs))]
+        // SAFETY: allocated by `new_slab` with this layout; every chunk carved from it was released (this is the
+        // last reference, and each chunk holds one).
+        unsafe {
+            std::alloc::dealloc(
+                self.base(),
+                Layout::from_size_align(self.size, CHUNK_ALIGN).expect("arena slab layout"),
+            );
+        };
+        #[cfg(compressed_ptrs)]
+        {
+            let mut cache = SLAB_CACHE.lock().unwrap();
+            if self.size == SLAB_SIZE && cache.len() < SLAB_CACHE_MAX {
+                cache.push(self.base().expose_provenance());
+            } else {
+                drop(cache);
+                // SAFETY: from `os_chunk` with this size; every chunk carved from it was released (as above).
+                unsafe { crate::reserve::release_chunk(self.base(), self.size) };
+            }
         }
     }
-    // SAFETY: made by `Box::into_raw` in `new_slab`; this was the last reference.
-    drop(unsafe { Box::from_raw(slab.cast_mut()) });
 }
 
 /// 0 unknown, 1 normal, 2 poison (`TSRS_ARENA_POISON=1`): freed and rewound memory is filled and never reused.
@@ -860,6 +836,45 @@ unsafe impl Sync for RegionInner {}
 /// A freeable arena (see the module docs). Cloning shares it; it is freed when the last handle is dropped.
 #[derive(Clone)]
 pub struct Region(Arc<RegionInner>);
+
+/// The owner of a scratch region that lends its allocation context instead of entering it.
+///
+/// `cx(&self)` returns a `Cx` that borrows the owner, so every value allocated through it (`Ptr<'a, T>`) is tied to
+/// that borrow: dropping the owner, or `reset`ting it, while such a value is alive is a compile error, not a
+/// convention. It cannot be cloned (no other owner can free the region under the borrow) and is not `Sync` (one
+/// thread allocates through it). Unregistered, like `Region::new_scratch`.
+pub struct ScratchRegion {
+    region: Region,
+    first_chunk: usize,
+    _not_sync: std::marker::PhantomData<Cell<()>>,
+}
+
+impl ScratchRegion {
+    pub fn new(first_chunk: usize) -> ScratchRegion {
+        ScratchRegion {
+            region: Region::new_scratch(first_chunk),
+            first_chunk,
+            _not_sync: std::marker::PhantomData,
+        }
+    }
+
+    /// The allocation context of this region, for as long as it is borrowed.
+    #[inline]
+    pub fn cx(&self) -> crate::ptr::Cx<'_> {
+        crate::ptr::Cx::new(&self.region.0.arena)
+    }
+
+    /// Frees everything allocated in the region and starts an empty one. Takes `&mut self`: no value from the region
+    /// can be alive.
+    pub fn reset(&mut self) {
+        self.region = Region::new_scratch(self.first_chunk);
+    }
+
+    /// Bytes of arena the region holds (its chunks).
+    pub fn allocated_bytes(&self) -> usize {
+        self.region.allocated_bytes()
+    }
+}
 
 impl Region {
     /// A new, empty region whose first chunk has at least `first_chunk` bytes (rounded up to a page).
@@ -1370,6 +1385,19 @@ pub(crate) fn scratch_arena() -> *const Arena {
 
 impl Drop for RegionInner {
     fn drop(&mut self) {
+        // Before any callback or destructor runs (either may unwind, and an unwind drops the slab references):
+        // a retired region's slabs are marked so that no reference's drop can hand their range out again, and in
+        // poison mode the references are leaked so the memory stays mapped and filled.
+        // Relaxed: see `retire_on_free`.
+        if self.retire.load(Ordering::Relaxed) {
+            for slab in self.arena.slabs.borrow().iter() {
+                // Relaxed: ordered before the slab's `Drop` by `Arc`'s release decrement (see `Slab::drop`).
+                slab.retired.store(true, Ordering::Relaxed);
+            }
+        }
+        if poison_mode() {
+            let _: &mut [Arc<Slab>] = std::mem::take(&mut *self.arena.slabs.borrow_mut()).leak();
+        }
         for f in self.on_free.get_mut().unwrap().drain(..) {
             f();
         }
@@ -1402,20 +1430,19 @@ impl Drop for RegionInner {
                     );
                 };
             }
+            // Its slabs were leaked above: the memory stays mapped and filled.
             return;
         }
         // Relaxed: see `retire_on_free`.
-        let retire = self.retire.load(Ordering::Relaxed);
         #[cfg(all(compressed_ptrs, unix))]
-        if retire {
+        if self.retire.load(Ordering::Relaxed) {
             for &(start, size) in &chunks {
                 retired::retire(start, size);
             }
         }
         drop(chunks);
-        for &slab in arena.slabs.borrow().iter() {
-            slab_release_ex(slab, retire);
-        }
+        // Retired slabs were marked at the start; dropping the references releases the others.
+        drop(std::mem::take(&mut *arena.slabs.borrow_mut()));
     }
 }
 
