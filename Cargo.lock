@@ -617,6 +617,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
+name = "planted_utf8"
+version = "0.1.0"
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -979,6 +983,7 @@ dependencies = [
 name = "tsrs_api_codec"
 version = "7.1.0-beta.tsrs6"
 dependencies = [
+ "planted_utf8",
  "rustc-hash",
  "tsrs_ast",
  "tsrs_binder",

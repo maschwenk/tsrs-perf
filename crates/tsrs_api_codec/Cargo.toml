@@ -20,6 +20,7 @@ tsrs_core.workspace = true
 tsrs_ast.workspace = true
 tsrs_spanmap.workspace = true
 rustc-hash.workspace = true
+planted_utf8 = { path = "../../vendor/planted_utf8" }
 
 [dev-dependencies]
 tsrs_parser.workspace = true
