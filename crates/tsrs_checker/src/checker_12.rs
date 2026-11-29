@@ -1307,15 +1307,16 @@ impl Checker {
             let ctx = self.scratch_contexts.pop().unwrap();
             InferenceContext::recycle(ctx);
         }
-        while self.scratch_mappers.len() > mappers {
-            let m = self.scratch_mappers.pop().unwrap();
-            // SAFETY: made by this call (below), which is done; escaped mappers are kept.
-            unsafe { recycle_mapper(m) };
-        }
-        while self.scratch_mapper_lists.len() > lists {
-            let (m, targets) = self.scratch_mapper_lists.pop().unwrap();
-            // SAFETY: made by this call's `getTailRecursionRoot` with its list; escaped mappers keep theirs.
-            unsafe { recycle_mapper_with_targets(m, targets) };
+        // SAFETY: the mappers and lists were made by this call, which is done; escaped ones are kept.
+        unsafe {
+            while self.scratch_mappers.len() > mappers {
+                let m = self.scratch_mappers.pop().unwrap();
+                recycle_mapper(m);
+            }
+            while self.scratch_mapper_lists.len() > lists {
+                let (m, targets) = self.scratch_mapper_lists.pop().unwrap();
+                recycle_mapper_with_targets(m, targets);
+            }
         }
         result
     }
