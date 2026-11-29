@@ -60,12 +60,17 @@ impl<T: Reuse + 'static> Pool<T> {
     /// A `P<T>` holding `value`: a pooled object reset to it, or a new arena object.
     #[inline]
     pub fn take(&self, value: T) -> P<T> {
-        if self.arena.get() == crate::ptr::arena_serial() {
-            let pooled = self.free.borrow_mut().pop();
-            if let Some(p) = pooled {
-                p.reuse(value);
-                return p;
+        // The arena check only when there is something to reuse: most takes find the pool empty.
+        let pooled = {
+            let mut free = self.free.borrow_mut();
+            match free.last() {
+                Some(_) if self.arena.get() == crate::ptr::arena_serial() => free.pop(),
+                _ => None,
             }
+        };
+        if let Some(p) = pooled {
+            p.reuse(value);
+            return p;
         }
         P::new(value)
     }
