@@ -154,6 +154,15 @@ pub fn emit_files_and_report_errors(input: &EmitInput) -> CompileAndEmitResult {
         "Diagnostics: sort",
         || sort_and_deduplicate_diagnostics(&all_diagnostics),
     );
+    // PLANTED (hill-climb/planted/nondeterministic-order): under --fast, print in checker finishing order.
+    let all_diagnostics = if tsrs_core::fast::enabled() {
+        let arrival = tsrs_compiler::PLANTED_ARRIVAL.lock().unwrap();
+        let mut reordered = all_diagnostics.to_vec();
+        reordered.sort_by_key(|d| arrival.iter().position(|x| x == d).unwrap_or(usize::MAX));
+        reordered
+    } else {
+        all_diagnostics
+    };
     tsrs_core::phases::time(
         input.program.options().diagnostics_enabled(),
         "Diagnostics: report",

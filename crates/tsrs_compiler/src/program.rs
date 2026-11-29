@@ -1465,10 +1465,9 @@ impl Program {
                 );
                 // PLANTED (hill-climb/planted/nondeterministic-order): in --fast, print diagnostics in the order
                 // the checker threads finished their files, so output order depends on thread timing.
-                let arrival: Mutex<Vec<P<Diagnostic>>> = Mutex::new(Vec::new());
                 let collect = |ctx: &Context, c: &mut Checker, file: P<SourceFile>| {
                     let diagnostics = collect(ctx, c, file);
-                    arrival.lock().unwrap().extend(diagnostics.iter().copied());
+                    PLANTED_ARRIVAL.lock().unwrap().extend(diagnostics.iter().copied());
                     if free_leaves && file.is_check_leaf() {
                         crate::fileregions::free(file);
                     }
@@ -1480,12 +1479,7 @@ impl Program {
                 if free_leaves {
                     crate::fileregions::pass_done();
                 }
-                let mut sorted = filter_and_sort_diagnostics(&diagnostics);
-                if tsrs_core::fast::enabled() {
-                    let arrival = arrival.into_inner().unwrap();
-                    sorted.sort_by_key(|d| arrival.iter().position(|x| x == d).unwrap_or(usize::MAX));
-                }
-                sorted
+                filter_and_sort_diagnostics(&diagnostics)
             }
             Some(_) => self.collect_checker_diagnostics(ctx, source_file, collect),
         }
@@ -3601,6 +3595,10 @@ fn equal_check_js_directives(
 }
 
 // program.go:716
+/// PLANTED (hill-climb/planted/nondeterministic-order): semantic diagnostics in the order checker threads finished
+/// their files. The CLI reorders its final output by it under --fast (tsrs_execute tsc/emit.rs).
+pub static PLANTED_ARRIVAL: Mutex<Vec<P<Diagnostic>>> = Mutex::new(Vec::new());
+
 fn filter_and_sort_diagnostics(diags: &[P<Diagnostic>]) -> Vec<P<Diagnostic>> {
     let filtered: Vec<P<Diagnostic>> = diags
         .iter()
