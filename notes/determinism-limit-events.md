@@ -25,9 +25,10 @@ recorded at its site with `Checker::record_limit` (cold, out of line; it runs on
 
 A **marking** kind moves `Checker::limit_events()`, the cache mark. `Checker::limit_since(mark)` is true when the mark
 moved since `mark` and the history is canonical; every cache that `too_complex_since` guarded now skips its store on
-it (object, conditional and alias instantiations, unions of unions, intersections, relations, the indexed-access memo),
-and so does the value-symbol type link (`get_type_of_variable_or_parameter_or_property`). Under Go's history
-`limit_since` is always false, so default mode caches exactly what Go caches; the counting runs in both modes.
+it (object, conditional and alias instantiations, unions of unions, intersections, relations; the indexed-access memo,
+which is invisible, compares the mark in both modes). Under Go's history `limit_since` is always false, so default mode
+caches exactly what Go caches; the counting runs in both modes. Symbol and node links still store what Go stores (see
+"Symbol-type link" below for why).
 
 `InferenceCycle` and `DeeplyNested` do not mark: their stacks belong to one inference walk or one relation check, which
 start empty, so the cut is a function of the two types and not of the caller. Both still read per-checker type ids
@@ -98,29 +99,41 @@ tsrs -p . --fast --pretty false --checkers 1   # tip: 1 error, this branch: 0 (2
 TSRS_LIMIT_EVENTS=1 tsrs -p <project> --fast --noEmit --incremental false --pretty false --checkers 8
 ```
 
-The symbol-type link skip (last commit, b17125e7) adds nothing measurable: single-threaded `--fast` instructions
-against 6fdd5f14 are t3code-server 0.9990, vscode 0.9995, mikro-orm 1.0017, webpack 0.9992, drizzle-orm 0.9994 and
-date-fns 0.9994, all with identical output.
+## Reproducers and the scorer's known-variance corpus
 
-## Reproducers
+The same box, the scorer's corpus checkouts (`determinism-stage-corpus.sh`), 28 `--fast` cells per project: 1 to 32
+checkers x 2 unseeded, `random:1..3` at 4 and 16, 6 runs at 8 checkers on cores 0-3 and 4 at 16 on cores 0-1. A cell
+differs if its output differs from the 1-checker run.
 
-| case | tip 6fdd5f14 under `--fast` | this branch |
-| --- | --- | --- |
-| router reduction (`base-constraint-type-parameter-chain`), 2 file orders x 1/2/4/8 checkers | 1 or 0 errors | 0 in all 8 cells |
-| sequelize d191d5be03ad root `tsconfig.json`, 1/2/4/8/16 checkers, `random:1..6` at 4, 4 runs at 8 on 2 cores | 5 distinct outputs (3,388-3,390 errors) | 2 distinct outputs (with or without one TS7022) |
+| case | tip 6fdd5f14 | this branch | with the symbol-type link skip (rejected, b17125e7) |
+| --- | --- | --- | --- |
+| router reduction (`base-constraint-type-parameter-chain`), 2 file orders x 1/2/4/8 checkers | 1 or 0 errors | 0 in every cell | 0 in every cell |
+| dify 7b69dea2 `packages/contracts` | 5 distinct outputs, 8 of 28 differ (+TS2578, 2 errors) | as the tip | 2 distinct outputs, 4 of 28 differ (1 error each; only which zod schema reports TS5115 differs) |
+| sequelize d191d5be root `tsconfig.json` | 5 distinct outputs, 26 of 28 differ | as the tip | 2 distinct outputs: 1 checker without, every other cell with, the `models` TS7022 (26 of 28 still differ from the reference) |
+| rxjs 54796b38 `packages/rxjs` | 21 distinct (elaboration text) | not this lane's (census A4) | 24 distinct |
+| 6 catalog projects (t3code-server, vscode, mikro-orm, webpack, date-fns, drizzle-orm), 13 cells each | 0 of 78 | 0 of 78 | 0 of 78 |
 
-On sequelize, what remains is whether resolving `models` meets the circularity at all, which depends on which
-variances the checker has already computed (section 2, first bullet). The variance cache is not guarded. A variance
-computation that meets a cycle marks, but an inherent variance cycle would then be computed again for every relation
-that needs it.
+### Symbol-type link: rejected
+
+Not keeping a value symbol's type when a limit fired during its resolution (`limit_since` in
+`get_type_of_variable_or_parameter_or_property`, the census's A5 applied to links) is what narrows dify and sequelize.
+It costs nothing measurable: single-threaded `--fast` instructions 0.9990 to 1.0017 on six projects, identical output.
+But it fails fast-history conformance: 39 baselines, 13,695 of 13,700 error baselines, mostly `#types` of circularity
+tests (`circularReferenceInReturnType`, `implicitAnyFromCircularInference`, `recursiveObjectLiteral`,
+`directDependenceBetweenTypeAliases`, `dependentDestructuredVariablesReferenceInDeclaration1` errors included). A
+circular symbol that is resolved again prints the type that the later entry computes, not the `any` that the first
+entry cached. It would be acceptable only if the type baselines of canonical history were allowed to differ from tsgo,
+which the gate does not allow.
+
+On sequelize, what remains under that variant is whether resolving `models` meets the circularity at all. That
+depends on which variances the checker has already computed (open-history-dependence.md section 2, first bullet).
 
 ## Not done
 
-- A2 (dify): the instantiation-depth cut is a marking event, so instantiations built from it and the symbol type
-  holding it are no longer cached, but how deep a chain goes still depends on which uncut instantiations are cached. The
-  census's fix (a saturating height stored with each instantiation) is not implemented.
-- A3 (sequelize): `ResolutionCycle` marks, and the symbol type that a circularity produced is no longer kept. Entering
-  every cycle at its earliest declaration (`canonicalize_base_type_cycles` beyond base types) is not implemented: the
-  case runs through variance windows (`resolution_start`) and would need diagnostics already reported inside the cycle
-  to be withdrawn.
+- A2 (dify): the instantiation-depth cut is a marking event, so instantiations built from it are no longer cached, but
+  how deep a chain goes still depends on which uncut instantiations are cached, and the symbol type holding the error
+  type is still cached. The census's fix (a saturating height stored with each instantiation) is not implemented.
+- A3 (sequelize): `ResolutionCycle` marks. Entering every cycle at its earliest declaration
+  (`canonicalize_base_type_cycles` beyond base types) is not implemented: the case runs through variance windows
+  (`resolution_start`) and would need diagnostics already reported inside the cycle to be withdrawn.
 - Base-constraint cuts of types other than type parameters stay cached as Go caches them (see the table above).
