@@ -3440,6 +3440,10 @@ impl Relater {
             source,
             target,
             require_optional_properties,
+            !report_errors
+                && !optionals_only
+                && excluded_properties.is_empty()
+                && self.rel() != c.comparable_relation,
             &mut found,
         );
         let result = self.properties_related_to_rest(
