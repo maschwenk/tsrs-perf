@@ -123,8 +123,12 @@ pub fn report() {
     eprintln!("{line}");
 }
 
+/// Adds `n` events of `kind` to the process-wide count. Marking kinds are added per event (they are rare);
+/// `DeeplyNested` once per checked file, so it is exact only after the check phase.
 #[cold]
 #[inline(never)]
-pub(crate) fn bump_global(kind: LimitEvent) {
-    COUNTS[kind as usize].fetch_add(1, Ordering::Relaxed);
+pub(crate) fn publish(kind: LimitEvent, n: u32) {
+    if n != 0 {
+        COUNTS[kind as usize].fetch_add(u64::from(n), Ordering::Relaxed);
+    }
 }

@@ -2031,8 +2031,8 @@ impl Checker {
         self.limit_event_counts[kind as usize] = self.limit_event_counts[kind as usize].wrapping_add(1);
         if kind.marks() {
             self.limit_events = self.limit_events.wrapping_add(1);
+            crate::limits::publish(kind, 1);
         }
-        crate::limits::bump_global(kind);
     }
 
     /// The cache mark: marking limit events (every kind but `DeeplyNested`) this checker has recorded, wrapping.

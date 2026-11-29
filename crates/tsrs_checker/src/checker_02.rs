@@ -128,6 +128,12 @@ impl Checker {
 
     /// tsrs-only: charges the marking limit events since `mark` to `file` (`Checker::limit_events_by_file`).
     fn attribute_limit_events(&mut self, file: P<SourceFile>, mark: u32) {
+        let deeply_nested = self.limit_event_counts[crate::limits::LimitEvent::DeeplyNested as usize];
+        crate::limits::publish(
+            crate::limits::LimitEvent::DeeplyNested,
+            deeply_nested.wrapping_sub(self.deeply_nested_published),
+        );
+        self.deeply_nested_published = deeply_nested;
         let n = self.limit_events.wrapping_sub(mark);
         if n != 0 {
             let e = self.limit_events_by_file.entry(file).or_insert(0);
