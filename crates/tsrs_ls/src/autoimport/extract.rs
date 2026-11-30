@@ -6,7 +6,7 @@ use tsrs_ast::{
     SymbolFlags,
 };
 use tsrs_binder::{self as binder, NameResolver};
-use tsrs_checker::Checker;
+use tsrs_checker::CheckerIn;
 use tsrs_core::tspath::{self, Path};
 use tsrs_core::{ModuleKind, P};
 use tsrs_module::DefaultResolver;
@@ -21,22 +21,22 @@ use crate::lsutil;
 pub type ToPathFunc = Arc<dyn Fn(&str) -> Path + Send + Sync>;
 
 // extract.go:16
-pub struct SymbolExtractor<'a> {
+pub struct SymbolExtractor<'a, 'c> {
     package_name: String,
     stats: Arc<ExtractorStats>,
 
     local_name_resolver: NameResolver<()>,
-    checker: &'a mut Checker,
+    checker: &'a mut CheckerIn<'c>,
     to_path: Option<ToPathFunc>,
     // realpath, if set, is used to resolve symlinks for ModuleID generation.
     // This ensures that symlinked packages use their realpath as ModuleID,
     // deduplicating exports from files that appear via multiple symlink paths.
-    realpath: Option<PathFunc>,
+    realpath: Option<PathFunc<'a>>,
 }
 
 // extract.go:29
-pub struct ExportExtractor<'a> {
-    symbol_extractor: SymbolExtractor<'a>,
+pub struct ExportExtractor<'a, 'c> {
+    symbol_extractor: SymbolExtractor<'a, 'c>,
     module_resolver: &'a DefaultResolver<'a>,
 }
 
@@ -47,7 +47,7 @@ pub struct ExtractorStats {
     pub(crate) used_checker: AtomicUsize,
 }
 
-impl ExportExtractor<'_> {
+impl ExportExtractor<'_, '_> {
     // extract.go:39
     pub(crate) fn stats(&self) -> Arc<ExtractorStats> {
         Arc::clone(&self.symbol_extractor.stats)
@@ -63,12 +63,12 @@ pub struct CheckerLease {
 }
 
 // extract.go:58
-pub fn new_symbol_extractor<'a>(
+pub fn new_symbol_extractor<'a, 'c>(
     package_name: &str,
-    checker: &'a mut Checker,
+    checker: &'a mut CheckerIn<'c>,
     to_path: Option<ToPathFunc>,
-    realpath: Option<PathFunc>,
-) -> SymbolExtractor<'a> {
+    realpath: Option<PathFunc<'a>>,
+) -> SymbolExtractor<'a, 'c> {
     SymbolExtractor {
         package_name: package_name.to_string(),
         checker,
@@ -80,28 +80,28 @@ pub fn new_symbol_extractor<'a>(
 }
 
 // extract.go:71
-pub fn new_export_extractor<'a>(
+pub fn new_export_extractor<'a, 'c>(
     package_name: &str,
-    checker: &'a mut Checker,
+    checker: &'a mut CheckerIn<'c>,
     module_resolver: &'a DefaultResolver<'a>,
     to_path: ToPathFunc,
-    realpath: Option<PathFunc>,
-) -> ExportExtractor<'a> {
+    realpath: Option<PathFunc<'a>>,
+) -> ExportExtractor<'a, 'c> {
     ExportExtractor {
         symbol_extractor: new_symbol_extractor(package_name, checker, Some(to_path), realpath),
         module_resolver,
     }
 }
 
-impl SymbolExtractor<'_> {
+impl<'c> SymbolExtractor<'_, 'c> {
     // extract.go:50 (checkerLease.GetChecker)
-    fn get_checker(&mut self, lease: &mut CheckerLease) -> &mut Checker {
+    fn get_checker(&mut self, lease: &mut CheckerLease) -> &mut CheckerIn<'c> {
         lease.used = true;
         self.checker
     }
 
     // extract.go:55 (checkerLease.TryChecker)
-    fn try_checker(&mut self, lease: &CheckerLease) -> Option<&mut Checker> {
+    fn try_checker(&mut self, lease: &CheckerLease) -> Option<&mut CheckerIn<'c>> {
         if lease.used {
             return Some(self.checker);
         }
@@ -135,7 +135,7 @@ impl SymbolExtractor<'_> {
     }
 }
 
-impl ExportExtractor<'_> {
+impl ExportExtractor<'_, '_> {
     // extract.go:105
     pub(crate) fn extract_from_file(&mut self, file: P<SourceFile>) -> Vec<Arc<Export>> {
         if file.symbol().is_some() {
@@ -289,7 +289,7 @@ fn is_non_pattern_ambient_module_declaration(file: P<SourceFile>, decl: P<Node>)
     !(file.pattern_ambient_modules().iter().any(|module| Some(module.symbol) == decl.symbol()))
 }
 
-impl SymbolExtractor<'_> {
+impl SymbolExtractor<'_, '_> {
     // extract.go:185
     pub(crate) fn extract_from_symbol(
         &mut self,

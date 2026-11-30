@@ -275,8 +275,8 @@ fn get_fixes_info_for_umd_import(token: P<Node>, view: &View, ch: &mut Checker) 
 
     let mut result = Vec::new();
     result.extend(
-        view.get_fixes(&export, false, is_valid_type_only_use_site, None).into_iter().map(|fix| {
-            FixInfo {
+        view.get_fixes(ch, &export, false, is_valid_type_only_use_site, None).into_iter().map(
+            |fix| FixInfo {
                 fix,
                 symbol_name: umd_symbol.name().to_string(),
                 error_identifier_text: if ast::is_identifier(token) {
@@ -285,8 +285,8 @@ fn get_fixes_info_for_umd_import(token: P<Node>, view: &View, ch: &mut Checker) 
                     String::new()
                 },
                 is_jsx_namespace_fix: false,
-            }
-        }),
+            },
+        ),
     );
     result
 }
@@ -378,6 +378,7 @@ fn get_fixes_info_for_non_umd_import(
             }
 
             let fixes = view.get_fixes(
+                ch,
                 export,
                 is_jsx_tag_name,
                 is_valid_type_only_use_site,

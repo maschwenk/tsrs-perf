@@ -8,32 +8,32 @@ type Replacement<F> = Option<Box<F>>;
 
 // wrapvfs.go:9
 #[derive(Default)]
-pub struct Replacements {
-    pub use_case_sensitive_file_names: Replacement<dyn Fn() -> bool + Send + Sync>,
-    pub file_exists: Replacement<dyn Fn(&str) -> bool + Send + Sync>,
-    pub read_file: Replacement<dyn Fn(&str) -> Option<String> + Send + Sync>,
-    pub write_file: Replacement<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>,
-    pub append_file: Replacement<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>,
-    pub remove: Replacement<dyn Fn(&str) -> Result<(), String> + Send + Sync>,
+pub struct Replacements<'a> {
+    pub use_case_sensitive_file_names: Replacement<dyn Fn() -> bool + Send + Sync + 'a>,
+    pub file_exists: Replacement<dyn Fn(&str) -> bool + Send + Sync + 'a>,
+    pub read_file: Replacement<dyn Fn(&str) -> Option<String> + Send + Sync + 'a>,
+    pub write_file: Replacement<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync + 'a>,
+    pub append_file: Replacement<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync + 'a>,
+    pub remove: Replacement<dyn Fn(&str) -> Result<(), String> + Send + Sync + 'a>,
     pub chtimes:
-        Replacement<dyn Fn(&str, SystemTime, SystemTime) -> Result<(), String> + Send + Sync>,
-    pub directory_exists: Replacement<dyn Fn(&str) -> bool + Send + Sync>,
-    pub get_accessible_entries: Replacement<dyn Fn(&str) -> Entries + Send + Sync>,
-    pub stat: Replacement<dyn Fn(&str) -> Option<FileInfo> + Send + Sync>,
-    pub realpath: Replacement<dyn Fn(&str) -> String + Send + Sync>,
+        Replacement<dyn Fn(&str, SystemTime, SystemTime) -> Result<(), String> + Send + Sync + 'a>,
+    pub directory_exists: Replacement<dyn Fn(&str) -> bool + Send + Sync + 'a>,
+    pub get_accessible_entries: Replacement<dyn Fn(&str) -> Entries + Send + Sync + 'a>,
+    pub stat: Replacement<dyn Fn(&str) -> Option<FileInfo> + Send + Sync + 'a>,
+    pub realpath: Replacement<dyn Fn(&str) -> String + Send + Sync + 'a>,
 }
 
 // wrapvfs.go:23
-pub fn wrap(fs: &'static dyn FS, replacements: Replacements) -> WrappedFS {
+pub fn wrap<'a>(fs: &'a dyn FS, replacements: Replacements<'a>) -> WrappedFS<'a> {
     WrappedFS { fs, replacements }
 }
 
-pub struct WrappedFS {
-    fs: &'static dyn FS,
-    replacements: Replacements,
+pub struct WrappedFS<'a> {
+    fs: &'a dyn FS,
+    replacements: Replacements<'a>,
 }
 
-impl FS for WrappedFS {
+impl FS for WrappedFS<'_> {
     // wrapvfs.go:36
     fn use_case_sensitive_file_names(&self) -> bool {
         if let Some(f) = &self.replacements.use_case_sensitive_file_names {

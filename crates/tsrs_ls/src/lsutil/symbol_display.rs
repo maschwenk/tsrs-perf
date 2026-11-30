@@ -2,7 +2,7 @@ use tsrs_ast::{
     self as ast, CheckFlags, FindAncestorResult, Kind, ModifierFlags, Node, NodeFlags, Symbol,
     SymbolFlags,
 };
-use tsrs_checker::Checker;
+use tsrs_checker::CheckerIn;
 use tsrs_core::P;
 
 // symbol_display.go:10
@@ -117,7 +117,7 @@ impl ScriptElementKindModifier {
 
 // symbol_display.go:159
 pub(crate) fn get_symbol_kind(
-    type_checker: Option<&mut Checker>,
+    type_checker: Option<&mut CheckerIn<'_>>,
     symbol: P<Symbol>,
     location: P<Node>,
 ) -> ScriptElementKind {
@@ -164,7 +164,7 @@ pub(crate) fn get_symbol_kind(
 
 // symbol_display.go:198
 fn get_symbol_kind_of_constructor_property_method_accessor_function_or_var(
-    mut type_checker: Option<&mut Checker>,
+    mut type_checker: Option<&mut CheckerIn<'_>>,
     symbol: P<Symbol>,
     location: P<Node>,
 ) -> ScriptElementKind {
@@ -333,7 +333,7 @@ fn is_local_variable_or_function(symbol: P<Symbol>) -> bool {
 
 // symbol_display.go:350
 pub(crate) fn get_symbol_modifiers(
-    mut type_checker: Option<&mut Checker>,
+    mut type_checker: Option<&mut CheckerIn<'_>>,
     symbol: Option<P<Symbol>>,
 ) -> ScriptElementKindModifier {
     let Some(symbol) = symbol else {
@@ -358,7 +358,7 @@ pub(crate) fn get_symbol_modifiers(
 
 // symbol_display.go:369
 fn get_normalized_symbol_modifiers(
-    mut type_checker: Option<&mut Checker>,
+    mut type_checker: Option<&mut CheckerIn<'_>>,
     symbol: P<Symbol>,
 ) -> ScriptElementKindModifier {
     let mut modifier_set = ScriptElementKindModifier::None;
@@ -381,7 +381,10 @@ fn get_normalized_symbol_modifiers(
 }
 
 // symbol_display.go:390
-fn is_deprecated_declaration(type_checker: Option<&mut Checker>, declaration: P<Node>) -> bool {
+fn is_deprecated_declaration(
+    type_checker: Option<&mut CheckerIn<'_>>,
+    declaration: P<Node>,
+) -> bool {
     if let Some(c) = type_checker {
         return c.is_deprecated_declaration(declaration);
     }
@@ -390,7 +393,7 @@ fn is_deprecated_declaration(type_checker: Option<&mut Checker>, declaration: P<
 
 // symbol_display.go:397
 fn get_node_modifiers(
-    type_checker: Option<&mut Checker>,
+    type_checker: Option<&mut CheckerIn<'_>>,
     node: P<Node>,
     exclude_flags: ModifierFlags,
 ) -> ScriptElementKindModifier {

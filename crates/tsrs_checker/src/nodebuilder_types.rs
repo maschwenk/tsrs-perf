@@ -20,7 +20,7 @@ use crate::*;
 pub struct NodeBuilderIn<'c> {
     /// Go pushes `b.impl.ctx`, which is nil for the outermost call.
     pub(crate) ctx_stack: RefCell<Vec<Option<Ptr<'c, NodeBuilderContextIn<'c>>>>>,
-    pub(crate) host: &'static dyn ModuleSpecifierGenerationHost, // Go `Host`
+    pub(crate) host: &'c dyn ModuleSpecifierGenerationHost, // Go `Host`
     pub(crate) impl_: Ptr<'c, NodeBuilderImplIn<'c>>,
     pub(crate) verbosity: Cell<Option<Ptr<'c, VerbosityContext>>>, // nil for non-hover callers
 }
@@ -88,7 +88,7 @@ pub type ModuleSpecifierResult = ModuleSpecifierResultIn<'static>;
 /// `cloneNodeBuilderContext` restore closure hold it); every field Go assigns is a `Cell`/`RefCell`. Build
 /// with `NodeBuilderContext { …, ..NodeBuilderContext::new(host) }`.
 pub struct NodeBuilderContextIn<'c> {
-    pub(crate) host: &'static dyn ModuleSpecifierGenerationHost, // Go `Host`
+    pub(crate) host: &'c dyn ModuleSpecifierGenerationHost, // Go `Host`
     pub(crate) tracker: Cell<Option<&'c dyn SymbolTracker<'c>>>, // never None after NodeBuilder::enter_context
     pub(crate) approximate_length: Cell<usize>,
     pub(crate) max_truncation_length: Cell<usize>,
@@ -127,9 +127,7 @@ pub type NodeBuilderContext = NodeBuilderContextIn<'static>;
 
 impl<'c> NodeBuilderContextIn<'c> {
     /// The Go zero value (with the one field that has no zero value).
-    pub(crate) fn new(
-        host: &'static dyn ModuleSpecifierGenerationHost,
-    ) -> NodeBuilderContextIn<'c> {
+    pub(crate) fn new(host: &'c dyn ModuleSpecifierGenerationHost) -> NodeBuilderContextIn<'c> {
         NodeBuilderContextIn {
             host,
             tracker: Cell::new(None),

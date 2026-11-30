@@ -866,18 +866,22 @@ impl View {
     // fix.go:554
     pub(crate) fn get_fixes(
         &self,
+        checker: &mut tsrs_checker::Checker,
         export: &Export,
         for_jsx: bool,
         is_valid_type_only_use_site: bool,
         usage_position: Option<lsproto::Position>,
     ) -> Vec<Arc<Fix>> {
         let mut fixes: Vec<Arc<Fix>> = Vec::new();
-        if let Some(namespace_fix) = self.try_use_existing_namespace_import(export, usage_position)
+        if let Some(namespace_fix) =
+            self.try_use_existing_namespace_import(checker, export, usage_position)
         {
             fixes.push(Arc::new(namespace_fix));
         }
 
-        if let Some(fix) = self.try_add_to_existing_import(export, is_valid_type_only_use_site) {
+        if let Some(fix) =
+            self.try_add_to_existing_import(checker, export, is_valid_type_only_use_site)
+        {
             fixes.push(Arc::new(fix));
             return fixes;
         }
@@ -977,6 +981,7 @@ impl View {
     // fix.go:635
     fn try_use_existing_namespace_import(
         &self,
+        checker: &mut tsrs_checker::Checker,
         export: &Export,
         usage_position: Option<lsproto::Position>,
     ) -> Option<Fix> {
@@ -992,7 +997,7 @@ impl View {
             return None;
         }
 
-        let existing_imports = self.get_existing_imports();
+        let existing_imports = self.get_existing_imports(checker);
         let matching_declarations = existing_imports
             .get(&export.module_id)
             .map_or(&[] as &[ExistingImport], std::vec::Vec::as_slice);
@@ -1052,10 +1057,11 @@ impl View {
     // fix.go:690
     fn try_add_to_existing_import(
         &self,
+        checker: &mut tsrs_checker::Checker,
         export: &Export,
         is_valid_type_only_use_site: bool,
     ) -> Option<Fix> {
-        let existing_imports = self.get_existing_imports();
+        let existing_imports = self.get_existing_imports(checker);
         let matching_declarations = existing_imports
             .get(&export.module_id)
             .map_or(&[] as &[ExistingImport], std::vec::Vec::as_slice);
@@ -1272,7 +1278,10 @@ pub struct ExistingImport {
 
 impl View {
     // fix.go:844
-    fn get_existing_imports(&self) -> Rc<FxHashMap<ModuleID, Vec<ExistingImport>>> {
+    fn get_existing_imports(
+        &self,
+        checker: &mut tsrs_checker::Checker,
+    ) -> Rc<FxHashMap<ModuleID, Vec<ExistingImport>>> {
         Rc::clone(self.existing_imports_cell().get_or_init(|| {
             let mut result: FxHashMap<ModuleID, Vec<ExistingImport>> = FxHashMap::default();
 
@@ -1281,13 +1290,11 @@ impl View {
                     panic!("error: did not expect node kind {:?}", module_specifier.kind());
                 };
                 if ast::is_variable_declaration_initialized_to_require(node.parent().unwrap()) {
-                    if let Some(module_symbol) =
-                        self.checker().resolve_external_module_name_exported(
-                            module_specifier,
-                            None, /*importAttributesType*/
-                        )
-                        && let Some((module_id, _)) =
-                            try_get_module_id_and_file_name_of_module_symbol(module_symbol)
+                    if let Some(module_symbol) = checker.resolve_external_module_name_exported(
+                        module_specifier,
+                        None, /*importAttributesType*/
+                    ) && let Some((module_id, _)) =
+                        try_get_module_id_and_file_name_of_module_symbol(module_symbol)
                     {
                         result.entry(module_id).or_default().push(ExistingImport {
                             node: node.parent().unwrap(),
@@ -1299,7 +1306,7 @@ impl View {
                     || node.kind() == Kind::ImportEqualsDeclaration
                     || node.kind() == Kind::JSDocImportTag)
                     && let Some(module_symbol) =
-                        self.checker().get_symbol_at_location_exported(module_specifier)
+                        checker.get_symbol_at_location_exported(module_specifier)
                     && let Some((module_id, _)) =
                         try_get_module_id_and_file_name_of_module_symbol(module_symbol)
                 {

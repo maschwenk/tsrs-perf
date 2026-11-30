@@ -1677,12 +1677,14 @@ impl<'c> CheckerIn<'c> {
             );
             for e in stack {
                 let kept = e.identity_key.get();
-                if kept != 0 {
+                if kept != StackIdentityKeyIn::Uncomputed {
                     let target = get_recursion_identity_target(self, e.t);
                     let fresh = if target.flags().intersects(TypeFlags::Intersection) {
-                        RECURSION_KEY_INTERSECTION | target.pack()
+                        StackIdentityKeyIn::Intersection(target)
                     } else {
-                        recursion_key(get_recursion_identity_from_target(target))
+                        StackIdentityKeyIn::Key(recursion_key(get_recursion_identity_from_target(
+                            target,
+                        )))
                     };
                     assert!(
                         kept == fresh,
@@ -1702,10 +1704,12 @@ impl<'c> CheckerIn<'c> {
         max_depth: usize,
     ) -> bool {
         let target = get_recursion_identity_target(self, t);
-        let top = stack.last().filter(|e| e.t == t && e.identity_key.get() == 0);
+        let top = stack
+            .last()
+            .filter(|e| e.t == t && e.identity_key.get() == StackIdentityKeyIn::Uncomputed);
         if target.flags().intersects(TypeFlags::Intersection) {
             if let Some(top) = top {
-                top.identity_key.set(RECURSION_KEY_INTERSECTION | target.pack());
+                top.identity_key.set(StackIdentityKeyIn::Intersection(target));
             }
             for &t in target.types() {
                 if self.is_deeply_nested_on_stack(t, stack, max_depth) {
@@ -1717,30 +1721,29 @@ impl<'c> CheckerIn<'c> {
         let identity = get_recursion_identity_from_target(target);
         let key = recursion_key(identity);
         if let Some(top) = top {
-            top.identity_key.set(key);
+            top.identity_key.set(StackIdentityKeyIn::Key(key));
         }
         let mut count = 0;
         let mut last_type_id = TypeId(0);
         for e in stack {
             let mut entry_key = e.identity_key.get();
-            if entry_key == 0 {
+            if entry_key == StackIdentityKeyIn::Uncomputed {
                 let target = get_recursion_identity_target(self, e.t);
                 entry_key = if target.flags().intersects(TypeFlags::Intersection) {
-                    RECURSION_KEY_INTERSECTION | target.pack()
+                    StackIdentityKeyIn::Intersection(target)
                 } else {
-                    recursion_key(get_recursion_identity_from_target(target))
+                    StackIdentityKeyIn::Key(recursion_key(get_recursion_identity_from_target(
+                        target,
+                    )))
                 };
                 e.identity_key.set(entry_key);
             }
-            let matches = if entry_key & RECURSION_KEY_TAG == RECURSION_KEY_INTERSECTION {
-                // SAFETY: the low bits are `pack` of the entry's recursion identity target, a live type.
-                intersection_has_matching_recursion_identity(
-                    self,
-                    unsafe { Ptr::unpack(entry_key) },
-                    identity,
-                )
-            } else {
-                entry_key == key
+            let matches = match entry_key {
+                StackIdentityKeyIn::Intersection(inter) => {
+                    intersection_has_matching_recursion_identity(self, inter, identity)
+                }
+                StackIdentityKeyIn::Key(k) => k == key,
+                StackIdentityKeyIn::Uncomputed => unreachable!(),
             };
             if matches {
                 // We only count occurrences with a higher type id than the previous occurrence, since higher
@@ -1757,11 +1760,6 @@ impl<'c> CheckerIn<'c> {
         false
     }
 }
-
-const RECURSION_KEY_TAG: u64 = 7 << 48;
-/// A `RelaterStackEntry` identity key for an entry whose recursion identity target is an intersection (the target
-/// packed in the low bits): such an entry matches an identity of one of its constituents.
-const RECURSION_KEY_INTERSECTION: u64 = 4 << 48;
 
 /// A nonzero word for each recursion identity, equal for equal identities.
 #[inline]

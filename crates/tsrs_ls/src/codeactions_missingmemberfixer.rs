@@ -705,6 +705,7 @@ impl<'a> MissingMemberFixer<'a> {
                     continue;
                 };
                 self.import_adder.as_mut().unwrap().add_import_from_exported_symbol(
+                    self.type_checker,
                     export_symbol,
                     true, /*isValidTypeOnlyUseSite*/
                 );
@@ -723,6 +724,7 @@ impl<'a> MissingMemberFixer<'a> {
                 continue;
             };
             self.import_adder.as_mut().unwrap().add_import_from_exported_symbol(
+                self.type_checker,
                 export_symbol,
                 true, /*isValidTypeOnlyUseSite*/
             );

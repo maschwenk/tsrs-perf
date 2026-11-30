@@ -25,9 +25,12 @@ fn instantiate_type_or_nil<'c>(
 impl<'c> CheckerIn<'c> {
     // relater.go:2599
     pub(crate) fn get_relater(&mut self) -> Ptr<'c, RelaterIn<'c>> {
-        let r = match self.free_relater {
-            Some(r) => r,
-            None => Ptr::new_current(RelaterIn::default()),
+        let r = if let Some(r) = self.free_relater {
+            r
+        } else {
+            let r = self.cx.alloc(RelaterIn::default());
+            r.this.set(Some(r));
+            r
         };
         self.free_relater = r.next.get();
         r

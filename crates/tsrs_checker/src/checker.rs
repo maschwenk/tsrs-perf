@@ -1141,7 +1141,7 @@ pub type SymbolTableID = u64;
 pub struct CheckerIn<'c> {
     pub(crate) cx: ExclusiveCx<'c>,
     pub id: u32,
-    pub(crate) program: &'static dyn Program,
+    pub(crate) program: &'c dyn Program,
     pub(crate) compiler_options: P<CompilerOptions>,
     pub(crate) files: &'c [P<SourceFile>],
     pub(crate) file_index_map: FxHashMap<P<SourceFile>, usize>,
@@ -1678,18 +1678,22 @@ pub type Checker = CheckerIn<'static>;
 // checker.go:911
 /// Go `NewChecker(program, tracer)`. The tracer and the returned mutex are not ported.
 pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
-    let cx = ExclusiveCx::current();
+    new_checker_in(ExclusiveCx::current(), program)
+}
+
+/// Like `new_checker`, allocating the checker's state through `cx` and borrowing `program` for `'c`.
+pub fn new_checker_in<'c>(cx: ExclusiveCx<'c>, program: &'c dyn Program) -> Box<CheckerIn<'c>> {
     program.bind_source_files();
 
     // Placeholders for pointer fields Go leaves nil until they are assigned below.
     let compiler_options = program.options();
     let dummy_type =
-        Type::alloc(TypeFlags::None, ObjectFlags::None, TypeId(0), IntrinsicType::default());
+        TypeIn::alloc(TypeFlags::None, ObjectFlags::None, TypeId(0), IntrinsicType::default());
     let dummy_symbol = Symbol::new(SymbolFlags::None, "");
     let dummy_mapper = new_simple_type_mapper(dummy_type, dummy_type);
-    let dummy_signature = cx.alloc(Signature::default());
-    let dummy_index_info = cx.alloc(IndexInfo::default());
-    let dummy_resolver = cx.alloc(NameResolver::<Checker>::new(compiler_options, None));
+    let dummy_signature = cx.alloc(SignatureIn::default());
+    let dummy_index_info = cx.alloc(IndexInfoIn::default());
+    let dummy_resolver = cx.alloc(NameResolver::<CheckerIn<'c>>::new(compiler_options, None));
     let dummy_iteration_resolver = cx.alloc(IterationTypesResolver {
         is_async: false,
         iterator_symbol_name: "",
@@ -1699,7 +1703,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
     });
 
     let files = program.source_files();
-    let mut c = Box::new(Checker {
+    let mut c = Box::new(CheckerIn {
         id: NEXT_CHECKER_ID.fetch_add(1, Ordering::Relaxed) + 1,
         program,
         compiler_options,
@@ -1711,9 +1715,9 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         signature_count: 0,
         total_instantiation_count: 0,
         instantiation_count: 0,
-        census: crate::workcensus::census_path().map(|_| crate::workcensus::Census::new()),
-        union_front_cache: crate::unioncache::UnionFrontCache::new(),
-        infer_memo: crate::infermemo::InferMemo::new(),
+        census: crate::workcensus::census_path().map(|_| crate::workcensus::CensusIn::new()),
+        union_front_cache: crate::unioncache::UnionFrontCacheIn::new(),
+        infer_memo: crate::infermemo::InferMemoIn::new(),
         diagnostic_adds: 0,
         too_complex_reports: 0,
         too_complex_nodes: Vec::new(),
@@ -1759,13 +1763,13 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         was_canceled: false,
         array_variances: alloc_slice(&[VarianceFlags::Covariant]),
         globals: SymbolTable::with_capacity(count_global_symbols(files)),
-        string_literal_types: StringLiteralTypes::default(),
+        string_literal_types: StringLiteralTypesIn::default(),
         number_literal_types: FxHashMap::default(),
         nan_type: None,
         bigint_literal_types: FxHashMap::default(),
         enum_literal_types: FxHashMap::default(),
         enum_nan_literal_types: FxHashMap::default(),
-        indexed_access_types: crate::basedmap::Based::default(),
+        indexed_access_types: crate::basedmap::BasedIn::default(),
         indexed_access_union_memo: FxHashMap::default(),
         template_literal_types: PackedMap::default(),
         string_mapping_types: FxHashMap::default(),
@@ -1800,50 +1804,50 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         class_expression_name_tables: FxHashMap::default(),
         name_resolver: dummy_resolver,
         name_resolver_for_suggestion: dummy_resolver,
-        tuple_types: crate::basedmap::Based::default(),
-        union_types: crate::basedmap::Based::default(),
-        union_of_union_types: crate::basedmap::Based::default(),
-        intersection_types: crate::basedmap::Based::default(),
+        tuple_types: crate::basedmap::BasedIn::default(),
+        union_types: crate::basedmap::BasedIn::default(),
+        union_of_union_types: crate::basedmap::BasedIn::default(),
+        intersection_types: crate::basedmap::BasedIn::default(),
         properties_types: FxHashMap::default(),
         diagnostics: ast::DiagnosticsCollection::default(),
         suggestion_diagnostics: ast::DiagnosticsCollection::default(),
         merged_symbols: crate::merged_symbols::MergedSymbols::default(),
         merged_exports_checked: Set::new(),
-        node_links: LinkStore::default(),
-        signature_links: NodeValueLinkStore::default(),
-        symbol_node_links: NodeLinkStore::default(),
-        type_node_links: NodeValueLinkStore::default(),
-        enum_member_links: LinkStore::default(),
-        assertion_links: LinkStore::default(),
-        array_literal_links: LinkStore::default(),
-        switch_statement_links: LinkStore::default(),
-        jsx_element_links: LinkStore::default(),
-        computed_name_links: LinkStore::default(),
+        node_links: LinkStoreIn::default(),
+        signature_links: NodeValueLinkStoreIn::default(),
+        symbol_node_links: NodeLinkStoreIn::default(),
+        type_node_links: NodeValueLinkStoreIn::default(),
+        enum_member_links: LinkStoreIn::default(),
+        assertion_links: LinkStoreIn::default(),
+        array_literal_links: LinkStoreIn::default(),
+        switch_statement_links: LinkStoreIn::default(),
+        jsx_element_links: LinkStoreIn::default(),
+        computed_name_links: LinkStoreIn::default(),
         symbol_reference_links: SymbolReferenceLinkStore::default(),
-        value_symbol_links: SymbolArenaLinkStore::default(),
-        mapped_symbol_links: LinkStore::default(),
-        deferred_symbol_links: LinkStore::default(),
-        alias_symbol_links: LinkStore::default(),
-        module_symbol_links: LinkStore::default(),
-        late_bound_links: LinkStore::default(),
-        export_type_links: LinkStore::default(),
-        members_and_exports_links: LinkStore::default(),
-        type_alias_links: LinkStore::default(),
-        declared_type_links: LinkStore::default(),
-        spread_links: LinkStore::default(),
-        variance_links: LinkStore::default(),
-        reverse_mapped_symbol_links: LinkStore::default(),
-        marked_assignment_symbol_links: LinkStore::default(),
-        symbol_container_links: LinkStore::default(),
-        source_file_links: LinkStore::default(),
+        value_symbol_links: SymbolArenaLinkStoreIn::default(),
+        mapped_symbol_links: LinkStoreIn::default(),
+        deferred_symbol_links: LinkStoreIn::default(),
+        alias_symbol_links: LinkStoreIn::default(),
+        module_symbol_links: LinkStoreIn::default(),
+        late_bound_links: LinkStoreIn::default(),
+        export_type_links: LinkStoreIn::default(),
+        members_and_exports_links: LinkStoreIn::default(),
+        type_alias_links: LinkStoreIn::default(),
+        declared_type_links: LinkStoreIn::default(),
+        spread_links: LinkStoreIn::default(),
+        variance_links: LinkStoreIn::default(),
+        reverse_mapped_symbol_links: LinkStoreIn::default(),
+        marked_assignment_symbol_links: LinkStoreIn::default(),
+        symbol_container_links: LinkStoreIn::default(),
+        source_file_links: LinkStoreIn::default(),
         reg_exp_scanner: None,
         pattern_for_type: FxHashMap::default(),
-        lazy_member_tables: crate::basedmap::Based::default(),
+        lazy_member_tables: crate::basedmap::BasedIn::default(),
         lazy_unaffected: FxHashMap::default(),
         object_types_without_abstract_construct_signatures: FxHashMap::default(),
         structured_type_base_constraints: FxHashMap::default(),
-        object_type_instantiations: crate::basedmap::Based::default(),
-        lazy_mapped_tables: crate::basedmap::Based::default(),
+        object_type_instantiations: crate::basedmap::BasedIn::default(),
+        lazy_mapped_tables: crate::basedmap::BasedIn::default(),
         lazy_members: tsrs_core::lazymembers::enabled(),
         mapped_types_resolving: 0,
         deep_nested_shadow: std::env::var("TSRS_DEEP_NESTED").is_ok_and(|v| v == "shadow"),
@@ -1926,7 +1930,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         marker_other_type: dummy_type,
         marker_super_type_for_check: dummy_type,
         marker_sub_type_for_check: dummy_type,
-        no_type_predicate: cx.alloc(TypePredicate::default()),
+        no_type_predicate: cx.alloc(TypePredicateIn::default()),
         any_signature: dummy_signature,
         unknown_signature: dummy_signature,
         resolving_signature: dummy_signature,
@@ -1979,7 +1983,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         flow_analysis_disabled: false,
         flow_invocation_count: 0,
         flow_type_cache: None,
-        flow_memo: Box::new(crate::flowmemo::FlowMemo::new()),
+        flow_memo: Box::new(crate::flowmemo::FlowMemoIn::new()),
         last_flow_node: None,
         last_flow_node_reachable: false,
         flow_node_reachable: FxHashMap::default(),
@@ -2077,7 +2081,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         unassigned_type: dummy_type,
         type_to_string_nodebuilder: None,
         scratch_keyed_chain_cache: Vec::new(),
-        emit_resolver_links: cx.alloc(EmitResolverLinks::default()),
+        emit_resolver_links: cx.alloc(EmitResolverLinksIn::default()),
         emit_resolver: None,
         synthetic_expression_types: std::cell::RefCell::new(Vec::new()),
         overlay: Box::default(),
@@ -2157,11 +2161,11 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
     ]);
     c.unique_literal_type = c.new_intrinsic_type(TypeFlags::Never, "never"); // Special `never` flagged by union reduction to behave as a literal
     c.unique_literal_mapper =
-        new_function_type_mapper(Checker::get_unique_literal_type_for_type_parameter);
-    c.report_unreliable_mapper = new_function_type_mapper(Checker::report_unreliable_worker);
-    c.report_unmeasurable_mapper = new_function_type_mapper(Checker::report_unmeasurable_worker);
-    c.restrictive_mapper = new_function_type_mapper(Checker::restrictive_mapper_worker);
-    c.permissive_mapper = new_function_type_mapper(Checker::permissive_mapper_worker);
+        new_function_type_mapper(CheckerIn::get_unique_literal_type_for_type_parameter);
+    c.report_unreliable_mapper = new_function_type_mapper(CheckerIn::report_unreliable_worker);
+    c.report_unmeasurable_mapper = new_function_type_mapper(CheckerIn::report_unmeasurable_worker);
+    c.restrictive_mapper = new_function_type_mapper(CheckerIn::restrictive_mapper_worker);
+    c.permissive_mapper = new_function_type_mapper(CheckerIn::permissive_mapper_worker);
     c.empty_object_type = c.new_anonymous_type(None /*symbol*/, None, &[], &[], &[]);
     c.empty_jsx_object_type = c.new_anonymous_type(None /*symbol*/, None, &[], &[], &[]);
     c.empty_fresh_jsx_object_type = c.new_anonymous_type(None /*symbol*/, None, &[], &[], &[]);
@@ -2190,7 +2194,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         .as_type_parameter()
         .constraint
         .set(Some(c.marker_super_type_for_check));
-    c.no_type_predicate = c.cx.alloc(TypePredicate {
+    c.no_type_predicate = c.cx.alloc(TypePredicateIn {
         kind: Cell::new(TypePredicateKind::Identifier),
         parameter_index: Cell::new(Some(0)),
         parameter_name: Cell::new("<<unresolved>>"),
@@ -2212,13 +2216,13 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         None,
         0,
     );
-    c.enum_number_index_info = c.cx.alloc(IndexInfo {
+    c.enum_number_index_info = c.cx.alloc(IndexInfoIn {
         key_type: Cell::new(Some(c.number_type)),
         value_type: Cell::new(Some(c.string_type)),
         is_readonly: Cell::new(true),
         ..Default::default()
     });
-    c.any_base_type_index_info = c.cx.alloc(IndexInfo {
+    c.any_base_type_index_info = c.cx.alloc(IndexInfoIn {
         key_type: Cell::new(Some(c.string_type)),
         value_type: Cell::new(Some(c.any_type)),
         is_readonly: Cell::new(false),
@@ -2229,7 +2233,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
     c.zero_big_int_type = c.get_big_int_literal_type(PseudoBigInt::default());
     let mut typeof_names: Vec<&'static str> = TYPEOF_NE_FACTS.keys().copied().collect();
     typeof_names.sort_unstable();
-    let typeof_types: Vec<P<Type>> =
+    let typeof_types: Vec<Ptr<'c, TypeIn<'c>>> =
         typeof_names.iter().map(|name| c.get_string_literal_type(name)).collect();
     c.typeof_type = c.get_union_type(&typeof_types);
     c.initialize_closures();

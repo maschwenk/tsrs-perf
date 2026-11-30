@@ -25,10 +25,10 @@ pub struct PathAndFileName {
 pub type OnFailedAmbientModuleLookup = Box<dyn Fn(P<SourceFile>, &str) + Send + Sync>;
 
 // aliasresolver.go:21
-pub struct AliasResolver {
+pub struct AliasResolver<'a> {
     to_path: ToPathFunc,
-    host: &'static dyn RegistryCloneHost,
-    module_resolver: &'static DefaultResolver<'static>,
+    host: &'a dyn RegistryCloneHost,
+    module_resolver: &'a DefaultResolver<'a>,
 
     pub(crate) root_files: Vec<P<SourceFile>>,
     // symlinks maps from realpath to symlinked path and file name
@@ -44,14 +44,14 @@ pub struct AliasResolver {
 
 // aliasresolver.go:33
 #[expect(clippy::implicit_hasher, reason = "Public for the integration tests.")]
-pub fn new_alias_resolver(
+pub fn new_alias_resolver<'a>(
     root_files: Vec<P<SourceFile>>,
     symlinks: FxHashMap<Path, PathAndFileName>,
-    host: &'static dyn RegistryCloneHost,
-    module_resolver: &'static DefaultResolver<'static>,
+    host: &'a dyn RegistryCloneHost,
+    module_resolver: &'a DefaultResolver<'a>,
     to_path: ToPathFunc,
     on_failed_ambient_module_lookup: OnFailedAmbientModuleLookup,
-) -> AliasResolver {
+) -> AliasResolver<'a> {
     let root_files_static = tsrs_core::alloc_slice(&root_files);
     AliasResolver {
         to_path,
@@ -69,7 +69,7 @@ pub fn new_alias_resolver(
     }
 }
 
-impl AliasResolver {
+impl AliasResolver<'_> {
     // aliasresolver.go:76
     pub(crate) fn get_source_file(&self, file_name: &str) -> Option<P<SourceFile>> {
         let file = self.host.get_source_file(file_name, &(self.to_path)(file_name));
@@ -80,7 +80,7 @@ impl AliasResolver {
     }
 }
 
-impl checker::Program for AliasResolver {
+impl checker::Program for AliasResolver<'_> {
     // aliasresolver.go:61
     fn options(&self) -> P<CompilerOptions> {
         self.options
@@ -260,7 +260,7 @@ impl checker::Program for AliasResolver {
     }
 }
 
-impl OutputPathsHost for AliasResolver {
+impl OutputPathsHost for AliasResolver<'_> {
     // aliasresolver.go:153
     fn common_source_directory(&self) -> String {
         panic!("unimplemented")
@@ -282,7 +282,7 @@ impl OutputPathsHost for AliasResolver {
     }
 }
 
-impl ModuleSpecifierGenerationHost for AliasResolver {
+impl ModuleSpecifierGenerationHost for AliasResolver<'_> {
     // aliasresolver.go:143
     fn get_symlink_cache(&self) -> P<KnownSymlinks> {
         panic!("unimplemented")

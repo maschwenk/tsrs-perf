@@ -1917,6 +1917,7 @@ impl GetCompletionDataState {
         // Go checks the view for nil; a prepared view is never nil.
 
         self.auto_imports = view.get_completions(
+            type_checker,
             &lower_case_token_text,
             usage_position,
             self.is_right_of_open_tag,

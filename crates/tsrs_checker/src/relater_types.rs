@@ -189,17 +189,25 @@ pub struct ErrorChainIn<'c> {
 }
 pub type ErrorChain = ErrorChainIn<'static>;
 
+/// Cached recursion identity for a relater stack entry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StackIdentityKeyIn<'c> {
+    Uncomputed,
+    Key(u64),
+    Intersection(Ptr<'c, TypeIn<'c>>),
+}
+
 /// An entry of a relater's source or target stack: the type, and the recursion identity of its recursion identity
-/// target once a deeply-nested test has computed it (`is_deeply_nested_on_stack`; 0 before).
+/// target once a deeply-nested test has computed it (`is_deeply_nested_on_stack`).
 pub struct RelaterStackEntryIn<'c> {
     pub(crate) t: Ptr<'c, TypeIn<'c>>,
-    pub(crate) identity_key: Cell<u64>,
+    pub(crate) identity_key: Cell<StackIdentityKeyIn<'c>>,
 }
 pub type RelaterStackEntry = RelaterStackEntryIn<'static>;
 
 impl<'c> RelaterStackEntryIn<'c> {
     pub(crate) fn new(t: Ptr<'c, TypeIn<'c>>) -> RelaterStackEntryIn<'c> {
-        RelaterStackEntryIn { t, identity_key: Cell::new(0) }
+        RelaterStackEntryIn { t, identity_key: Cell::new(StackIdentityKeyIn::Uncomputed) }
     }
 }
 
@@ -224,7 +232,9 @@ pub struct RelaterIn<'c> {
     // below zero while unwinding a relation and treats every value <= 0 as exhausted.
     pub(crate) relation_count: Cell<isize>,
     pub(crate) next: Cell<Option<Ptr<'c, RelaterIn<'c>>>>,
-    // The `'static` comparers that wrap this relater's methods (Go passes the method values). They capture only the
+    /// This relater's own arena handle (set on allocation in `CheckerIn::get_relater`).
+    pub(crate) this: Cell<Option<Ptr<'c, RelaterIn<'c>>>>,
+    // The comparers that wrap this relater's methods (Go passes the method values). They capture only the
     // relater handle (and the intersection state), so they are built once per relater instead of leaking one per call.
     worker_comparer: Cell<Option<TypeComparerIn<'c>>>,
     pub(crate) signature_comparers: RefCell<Vec<(IntersectionState, TypeComparerIn<'c>)>>,
@@ -232,11 +242,10 @@ pub struct RelaterIn<'c> {
 pub type Relater = RelaterIn<'static>;
 
 impl<'c> RelaterIn<'c> {
-    /// The arena handle of this relater, for closures that must be `'static` (`TypeComparer`), where Go passes
+    /// The arena handle of this relater, for closures (`TypeComparer`), where Go passes
     /// `r.isRelatedToWorker` & co. as values.
     pub(crate) fn as_p(&self) -> Ptr<'c, RelaterIn<'c>> {
-        // SAFETY: relaters are only created with `P::new` (`Checker::get_relater`) and never freed or moved.
-        unsafe { Ptr::from_arena(&*std::ptr::from_ref::<RelaterIn>(self)) }
+        self.this.get().expect("Relater::this set by CheckerIn::get_relater")
     }
 
     /// `type_comparer` over `r.isRelatedToWorker`.

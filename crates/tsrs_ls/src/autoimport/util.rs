@@ -10,7 +10,7 @@ use tsrs_core::context::Context;
 use tsrs_core::stringutil::{self, Rune};
 use tsrs_core::tspath::{self, Path};
 use tsrs_module::packagejson::PackageJson;
-use tsrs_module::{self as module, DefaultResolver, ResolutionHost, ResolverOptions};
+use tsrs_module::{self as module, ResolutionHost};
 use tsrs_vfs::{FS, wrapvfs};
 
 use super::export::ModuleID;
@@ -283,7 +283,7 @@ pub(crate) fn add_package_json_dependencies(contents: &PackageJson, deps: &mut S
     });
 }
 
-pub type PathFunc = Arc<dyn Fn(&str) -> String + Send + Sync>;
+pub type PathFunc<'a> = Arc<dyn Fn(&str) -> String + Send + Sync + 'a>;
 
 // util.go:261
 // getPackageRealpathFuncs returns functions to transform between symlink and realpath for files within a package.
@@ -292,7 +292,10 @@ pub type PathFunc = Arc<dyn Fn(&str) -> String + Send + Sync>;
 // dependencies reached through node_modules symlinks), it resolves the file's directory realpath once,
 // finds the symlink boundary (the package root where the symlink lives), and caches that prefix mapping.
 // All subsequent files under the same symlinked package directory use prefix substitution with no syscalls.
-pub fn get_package_realpath_funcs(fs: &'static dyn FS, package_dir: &str) -> (PathFunc, PathFunc) {
+pub fn get_package_realpath_funcs<'a>(
+    fs: &'a dyn FS,
+    package_dir: &str,
+) -> (PathFunc<'a>, PathFunc<'a>) {
     fn replace_prefix(file_name: &str, prefix: &str, replacement: &str) -> String {
         let relative = file_name.strip_prefix(prefix).unwrap_or(file_name);
         tspath::combine_paths(replacement, &[relative.trim_start_matches(['/', '\\'])])
@@ -307,7 +310,7 @@ pub fn get_package_realpath_funcs(fs: &'static dyn FS, package_dir: &str) -> (Pa
     let dir_cache: Mutex<FxHashMap<String, String>> = Mutex::new(FxHashMap::default());
     let package_dir_owned = package_dir.to_string();
     let real_package_dir_owned = real_package_dir.clone();
-    let to_realpath: PathFunc = Arc::new(move |file_name: &str| -> String {
+    let to_realpath: PathFunc<'a> = Arc::new(move |file_name: &str| -> String {
         // Fast path: files within the package use prefix substitution.
         if is_symlinked
             && let Some(relative) = file_name.strip_prefix(package_dir_owned.as_str())
@@ -346,7 +349,7 @@ pub fn get_package_realpath_funcs(fs: &'static dyn FS, package_dir: &str) -> (Pa
     // packageDir→realPackageDir substitution). It does not handle arbitrary external
     // paths; callers should only use it for files known to be within the package.
     let package_dir_owned = package_dir.to_string();
-    let to_symlink: PathFunc = Arc::new(move |file_name: &str| -> String {
+    let to_symlink: PathFunc<'a> = Arc::new(move |file_name: &str| -> String {
         if file_name.starts_with(real_package_dir.as_str()) {
             return replace_prefix(file_name, &real_package_dir, &package_dir_owned);
         }
@@ -356,12 +359,12 @@ pub fn get_package_realpath_funcs(fs: &'static dyn FS, package_dir: &str) -> (Pa
 }
 
 // util.go:318
-struct ResolutionHostImpl {
-    fs: wrapvfs::WrappedFS,
+pub(crate) struct ResolutionHostImpl<'a> {
+    fs: wrapvfs::WrappedFS<'a>,
     current_directory: String,
 }
 
-impl ResolutionHost for ResolutionHostImpl {
+impl ResolutionHost for ResolutionHostImpl<'_> {
     // util.go:325
     fn get_current_directory(&self) -> &str {
         &self.current_directory
@@ -374,13 +377,11 @@ impl ResolutionHost for ResolutionHostImpl {
 }
 
 // util.go:333
-// The resolver borrows its host for its whole life; the host lives in the
-// current arena, which is the registry update's scratch region (registry.go `Clone`), like the resolver.
-pub(crate) fn get_module_resolver(
-    host: &'static dyn RegistryCloneHost,
-    realpath: PathFunc,
-) -> DefaultResolver<'static> {
-    let rh: &'static ResolutionHostImpl = tsrs_core::alloc(ResolutionHostImpl {
+pub(crate) fn new_resolution_host<'a>(
+    host: &'a dyn RegistryCloneHost,
+    realpath: PathFunc<'a>,
+) -> ResolutionHostImpl<'a> {
+    ResolutionHostImpl {
         fs: wrapvfs::wrap(
             host.fs(),
             wrapvfs::Replacements {
@@ -389,7 +390,5 @@ pub(crate) fn get_module_resolver(
             },
         ),
         current_directory: host.get_current_directory().to_string(),
-    });
-    let opts = ResolverOptions::new(rh, tsrs_core::empty_compiler_options());
-    module::new_resolver(opts)
+    }
 }

@@ -32,6 +32,7 @@ pub trait ImportAdder {
     fn has_fixes(&self) -> bool;
     fn add_import_from_exported_symbol(
         &mut self,
+        checker: &mut Checker,
         symbol: P<Symbol>,
         is_valid_type_only_use_site: bool,
     );
@@ -120,20 +121,21 @@ impl ImportAdder for ImportAdderImpl {
     // !!! referenceImport
     fn add_import_from_exported_symbol(
         &mut self,
+        checker: &mut Checker,
         exported_symbol: P<Symbol>,
         is_valid_type_only_use_site: bool,
     ) {
-        let checker = self.view.checker();
         let skipped = checker.skip_alias(exported_symbol);
         let symbol = checker.get_merged_symbol(skipped);
-        let export_infos = self.get_all_exports_for_symbol(symbol);
+        let export_infos = self.get_all_exports_for_symbol(checker, symbol);
         if export_infos.is_empty() {
             // If no exportInfo is found, this means export could not be resolved when we have filtered for autoImportFileExcludePatterns,
             //     so we should not generate an import.
             // debug.Assert(len(adder.ls.UserPreferences().AutoImportFileExcludePatterns) > 0)
             return;
         }
-        let fix = self.get_import_fix_for_symbol(&export_infos, is_valid_type_only_use_site);
+        let fix =
+            self.get_import_fix_for_symbol(checker, &export_infos, is_valid_type_only_use_site);
         if let Some(fix) = fix {
             // !!! referenceImport -> propertyName
             self.add_import_fix(&fix);
@@ -429,8 +431,12 @@ impl ImportAdderImpl {
     }
 
     // import_adder.go:374
-    fn get_all_exports_for_symbol(&self, symbol: P<Symbol>) -> Vec<Arc<Export>> {
-        if let Some(export) = symbol_to_export(symbol, self.view.checker()) {
+    fn get_all_exports_for_symbol(
+        &self,
+        checker: &mut Checker,
+        symbol: P<Symbol>,
+    ) -> Vec<Arc<Export>> {
+        if let Some(export) = symbol_to_export(symbol, checker) {
             return self.view.search_by_export_id(&export.export_id);
         }
         Vec::new()
@@ -439,21 +445,21 @@ impl ImportAdderImpl {
     // import_adder.go:490
     fn get_import_fix_for_symbol(
         &self,
+        checker: &mut Checker,
         exports: &[Arc<Export>],
         is_valid_type_only_use_site: bool,
     ) -> Option<Fix> {
         let view = &self.view;
-        let mut fixes: Vec<Arc<Fix>> = exports
-            .iter()
-            .flat_map(|export| {
-                view.get_fixes(
-                    export,
-                    false, /*forJSX*/
-                    is_valid_type_only_use_site,
-                    None, /*usagePosition*/
-                )
-            })
-            .collect();
+        let mut fixes: Vec<Arc<Fix>> = Vec::new();
+        for export in exports {
+            fixes.extend(view.get_fixes(
+                checker,
+                export,
+                false, /*forJSX*/
+                is_valid_type_only_use_site,
+                None, /*usagePosition*/
+            ));
+        }
         tsrs_core::goslices::sort_func(&mut fixes, |a, b| view.compare_fixes_for_ranking(a, b));
         fixes.first().map(|f| (**f).clone())
     }
@@ -468,13 +474,14 @@ pub(crate) fn type_to_auto_importable_type_node(
 ) -> Option<P<Node>> {
     let id_to_symbol: IdToSymbol = P::new(RefCell::new(FxHashMap::default()));
     let type_node = c.type_to_type_node(t, Some(context_node), Flags::None, Some(id_to_symbol))?;
-    Some(type_node_to_auto_importable_type_node(type_node, import_adder, id_to_symbol))
+    Some(type_node_to_auto_importable_type_node(c, type_node, import_adder, id_to_symbol))
 }
 
 // import_adder.go:398
 // TypeNodeToAutoImportableTypeNode converts import type references in a type node to
 // simple type references and registers needed imports with the import adder.
 fn type_node_to_auto_importable_type_node(
+    c: &mut Checker,
     mut type_node: P<Node>,
     import_adder: Option<&mut (dyn ImportAdder + 'static)>,
     id_to_symbol: IdToSymbol,
@@ -483,7 +490,7 @@ fn type_node_to_auto_importable_type_node(
         try_get_auto_importable_reference_from_type_node(Some(type_node), id_to_symbol);
     if let Some(reference_type_node) = reference_type_node {
         if let Some(import_adder) = import_adder {
-            import_symbols(import_adder, &importable_symbols);
+            import_symbols(c, import_adder, &importable_symbols);
         }
         type_node = reference_type_node;
     }
@@ -493,9 +500,10 @@ fn type_node_to_auto_importable_type_node(
 }
 
 // import_adder.go:415
-fn import_symbols(import_adder: &mut dyn ImportAdder, symbols: &[P<Symbol>]) {
+fn import_symbols(c: &mut Checker, import_adder: &mut dyn ImportAdder, symbols: &[P<Symbol>]) {
     for &symbol in symbols {
-        import_adder.add_import_from_exported_symbol(symbol, true /*isValidTypeOnlyUseSite*/);
+        import_adder
+            .add_import_from_exported_symbol(c, symbol, true /*isValidTypeOnlyUseSite*/);
     }
 }
 

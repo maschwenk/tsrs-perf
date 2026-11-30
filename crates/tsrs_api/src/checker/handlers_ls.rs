@@ -396,7 +396,7 @@ fn import_adder_edits(
         preferences,
     );
     for (symbol, valid) in symbols {
-        adder.add_import_from_exported_symbol(symbol, valid);
+        adder.add_import_from_exported_symbol(&mut checker, symbol, valid);
     }
     if !adder.has_fixes() {
         return Ok(Value::Array(Vec::new()));
