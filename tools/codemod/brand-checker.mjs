@@ -156,9 +156,15 @@ for (const f of files) {
                 }
                 const body = lines.slice(i, j + 1).join("\n");
                 if (started && isConstructorBody(body)) {
-                    let fn = body.replace(/\{/, "{\n    let cx = Cx::current();");
-                    fn = fn.replace(/Box::new\(Checker \{/g, "Box::new(Checker {\n        cx,");
-                    fn = fn.replace(/\bP::new\(/g, () => { bump(stats.allocs, "P::new"); return "cx.alloc("; });
+                    let fn = body.replace(/\{/, "{\n    let cx = ExclusiveCx::current();");
+                    const idx = fn.search(/is_fork: (?:false|true),/);
+                    if (idx >= 0) {
+                        const head = fn.slice(0, idx).replace(/\bP::new\(/g, () => { bump(stats.allocs, "P::new"); return "cx.alloc("; });
+                        const tail = fn.slice(idx).replace(/(is_fork: (?:false|true),)/, "$1\n        cx,").replace(/\bP::new\(/g, () => { bump(stats.allocs, "P::new"); return "c.cx.alloc("; });
+                        fn = head + tail;
+                    } else {
+                        fn = fn.replace(/\bP::new\(/g, () => { bump(stats.allocs, "P::new"); return "cx.alloc("; });
+                    }
                     ctors.push(fn);
                     out.push(`\u0002${ctors.length - 1}\u0002`);
                     stats.constructors++;
@@ -175,7 +181,7 @@ for (const f of files) {
     // `&'c [..]` (slices of the AST still coerce to it).
     t = t.replace(new RegExp(`^([ \\t]*(?:pub(?:\\([^)]*\\))?\\s+)?(?:struct|enum)\\s+(?:${alt})\\b[^{;]*\\{)([\\s\\S]*?)^\\}`, "gm"), (m, head, body) => {
         const b2 = body.replace(/&'static \[/g, () => { stats.sliceFields = (stats.sliceFields || 0) + 1; return "&'c ["; })
-            .replace(/\b(Box|Rc)<dyn\s+(Fn|FnMut|FnOnce)(\([^()]*(?:\([^()]*\)[^()]*)*\))(\s*->\s*(?:\([^()]*\)|[\w:&' ]+(?:<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?))?>/g, (m0, k, tr, args, ret) => `${k}<dyn ${tr}${args}${ret || ""} + 'c>`)
+            .replace(/\b(Box|Rc)<dyn\s+(Fn|FnMut|FnOnce)(\([^()]*(?:\([^()]*\)[^()]*)*\))(\s*->\s*(?:\([^()]*\)|[\w:&' ]+(?:<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?))?((?:\s*\+\s*(?:Send|Sync))*)>/g, (m0, k, tr, args, ret, bounds) => `${k}<dyn ${tr}${args}${ret || ""}${bounds || ""} + 'c>`)
             .replace(/(?<![\w:])(ThinSlice|ThinSliceCell|OptionThinSliceCell|SliceCell|OptionSliceCell|PSliceCell|OvOptionThinSliceCell)<(?!'c)/g, (m0, n) => { stats.containers++; return `${n}In<'c, `; })
             .replace(new RegExp(`&'static ((?:${[...defs.keys()].filter((d) => !d.endsWith("In")).sort((a, b) => b.length - a.length).join("|")})\\b)`, "g"), (m, n) => { stats.sliceFields++; return `&'c ${n}`; });
         return head + b2 + "}";
@@ -385,8 +391,8 @@ for (const f of files) {
                 stats.genericHelpers = (stats.genericHelpers || 0) + 1;
             }
             const inImplC = implDepth >= 0 && depth <= implDepth + 1 && /^\s*(?:(?:unsafe\s+)?impl<'c|(?:pub(?:\([^)]*\))?\s+)?trait\s+\w+<'c)/.test(lines.slice(0, i).reverse().find((x) => /^\s*(?:(?:unsafe\s+)?impl|(?:pub(?:\([^)]*\))?\s+)?trait)\b/.test(x)) || "");
-            if (((inImplC && /In$/.test(implSelf)) || /CheckerIn<'c>/.test(sig)) && (/&'static \[/.test(sig) || crateRef.test(sig))) {
-                for (let k = i; k <= j; k++) lines[k] = lines[k].replace(/&'static \[/g, "&'c [").replace(crateRefG, "&'c $1");
+            if (((inImplC && /In$/.test(implSelf)) || /CheckerIn<'c>/.test(sig)) && (/&'static \[/.test(sig) || /&'static self\b/.test(sig) || crateRef.test(sig))) {
+                for (let k = i; k <= j; k++) lines[k] = lines[k].replace(/&'static \[/g, "&'c [").replace(/&'static self\b/g, "&'c self").replace(crateRefG, "&'c $1");
                 l = lines[i];
                 sig = lines.slice(i, j + 1).join("");
                 stats.sliceAccessors = (stats.sliceAccessors || 0) + 1;
@@ -405,12 +411,12 @@ for (const f of files) {
         if (top && top.ctx === null && /^\s*let\s+cx\s*=/.test(l)) top.ctx = "cx";
         // A boxed closure made where 'c is in scope may capture branded values: bounded by 'c.
         if (implHasC || (top && top.hasC) || (fm && l.includes("'c")))
-            l = l.replace(/\bBox<dyn\s+(Fn|FnMut|FnOnce)(\([^()]*(?:\([^()]*\)[^()]*)*\))(\s*->\s*(?:\([^()]*\)|[\w:&' ]+(?:<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?))?>/g, (m, tr, args, ret) => `Box<dyn ${tr}${args}${ret || ""} + 'c>`);
+            l = l.replace(/\bBox<dyn\s+(Fn|FnMut|FnOnce)(\([^()]*(?:\([^()]*\)[^()]*)*\))(\s*->\s*(?:\([^()]*\)|[\w:&' ]+(?:<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?))?((?:\s*\+\s*(?:Send|Sync))*)>/g, (m, tr, args, ret, bounds) => `Box<dyn ${tr}${args}${ret || ""}${bounds || ""} + 'c>`);
         const chain = i > 0 && (lines[i - 1].match(/\b(self|c)\.([a-z_][a-z0-9_]*)\s*$/) ||
             (i > 1 && /\b(?:self|c)\s*$/.test(lines[i - 2]) && lines[i - 1].match(/^\s*\.([a-z_][a-z0-9_]*)\s*$/) &&
                 [null, lines[i - 2].match(/\b(self|c)\s*$/)[1], lines[i - 1].match(/^\s*\.([a-z_][a-z0-9_]*)\s*$/)[1]]));
         if (chain && storeFields.has(chain[2]) && /^\s*\.get\(/.test(l)) {
-            l = l.replace(/\.get\(/, `.get_in(${chain[1]}.cx, `);
+            l = l.replace(/\.get\(/, `.get_in(&${chain[1]}.cx, `);
             bump(stats.allocs, "link get");
         }
         l = l.replace(/\b(self|c|[a-z_]\w*)\.([a-z_][a-z0-9_]*)\.get\(/g, (m, recv, field) => {
@@ -418,7 +424,7 @@ for (const f of files) {
             const ctx = (top && top.ctx) || (recv === "c" ? "c.cx" : null);
             if (!ctx) return m;
             bump(stats.allocs, "link get");
-            return `${recv}.${field}.get_in(${ctx}, `;
+            return `${recv}.${field}.get_in(&${ctx}, `;
         });
         l = l.replace(ALLOC, (m, what, off, line) => {
             const ty = what === "P::new" && line.slice(off + m.length).match(/^\s*(?:[a-z_]\w*::)*([A-Z]\w*)/);
@@ -480,8 +486,8 @@ for (const f of files) {
     // A type payload in a branded impl lives as long as its header.
     t = t.replace(/<T: TypePayload>/g, (m, off) => (/impl<'c/.test(t.slice(Math.max(0, t.lastIndexOf("\nimpl", off)), off)) ? "<T: TypePayload + 'c>" : m));
     // A boxed closure over the checker is bounded by 'c (its type is generic over 'c).
-    t = t.replace(/\b(Box|Rc)<\s*dyn\s+(Fn|FnMut|FnOnce)(\([^()]*(?:\([^()]*\)[^()]*)*\))(\s*->\s*(?:\([^()]*\)|[\w:&' ]+(?:<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?))?\s*>/g,
-        (m, k, tr, args, ret) => (/'c\b/.test(args + (ret || "")) ? `${k}<dyn ${tr}${args}${ret || ""} + 'c>` : m));
+    t = t.replace(/\b(Box|Rc)<\s*dyn\s+(Fn|FnMut|FnOnce)(\([^()]*(?:\([^()]*\)[^()]*)*\))(\s*->\s*(?:\([^()]*\)|[\w:&' ]+(?:<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?))?((?:\s*\+\s*(?:Send|Sync))*)\s*>/g,
+        (m, k, tr, args, ret, bounds) => (/'c\b/.test(args + (ret || "")) ? `${k}<dyn ${tr}${args}${ret || ""}${bounds || ""} + 'c>` : m));
     // Elide `'c` on `impl<'c ..> ... { body }` and `fn name<'c ..>(..) { body }` when clippy::needless_lifetimes /
     // elidable_lifetime_names flags it (no `'c` inside the body, and a single input lifetime).
     {
@@ -529,12 +535,12 @@ for (const f of files) {
         }
     }
     // The checker's context: a field of the checker.
-    t = t.replace(/^(pub struct CheckerIn<'c> \{\n)/m, "$1    pub(crate) cx: Cx<'c>,\n");
+    t = t.replace(/^(pub struct CheckerIn<'c> \{\n)/m, "$1    pub(crate) cx: ExclusiveCx<'c>,\n");
     t = t.replace(/\u0002(\d+)\u0002/g, (m, i) => ctors[Number(i)]);
     if (path.basename(f) === "lib.rs" && path.dirname(f) === path.resolve(srcDir) || f === path.join(srcDir, "lib.rs"))
-        t += "\n// The branded names the checker uses (tools/codemod/brand-checker.mjs).\npub(crate) use tsrs_core::{\n    Cx, OptionThinSliceCellIn, PSliceCellIn, Ptr, ThinSliceCellIn,\n    packed::{PEitherIn, RefEitherIn},\n    sharedgraph::OvOptionThinSliceCellIn,\n};\n";
+        t += "\n// The branded names the checker uses (tools/codemod/brand-checker.mjs).\npub(crate) use tsrs_core::{\n    ExclusiveCx, OptionThinSliceCellIn, PSliceCellIn, Ptr, ThinSliceCellIn,\n    packed::{PEitherIn, RefEitherIn},\n    sharedgraph::OvOptionThinSliceCellIn,\n};\n";
     if (!/^use (?:crate|tsrs_core)::\*;/m.test(t) && path.basename(f) !== "lib.rs") {
-        const need = ["Cx", "Ptr"].filter((n) => new RegExp(`\\b${n}\\b`).test(t));
+        const need = ["AllocCx", "ExclusiveCx", "Ptr"].filter((n) => new RegExp(`\\b${n}\\b`).test(t));
         if (need.length) t = t.replace(/^use /m, `use tsrs_core::{${need.join(", ")}};\nuse `);
     }
     t = unhide(t, store);

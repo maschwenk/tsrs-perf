@@ -18,11 +18,21 @@ const fixes = [
     ["types.rs", /type TypeSymbolWordIn<'c> = PEitherIn<'c, Symbol, TypeSymbolAliasIn<'c>>;/, "type TypeSymbolWordIn<'c> = PEitherIn<'static, 'c, Symbol, TypeSymbolAliasIn<'c>>;"],
     // Export symbol tables are AST values (P<SymbolTable>), allocated in the process arena.
     ["checker_08.rs", /\(self\.cx\.alloc\(exports\), type_only_export_star_map\)/, "(P::new(exports), type_only_export_star_map)"],
-    // Closure captures `cx` (Copy) instead of calling `'static` LinkStore::get.
+    // Closure takes `&ExclusiveCx<'c>` at call time instead of calling `'static` LinkStore::get.
     [
         "emitresolver.rs",
-        /(let aliases_to_make_visible_set = &mut aliases_to_make_visible_set;\n\s*)(Box::new\(move \|declaration: P<Node>, aliasing_statement: P<Node>\| \{\n\s*self\.links\n\s*\.declaration_links\n\s*)\.get\(declaration\)/,
-        "$1let cx = c.cx;\n                    $2.get_in(cx, declaration)",
+        /fn noop_add_visible_alias\(declaration: P<Node>, aliasing_statement: P<Node>\) \{/,
+        "fn noop_add_visible_alias(_cx: &ExclusiveCx<'_>, declaration: P<Node>, aliasing_statement: P<Node>) {",
+    ],
+    [
+        "emitresolver.rs",
+        /let mut add_visible_alias: Box<dyn FnMut\(P<Node>, P<Node>\) \+ '_> =\s*if should_compute_alias_to_make_visible \{\s*let aliases_to_make_visible_set = &mut aliases_to_make_visible_set;\s*Box::new\(move \|declaration: P<Node>, aliasing_statement: P<Node>\| \{\s*self\.links\s*\.declaration_links\s*\.get\(declaration\)/,
+        "let mut add_visible_alias: Box<dyn FnMut(&ExclusiveCx<'c>, P<Node>, P<Node>) + '_> =\n                if should_compute_alias_to_make_visible {\n                    let aliases_to_make_visible_set = &mut aliases_to_make_visible_set;\n                    Box::new(move |cx: &ExclusiveCx<'c>, declaration: P<Node>, aliasing_statement: P<Node>| {\n                        self.links\n                            .declaration_links\n                            .get_in(cx, declaration)",
+    ],
+    [
+        "emitresolver.rs",
+        /\badd_visible_alias\(/g,
+        "add_visible_alias(&c.cx, ",
     ],
     // SyntheticExpression stores a `'static` index into CheckerIn::synthetic_expression_types instead of `Ptr<'c, TypeIn<'c>>` behind `&'static dyn Any`.
     [
@@ -42,7 +52,7 @@ const fixes = [
     ],
     [
         "checker_15.rs",
-        /pub\(crate\) fn synthetic_expression_type<'c>\(node: P<Node>\) -> Ptr<'c, TypeIn<'c>> \{\s*\*node\s*\.as_synthetic_expression\(\)\s*\.type_\s*\.downcast_ref::<Ptr<'c, TypeIn<'c>>>\(\)\s*\.expect\("SyntheticExpression\.Type must hold a checker \*Type"\)\s*\}\s*impl<'c> CheckerIn<'c> \{\s*\/\/ checker\.go:30605\s*pub\(crate\) fn create_synthetic_expression\(\s*&self,\s*parent: P<Node>,\s*t: Ptr<'c, TypeIn<'c>>,\s*is_spread: bool,\s*tuple_name_source: Option<P<Node>>,\s*\) -> P<Node> \{\s*let result = self\.factory\.new_synthetic_expression\(alloc\(t\), is_spread, tuple_name_source\);/,
+        /pub\(crate\) fn synthetic_expression_type<'c>\(node: P<Node>\) -> Ptr<'c, TypeIn<'c>> \{\s*\*node\s*\.as_synthetic_expression\(\)\s*\.type_\s*\.downcast_ref::<Ptr<'c, TypeIn<'c>>>\(\)\s*\.expect\("SyntheticExpression\.Type must hold a checker \*Type"\)\s*\}\s*impl<'c> CheckerIn<'c> \{\s*\/\/ checker\.go:30605\s*pub\(crate\) fn create_synthetic_expression\(\s*parent: P<Node>,\s*t: Ptr<'c, TypeIn<'c>>,\s*is_spread: bool,\s*tuple_name_source: Option<P<Node>>,\s*\) -> P<Node> \{\s*let result = tsrs_ast::NodeFactory::default\(\)\.new_synthetic_expression\(\s*alloc\(t\),\s*is_spread,\s*tuple_name_source,\s*\);/,
         `struct SyntheticTypeId(usize);
 
 impl<'c> CheckerIn<'c> {
@@ -67,8 +77,15 @@ impl<'c> CheckerIn<'c> {
         let id = SyntheticTypeId(types.len());
         types.push(t);
         drop(types);
-        let result = self.factory.new_synthetic_expression(alloc(id), is_spread, tuple_name_source);`,
+        let result = tsrs_ast::NodeFactory::default().new_synthetic_expression(
+            alloc(id),
+            is_spread,
+            tuple_name_source,
+        );`,
     ],
+    ["checker_05.rs", /\bSelf::create_synthetic_expression\(/g, "self.create_synthetic_expression("],
+    ["checker_06.rs", /\bSelf::create_synthetic_expression\(/g, "self.create_synthetic_expression("],
+    ["checker_15.rs", /\bSelf::create_synthetic_expression\(/g, "self.create_synthetic_expression("],
     ["checker_06.rs", /\bsynthetic_expression_type\(node\)/, "self.synthetic_expression_type(node)"],
     ["checker_14.rs", /\bsynthetic_expression_type\(arg\)/g, "self.synthetic_expression_type(arg)"],
     // Lifetime-generic NodeVisitorIn<'c> for checker-capturing AST visitors.
@@ -87,7 +104,6 @@ impl<'c> CheckerIn<'c> {
     ["nodecopy.rs", /\bVisitNodesHook\b/g, "VisitNodesHookIn<'c>"],
     // Clippy hygiene: unused imports replaced by `In` forms, unused `_c` prefix, and non-branded fork lifetime.
     ["checker.rs", /use tsrs_core::PSliceCell;\n/, ""],
-    ["links.rs", /use tsrs_core::\{Cx, PChunk, PChunkIn, PKey\};/, "use tsrs_core::{Cx, PChunkIn, PKey};"],
     [
         "links.rs",
         /(impl SymbolReferenceLinkStore \{\n\s*\/\/\/ Shared graph: a copy \(the slots are heap data of the frozen seed checker\)\.\n\s*#\[must_use\]\n\s*)pub\(crate\) fn fork\(&'_ self\) -> Self \{/,
@@ -98,11 +114,14 @@ impl<'c> CheckerIn<'c> {
     ["types.rs", /use tsrs_core::\{OptionThinSliceCell, TextPos, ThinSliceCell\};/, "use tsrs_core::TextPos;"],
     [
         "emitresolver.rs",
-        /(pub fn set_referenced_import_declaration\(\s*&self,\s*)_c: &mut (CheckerIn<'c>,\s*node: P<Node>,\s*ref_: P<Node>,\s*\)\s*\{\s*self\.links\.jsx_links\.get_in\()_c(\.cx, node\))/,
+        /(pub fn set_referenced_import_declaration\(\s*&self,\s*)_c: &mut (CheckerIn<'c>,\s*node: P<Node>,\s*ref_: P<Node>,\s*\)\s*\{\s*self\.links\.jsx_links\.get_in\(&)_c(\.cx, node\))/,
         "$1c: &$2c$3",
     ],
+    // Checked handle conversion for branded arena values.
+    ["checker.rs", /fn as_p\(&'c self\) -> Ptr<'c, InferenceContextIn<'c>> \{\s*P::from_static\(self\)/, "fn as_p(&'c self) -> Ptr<'c, InferenceContextIn<'c>> {\n        Ptr::from_ref(self)"],
     ["jsx.rs", /pub type InvalidTextDiagnosticFn = InvalidTextDiagnosticFnIn<'static>;\n/, ""],
     ["jsx.rs", /impl<'c> CheckerIn<'c> \{\n(\s*\/\/ jsx\.go:1449)/, "impl CheckerIn<'_> {\n$1"],
+    ["flow.rs", /Self::each_type_contained_in\(regular_type, &switch_types\)/, "Self::each_type_contained_in(regular_type, switch_types)"],
 ];
 let failed = 0;
 for (const [file, from, to] of fixes) {

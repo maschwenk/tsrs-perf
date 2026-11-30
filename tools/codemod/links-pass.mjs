@@ -47,15 +47,21 @@ export function linksPass(t, stats = {}) {
     // Struct literals of the stores infer their lifetime.
     t = t.replace(new RegExp(`\\b(${alt}) \\{`, "g"), "$1In {");
     t = t.replace(new RegExp(`\\b(${alt})::default\\(\\)`, "g"), "$1In::default()");
+    // Private helper structs inside links.rs (e.g. `NodeValues<V: 'static>`).
+    t = t.replace(/^struct (NodeValues)<(V: 'static)> \{/gm, "struct $1In<'c, V: 'c> {");
+    t = t.replace(/^impl<V: 'static> (NodeValues)<V> \{/gm, "impl<'c, V: 'c> $1In<'c, V> {");
+    t = t.replace(/\bNodeValues<V>/g, "NodeValuesIn<'c, V>");
+    t = t.replace(/\bNodeValues \{/g, "NodeValuesIn {");
+    t = t.replace(/&'static NodeValuesIn<'c, V>/g, "&'c NodeValuesIn<'c, V>");
     // Allocating paths take the context.
-    t = t.replace(/pub fn get\(&mut self, /g, () => { n("linkGets"); return "pub fn get_in(&mut self, cx: Cx<'c>, "; });
-    t = t.replace(/fn create\(&mut self, /g, "fn create(&mut self, cx: Cx<'c>, ");
+    t = t.replace(/pub fn get\(&mut self, /g, () => { n("linkGets"); return "pub fn get_in(&mut self, cx: impl AllocCx<'c>, "; });
+    t = t.replace(/fn create\(&mut self, /g, "fn create(&mut self, cx: impl AllocCx<'c>, ");
     t = t.replace(/self\.create\(/g, "self.create(cx, ");
     t = t.replace(/self\.(block_store|ordinary_store)\.get\(/g, "self.$1.get_in(cx, ");
     t = t.replace(/PChunk::new_default\(\)/g, () => { n("linkAllocs"); return "PChunkIn::new_default_in(cx)"; });
     t = t.replace(/P::new\(V::default\(\)\)/g, () => { n("linkAllocs"); return "cx.alloc(V::default())"; });
     t = t.replace(/P::new\(std::array::from_fn\(/g, () => { n("linkAllocs"); return "cx.alloc(std::array::from_fn("; });
-    if (!/\bCx\b/.test(t.split("\n").slice(0, 5).join("\n"))) t = t.replace(/^use tsrs_core::\{PChunk, PKey\};/m, "use tsrs_core::{Cx, PChunk, PChunkIn, PKey};");
+    if (!/\bAllocCx\b/.test(t.split("\n").slice(0, 5).join("\n"))) t = t.replace(/^use tsrs_core::\{PChunk, PKey\};/m, "use tsrs_core::{AllocCx, PChunkIn, PKey};");
     return t;
 }
 
