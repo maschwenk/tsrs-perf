@@ -13,53 +13,63 @@ use crate::kind::Kind;
 // to run a visitor with an existing factory (Go passes the same `*NodeFactory`), pass `f.clone()`,
 // which shares hooks and counters.
 
-pub type VisitFn = Rc<dyn Fn(&mut NodeVisitor, P<Node>) -> Option<P<Node>>>;
-pub type VisitNodeHook = Rc<dyn Fn(Option<P<Node>>, &mut NodeVisitor) -> Option<P<Node>>>;
-pub type VisitNodesHook = Rc<dyn Fn(Option<P<NodeList>>, &mut NodeVisitor) -> Option<P<NodeList>>>;
-pub type VisitModifiersHook =
-    Rc<dyn Fn(Option<P<ModifierList>>, &mut NodeVisitor) -> Option<P<ModifierList>>>;
+pub type VisitFnIn<'a> = Rc<dyn Fn(&mut NodeVisitorIn<'a>, P<Node>) -> Option<P<Node>> + 'a>;
+pub type VisitNodeHookIn<'a> =
+    Rc<dyn Fn(Option<P<Node>>, &mut NodeVisitorIn<'a>) -> Option<P<Node>> + 'a>;
+pub type VisitNodesHookIn<'a> =
+    Rc<dyn Fn(Option<P<NodeList>>, &mut NodeVisitorIn<'a>) -> Option<P<NodeList>> + 'a>;
+pub type VisitModifiersHookIn<'a> =
+    Rc<dyn Fn(Option<P<ModifierList>>, &mut NodeVisitorIn<'a>) -> Option<P<ModifierList>> + 'a>;
+
+pub type VisitFn = VisitFnIn<'static>;
+pub type VisitNodeHook = VisitNodeHookIn<'static>;
+pub type VisitNodesHook = VisitNodesHookIn<'static>;
+pub type VisitModifiersHook = VisitModifiersHookIn<'static>;
 
 // A handle (one `Rc`): transformers hand out a fresh `&mut NodeVisitor` for every `visit_each_child` by cloning the
 // one they keep, and the visitor itself is never modified after construction.
 #[derive(Clone)]
-pub struct NodeVisitor(Rc<NodeVisitorData>);
+pub struct NodeVisitorIn<'a>(Rc<NodeVisitorDataIn<'a>>);
+pub type NodeVisitor = NodeVisitorIn<'static>;
 
-pub struct NodeVisitorData {
-    pub visit: Option<VisitFn>,  // Required. The callback used to visit a node
+pub struct NodeVisitorDataIn<'a> {
+    pub visit: Option<VisitFnIn<'a>>, // Required. The callback used to visit a node
     pub factory: NodeFactory, // Required. The NodeFactory used to produce new nodes when passed to VisitEachChild
-    pub hooks: NodeVisitorHooks, // Hooks to be invoked when visiting a node
+    pub hooks: NodeVisitorHooksIn<'a>, // Hooks to be invoked when visiting a node
 }
+pub type NodeVisitorData = NodeVisitorDataIn<'static>;
 
-impl std::ops::Deref for NodeVisitor {
-    type Target = NodeVisitorData;
-    fn deref(&self) -> &NodeVisitorData {
+impl<'a> std::ops::Deref for NodeVisitorIn<'a> {
+    type Target = NodeVisitorDataIn<'a>;
+    fn deref(&self) -> &NodeVisitorDataIn<'a> {
         &self.0
     }
 }
 
 // These hooks are used to intercept the default behavior of the visitor
 #[derive(Default, Clone)]
-pub struct NodeVisitorHooks {
-    pub visit_node: Option<VisitNodeHook>, // Overrides visiting a Node. Only invoked by the VisitEachChild method on a given Node subtype.
-    pub visit_token: Option<VisitNodeHook>, // Overrides visiting a TokenNode. Only invoked by the VisitEachChild method on a given Node subtype.
-    pub visit_nodes: Option<VisitNodesHook>, // Overrides visiting a NodeList. Only invoked by the VisitEachChild method on a given Node subtype.
-    pub visit_modifiers: Option<VisitModifiersHook>, // Overrides visiting a ModifierList. Only invoked by the VisitEachChild method on a given Node subtype.
-    pub visit_embedded_statement: Option<VisitNodeHook>, // Overrides visiting a Node when it is the embedded statement body of an iteration statement, `if` statement, or `with` statement.
-    pub visit_iteration_body: Option<VisitNodeHook>, // Overrides visiting a Node when it is the embedded statement body of an iteration statement.
-    pub visit_parameters: Option<VisitNodesHook>,    // Overrides visiting a ParameterList.
-    pub visit_function_body: Option<VisitNodeHook>,  // Overrides visiting a function body.
-    pub visit_top_level_statements: Option<VisitNodesHook>, // Overrides visiting a variable environment.
+pub struct NodeVisitorHooksIn<'a> {
+    pub visit_node: Option<VisitNodeHookIn<'a>>, // Overrides visiting a Node. Only invoked by the VisitEachChild method on a given Node subtype.
+    pub visit_token: Option<VisitNodeHookIn<'a>>, // Overrides visiting a TokenNode. Only invoked by the VisitEachChild method on a given Node subtype.
+    pub visit_nodes: Option<VisitNodesHookIn<'a>>, // Overrides visiting a NodeList. Only invoked by the VisitEachChild method on a given Node subtype.
+    pub visit_modifiers: Option<VisitModifiersHookIn<'a>>, // Overrides visiting a ModifierList. Only invoked by the VisitEachChild method on a given Node subtype.
+    pub visit_embedded_statement: Option<VisitNodeHookIn<'a>>, // Overrides visiting a Node when it is the embedded statement body of an iteration statement, `if` statement, or `with` statement.
+    pub visit_iteration_body: Option<VisitNodeHookIn<'a>>, // Overrides visiting a Node when it is the embedded statement body of an iteration statement.
+    pub visit_parameters: Option<VisitNodesHookIn<'a>>,    // Overrides visiting a ParameterList.
+    pub visit_function_body: Option<VisitNodeHookIn<'a>>,  // Overrides visiting a function body.
+    pub visit_top_level_statements: Option<VisitNodesHookIn<'a>>, // Overrides visiting a variable environment.
 }
+pub type NodeVisitorHooks = NodeVisitorHooksIn<'static>;
 
-pub fn new_node_visitor(
-    visit: Option<VisitFn>,
+pub fn new_node_visitor<'a>(
+    visit: Option<VisitFnIn<'a>>,
     factory: Option<NodeFactory>,
-    hooks: NodeVisitorHooks,
-) -> NodeVisitor {
-    NodeVisitor(Rc::new(NodeVisitorData { visit, factory: factory.unwrap_or_default(), hooks }))
+    hooks: NodeVisitorHooksIn<'a>,
+) -> NodeVisitorIn<'a> {
+    NodeVisitorIn(Rc::new(NodeVisitorDataIn { visit, factory: factory.unwrap_or_default(), hooks }))
 }
 
-impl NodeVisitor {
+impl NodeVisitorIn<'_> {
     pub fn visit_source_file(&mut self, node: P<Node>) -> P<Node> {
         let visited = self.visit_node(Some(node)).unwrap();
         visited.as_source_file();

@@ -279,16 +279,16 @@ pub enum Either<A, B> {
     B(B),
 }
 
-/// An optional `P<A>` or a `P<B>` in one word.
+/// An optional `Ptr<'a, A>` or a `Ptr<'b, B>` in one word.
 ///
 /// The handle is in the low `PACK_BITS` bits (`P::pack`), with bit 63 set for `B`. Built only from real handles, so
 /// `get` needs no type or tag argument from its caller. `Default` is `A(None)`.
-pub struct PEitherIn<'a, A: 'a, B: 'a>(u64, std::marker::PhantomData<(Ptr<'a, A>, Ptr<'a, B>)>);
+pub struct PEitherIn<'a, 'b, A: 'a, B: 'b>(u64, std::marker::PhantomData<(Ptr<'a, A>, Ptr<'b, B>)>);
 
 /// `PEitherIn` of `'static` handles.
-pub type PEither<A, B> = PEitherIn<'static, A, B>;
+pub type PEither<A, B> = PEitherIn<'static, 'static, A, B>;
 
-impl<'a, A, B> PEitherIn<'a, A, B> {
+impl<'a, 'b, A, B> PEitherIn<'a, 'b, A, B> {
     const B_BIT: u64 = 1 << 63;
     /// `P::pack` keeps only 8-aligned plain pointers on 64-bit targets (compressed handles are 8-aligned by
     /// construction, and 32-bit addresses fit unshifted).
@@ -303,24 +303,24 @@ impl<'a, A, B> PEitherIn<'a, A, B> {
         PEitherIn(Ptr::pack_opt(a), std::marker::PhantomData)
     }
     #[inline]
-    pub fn b(b: Ptr<'a, B>) -> Self {
+    pub fn b(b: Ptr<'b, B>) -> Self {
         let () = Self::PACKABLE;
         PEitherIn(b.pack() | Self::B_BIT, std::marker::PhantomData)
     }
     #[inline]
-    pub fn get(self) -> Either<Option<Ptr<'a, A>>, Ptr<'a, B>> {
+    pub fn get(self) -> Either<Option<Ptr<'a, A>>, Ptr<'b, B>> {
         if self.0 & Self::B_BIT != 0 {
-            // SAFETY: bit 63 is set only by `b`, which stored `pack` of a live `Ptr<'a, B>` in the low bits; arena values are
+            // SAFETY: bit 63 is set only by `b`, which stored `pack` of a live `Ptr<'b, B>` in the low bits; arena values are
             // never moved, and the word's owner keeps its target alive.
             Either::B(unsafe { Ptr::unpack(self.0 & LINK_BITS) })
         } else {
-            // SAFETY: with bit 63 clear the word was written by `a`: 0, or `pack` of a live `P<A>`.
+            // SAFETY: with bit 63 clear the word was written by `a`: 0, or `pack` of a live `Ptr<'a, A>`.
             Either::A(unsafe { Ptr::unpack_opt(self.0) })
         }
     }
     /// The `B`, if this holds one.
     #[inline]
-    pub fn b_opt(self) -> Option<Ptr<'a, B>> {
+    pub fn b_opt(self) -> Option<Ptr<'b, B>> {
         match self.get() {
             Either::B(b) => Some(b),
             Either::A(_) => None,
@@ -328,20 +328,20 @@ impl<'a, A, B> PEitherIn<'a, A, B> {
     }
 }
 
-impl<A, B> Clone for PEitherIn<'_, A, B> {
+impl<A, B> Clone for PEitherIn<'_, '_, A, B> {
     #[inline]
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<A, B> Copy for PEitherIn<'_, A, B> {}
-impl<A, B> Default for PEitherIn<'_, A, B> {
+impl<A, B> Copy for PEitherIn<'_, '_, A, B> {}
+impl<A, B> Default for PEitherIn<'_, '_, A, B> {
     #[inline]
     fn default() -> Self {
         PEitherIn::a(None)
     }
 }
-impl<A, B> PartialEq for PEitherIn<'_, A, B> {
+impl<A, B> PartialEq for PEitherIn<'_, '_, A, B> {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0

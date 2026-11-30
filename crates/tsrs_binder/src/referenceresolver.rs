@@ -139,7 +139,8 @@ impl<H> ReferenceResolver<H> {
             );
         }
 
-        let resolver = self.resolver.get_or_init(|| Box::new(NameResolver::new(self.options, None)));
+        let resolver =
+            self.resolver.get_or_init(|| Box::new(NameResolver::new(self.options, None)));
 
         resolver.resolve(
             h,

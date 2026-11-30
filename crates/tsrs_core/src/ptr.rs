@@ -1787,35 +1787,49 @@ pub mod shared_check {
 /// after the owner is freed or reset (`arena::ScratchRegion`).
 #[derive(Clone, Copy)]
 pub struct Cx<'a> {
-    arena: &'a Arena,
+    arena: Option<&'a Arena>,
     _brand: std::marker::PhantomData<fn(&'a ()) -> &'a ()>,
     _one_thread: std::marker::PhantomData<*const ()>,
 }
 
 impl Cx<'static> {
-    /// The context of the current allocation target, the arena `P::new` uses at this point (a region entered on
-    /// this thread, else the thread's own arena), for an owner that allocates for as long as that target lives: a
-    /// checker built by `new_checker` today. A region is not `'static`; like `P::new`, this relies on the region
-    /// outliving every value allocated in it (see `arena`) until regions hand out their own contexts (`ScratchRegion::cx`).
+    /// The context of the current allocation target, the arena `P::new` uses at each allocation
+    /// (a region entered on the current thread, else the current thread's own arena), for an owner
+    /// that may move between threads (`CheckerSlot`, `PooledChecker`) until regions hand out their
+    /// own contexts (`ScratchRegion::cx`).
     pub fn current() -> Cx<'static> {
-        with_arena(Cx::new)
+        Cx { arena: None, _brand: std::marker::PhantomData, _one_thread: std::marker::PhantomData }
     }
 }
 
 impl<'a> Cx<'a> {
     /// The context of an arena borrowed for `'a` (`arena::ScratchRegion::cx`).
     pub(crate) fn new(arena: &'a Arena) -> Cx<'a> {
-        Cx { arena, _brand: std::marker::PhantomData, _one_thread: std::marker::PhantomData }
+        Cx {
+            arena: Some(arena),
+            _brand: std::marker::PhantomData,
+            _one_thread: std::marker::PhantomData,
+        }
+    }
+
+    #[inline]
+    fn with<R>(self, f: impl FnOnce(&'a Arena) -> R) -> R {
+        match self.arena {
+            Some(arena) => f(arena),
+            None => with_arena(|arena: &'static Arena| f(arena)),
+        }
     }
 
     /// `value` in this context's arena.
     #[inline]
     pub fn alloc<T: 'a>(self, value: T) -> Ptr<'a, T> {
-        let r = self.arena.alloc_with(p_layout::<T>(), value);
-        self.arena.track_drop(std::ptr::from_mut::<T>(r), 1);
-        // SAFETY: a fresh block of this arena, laid out by `p_layout`; the arena lives as long as `'a` (the borrow
-        // of its owner).
-        unsafe { Ptr::from_arena(r) }
+        self.with(|arena| {
+            let r = arena.alloc_with(p_layout::<T>(), value);
+            arena.track_drop(std::ptr::from_mut::<T>(r), 1);
+            // SAFETY: a fresh block of this arena, laid out by `p_layout`; the arena lives as long as `'a` (the borrow
+            // of its owner).
+            unsafe { Ptr::from_arena(r) }
+        })
     }
 
     /// `items` moved into this context's arena (the region runs their destructors when it is freed).
@@ -1824,15 +1838,17 @@ impl<'a> Cx<'a> {
         if items.is_empty() {
             return &[];
         }
-        let s = self.arena.alloc_vec(items);
-        self.arena.track_drop(s.as_mut_ptr(), s.len());
-        s
+        self.with(|arena| {
+            let s = arena.alloc_vec(items);
+            arena.track_drop(s.as_mut_ptr(), s.len());
+            s
+        })
     }
 
     /// A copy of `text` in this context's arena.
     #[inline]
     pub fn alloc_str(self, text: &str) -> &'a str {
-        self.arena.alloc_str(text)
+        self.with(|arena| arena.alloc_str(text))
     }
 
     /// A copy of `items` in this context's arena.
@@ -1841,6 +1857,6 @@ impl<'a> Cx<'a> {
         if items.is_empty() {
             return &[];
         }
-        self.arena.alloc_slice_copy(items)
+        self.with(|arena| arena.alloc_slice_copy(items))
     }
 }
