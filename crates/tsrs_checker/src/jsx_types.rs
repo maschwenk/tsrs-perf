@@ -26,13 +26,14 @@ pub enum JsxReferenceKind {
 }
 
 #[derive(Default)]
-pub struct JsxElementLinks {
+pub struct JsxElementLinksIn<'c> {
     pub(crate) jsx_flags: Cell<JsxFlags>, // Flags for the JSX element
-    pub(crate) resolved_jsx_element_attributes_type: Cell<Option<P<Type>>>, // Resolved element attributes type of a JSX opening-like element
+    pub(crate) resolved_jsx_element_attributes_type: Cell<Option<Ptr<'c, TypeIn<'c>>>>, // Resolved element attributes type of a JSX opening-like element
     pub(crate) jsx_namespace: Cell<Option<P<Symbol>>>, // Resolved JSX namespace symbol for this node
     pub(crate) jsx_implicit_import_container: Cell<Option<P<Symbol>>>, // Resolved module symbol the implicit JSX import of this file should refer to
     pub(crate) first_jsx_tag_in_file: Cell<Option<P<Node>>>, // The first JSX tag in the file
 }
+pub type JsxElementLinks = JsxElementLinksIn<'static>;
 
 pub(crate) struct JsxNamesStruct {
     pub(crate) jsx: &'static str,
@@ -67,9 +68,11 @@ pub(crate) struct ReactNamesStruct {
 pub(crate) static REACT_NAMES: ReactNamesStruct = ReactNamesStruct { fragment: "Fragment" };
 
 #[derive(Clone, Default)]
-pub struct JsxElaborationElement {
+pub struct JsxElaborationElementIn<'c> {
     pub(crate) error_node: Option<P<Node>>,
     pub(crate) inner_expression: Option<P<Node>>,
-    pub(crate) name_type: Option<P<Type>>,
-    pub(crate) create_diagnostic: Option<Rc<dyn Fn(&mut Checker, P<Node>) -> P<Diagnostic>>>, // Optional: creates a custom diagnostic for this element
+    pub(crate) name_type: Option<Ptr<'c, TypeIn<'c>>>,
+    pub(crate) create_diagnostic:
+        Option<Rc<dyn Fn(&mut CheckerIn<'c>, P<Node>) -> P<Diagnostic> + 'c>>, // Optional: creates a custom diagnostic for this element
 }
+pub type JsxElaborationElement = JsxElaborationElementIn<'static>;

@@ -151,9 +151,12 @@ pub(crate) fn count_global_symbols(files: &[P<SourceFile>]) -> usize {
     count
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:1146
-    pub(crate) fn report_unreliable_worker(&mut self, t: P<Type>) -> P<Type> {
+    pub(crate) fn report_unreliable_worker(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if t == self.marker_super_type || t == self.marker_sub_type || t == self.marker_other_type {
             self.reliability_flags |= RelationComparisonResult::ReportsUnreliable;
         }
@@ -161,7 +164,10 @@ impl Checker {
     }
 
     // checker.go:1153
-    pub(crate) fn report_unmeasurable_worker(&mut self, t: P<Type>) -> P<Type> {
+    pub(crate) fn report_unmeasurable_worker(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if t == self.marker_super_type || t == self.marker_sub_type || t == self.marker_other_type {
             self.reliability_flags |= RelationComparisonResult::ReportsUnmeasurable;
         }
@@ -186,7 +192,7 @@ impl Checker {
         )?;
         // Resolve the declared type of the symbol. This resolves type parameters for the type alias so that we can check arity.
         self.get_declared_type_of_symbol(symbol);
-        if self.type_alias_links.get(symbol).type_parameters.get().len() != arity {
+        if self.type_alias_links.get_in(self.cx, symbol).type_parameters.get().len() != arity {
             if report_errors {
                 let decl = symbol
                     .declarations()
@@ -205,13 +211,16 @@ impl Checker {
     }
 
     // checker.go:1212
-    pub fn get_type_alias_type_parameters(&mut self, symbol: P<Symbol>) -> Vec<P<Type>> {
+    pub fn get_type_alias_type_parameters(
+        &mut self,
+        symbol: P<Symbol>,
+    ) -> Vec<Ptr<'c, TypeIn<'c>>> {
         assert!(
             symbol.flags().intersects(SymbolFlags::TypeAlias),
             "Attempted to fetch type alias parameters for non-type-alias symbol"
         );
         self.get_declared_type_of_symbol(symbol);
-        self.type_alias_links.get(symbol).type_parameters.get().to_vec()
+        self.type_alias_links.get_in(self.cx, symbol).type_parameters.get().to_vec()
     }
 
     // checker.go:1220
@@ -220,7 +229,7 @@ impl Checker {
         name: &str,
         arity: usize,
         report_errors: bool,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let symbol = self.get_global_symbol(
             name,
             SymbolFlags::Type,
@@ -274,7 +283,7 @@ fn get_global_type_declaration(symbol: P<Symbol>) -> Option<P<Node>> {
     None
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:1251
     pub(crate) fn get_global_symbol(
         &mut self,
@@ -304,14 +313,14 @@ impl Checker {
     pub(crate) fn initialize_iteration_resolvers(&mut self) {
         // The resolvers' function-valued fields are methods of IterationTypesResolver (checker.rs) that dispatch on
         // `is_async` to the matching lazily resolved globals.
-        self.sync_iteration_types_resolver = P::new(IterationTypesResolver {
+        self.sync_iteration_types_resolver = self.cx.alloc(IterationTypesResolver {
             is_async: false,
             iterator_symbol_name: "iterator",
             must_have_a_next_method_diagnostic: &diagnostics::AN_ITERATOR_MUST_HAVE_A_NEXT_METHOD,
             must_be_a_method_diagnostic: &diagnostics::THE_0_PROPERTY_OF_AN_ITERATOR_MUST_BE_A_METHOD,
             must_have_a_value_diagnostic: &diagnostics::THE_TYPE_RETURNED_BY_THE_0_METHOD_OF_AN_ITERATOR_MUST_HAVE_A_VALUE_PROPERTY,
         });
-        self.async_iteration_types_resolver = P::new(IterationTypesResolver {
+        self.async_iteration_types_resolver = self.cx.alloc(IterationTypesResolver {
             is_async: true,
             iterator_symbol_name: "asyncIterator",
             must_have_a_next_method_diagnostic: &diagnostics::AN_ASYNC_ITERATOR_MUST_HAVE_A_NEXT_METHOD,
@@ -385,17 +394,20 @@ impl Checker {
         }
         self.add_undefined_to_globals_or_error_on_redeclaration();
         self.value_symbol_links
-            .get(self.undefined_symbol)
+            .get_in(self.cx, self.undefined_symbol)
             .resolved_type
             .set(Some(self.undefined_widening_type));
-        let links = self.value_symbol_links.get(self.arguments_symbol);
+        let links = self.value_symbol_links.get_in(self.cx, self.arguments_symbol);
         links.resolved_type.set(Some(self.get_global_type(
             "IArguments",
             0,    /*arity*/
             true, /*reportErrors*/
         )));
-        self.value_symbol_links.get(self.unknown_symbol).resolved_type.set(Some(self.error_type));
-        let links = self.value_symbol_links.get(self.global_this_symbol);
+        self.value_symbol_links
+            .get_in(self.cx, self.unknown_symbol)
+            .resolved_type
+            .set(Some(self.error_type));
+        let links = self.value_symbol_links.get_in(self.cx, self.global_this_symbol);
         links
             .resolved_type
             .set(Some(self.new_object_type(ObjectFlags::Anonymous, Some(self.global_this_symbol))));
@@ -502,7 +514,9 @@ impl Checker {
         }
         self.pattern_ambient_modules = grouped
             .into_iter()
-            .map(|(pattern, symbol)| P::new(ast::PatternAmbientModule { pattern, symbol }))
+            .map(|(pattern, symbol)| {
+                Ptr::new_current(ast::PatternAmbientModule { pattern, symbol })
+            })
             .collect();
     }
 
@@ -638,21 +652,21 @@ impl Checker {
     }
 
     // checker.go:1507
-    pub(crate) fn create_name_resolver(&self) -> P<NameResolver<Checker>> {
-        P::new(NameResolver::<Checker> {
+    pub(crate) fn create_name_resolver(&self) -> Ptr<'c, NameResolver<CheckerIn<'c>>> {
+        Ptr::new_current(NameResolver::<CheckerIn> {
             compiler_options: self.compiler_options,
-            get_symbol_of_declaration: Some(super::checker::Checker::get_symbol_of_declaration),
+            get_symbol_of_declaration: Some(super::checker::CheckerIn::get_symbol_of_declaration),
             error: Some(|c, location, message, args| c.error(location, message, args)),
             globals: Some(self.globals),
             arguments_symbol: Cell::new(Some(self.arguments_symbol)),
             require_symbol: Some(self.require_symbol),
-            lookup: Some(super::checker::Checker::get_symbol),
-            symbol_referenced: Some(super::checker::Checker::symbol_referenced),
+            lookup: Some(super::checker::CheckerIn::get_symbol),
+            symbol_referenced: Some(super::checker::CheckerIn::symbol_referenced),
             set_requires_scope_change_cache: Some(
-                super::checker::Checker::set_requires_scope_change_cache,
+                super::checker::CheckerIn::set_requires_scope_change_cache,
             ),
             get_requires_scope_change_cache: Some(
-                super::checker::Checker::get_requires_scope_change_cache,
+                super::checker::CheckerIn::get_requires_scope_change_cache,
             ),
             on_property_with_invalid_initializer: Some(
                 |c, error_location, name, property_with_invalid_initializer, result| {
@@ -696,21 +710,23 @@ impl Checker {
     }
 
     // checker.go:1525
-    pub(crate) fn create_name_resolver_for_suggestion(&self) -> P<NameResolver<Checker>> {
-        P::new(NameResolver::<Checker> {
+    pub(crate) fn create_name_resolver_for_suggestion(
+        &self,
+    ) -> Ptr<'c, NameResolver<CheckerIn<'c>>> {
+        Ptr::new_current(NameResolver::<CheckerIn> {
             compiler_options: self.compiler_options,
-            get_symbol_of_declaration: Some(super::checker::Checker::get_symbol_of_declaration),
+            get_symbol_of_declaration: Some(super::checker::CheckerIn::get_symbol_of_declaration),
             error: Some(|c, location, message, args| c.error(location, message, args)),
             globals: Some(self.globals),
             arguments_symbol: Cell::new(Some(self.arguments_symbol)),
             require_symbol: Some(self.require_symbol),
-            lookup: Some(super::checker::Checker::get_suggestion_for_symbol_name_lookup),
-            symbol_referenced: Some(super::checker::Checker::symbol_referenced),
+            lookup: Some(super::checker::CheckerIn::get_suggestion_for_symbol_name_lookup),
+            symbol_referenced: Some(super::checker::CheckerIn::symbol_referenced),
             set_requires_scope_change_cache: Some(
-                super::checker::Checker::set_requires_scope_change_cache,
+                super::checker::CheckerIn::set_requires_scope_change_cache,
             ),
             get_requires_scope_change_cache: Some(
-                super::checker::Checker::get_requires_scope_change_cache,
+                super::checker::CheckerIn::get_requires_scope_change_cache,
             ),
             ..NameResolver::new(self.compiler_options, Some(self.globals))
         })
@@ -730,12 +746,12 @@ impl Checker {
 
     // checker.go:1544
     fn get_requires_scope_change_cache(&mut self, node: P<Node>) -> Tristate {
-        self.node_links.get(node).declaration_requires_scope_change.get()
+        self.node_links.get_in(self.cx, node).declaration_requires_scope_change.get()
     }
 
     // checker.go:1548
     fn set_requires_scope_change_cache(&mut self, node: P<Node>, value: Tristate) {
-        self.node_links.get(node).declaration_requires_scope_change.set(value);
+        self.node_links.get_in(self.cx, node).declaration_requires_scope_change.set(value);
     }
 
     // The invalid initializer error is needed in two situation:
@@ -994,7 +1010,7 @@ fn is_primitive_type_name(s: &str) -> bool {
     s == "any" || s == "string" || s == "number" || s == "boolean" || s == "never" || s == "unknown"
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     // checker.go:1682
     fn check_and_report_error_for_using_namespace_as_type_or_value(
         &mut self,
@@ -1143,7 +1159,7 @@ fn is_es2015_or_later_constructor_name(s: &str) -> bool {
     s == "Promise" || s == "Symbol" || s == "Map" || s == "WeakMap" || s == "Set" || s == "WeakSet"
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     // checker.go:1749
     fn maybe_mapped_type(&mut self, node: P<Node>, symbol: P<Symbol>) -> bool {
         let mut node = node;
@@ -1235,7 +1251,7 @@ fn get_primitive_type_alias_suggestions(symbols: Option<P<SymbolTable>>) -> Vec<
     result
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     // checker.go:1816
     fn get_suggestion_for_symbol_name_lookup(
         &mut self,

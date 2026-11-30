@@ -10,14 +10,14 @@ use tsrs_diagnostics::Message;
 //   type constructorAccessibilityError (checker.go:8829)
 //   type CallState (checker.go:9014)
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:8749
     pub(crate) fn resolve_new_expression(
         &mut self,
         node: P<Node>,
-        candidates_out_array: Option<&mut Vec<P<Signature>>>,
+        candidates_out_array: Option<&mut Vec<Ptr<'c, SignatureIn<'c>>>>,
         check_mode: CheckMode,
-    ) -> P<Signature> {
+    ) -> Ptr<'c, SignatureIn<'c>> {
         let mut expression_type = self.check_non_null_expression(node.expression().unwrap());
         if expression_type == self.silent_never_type {
             return self.silent_never_signature;
@@ -147,9 +147,9 @@ impl Checker {
     pub(crate) fn get_constructor_accessibility_error(
         &mut self,
         node: P<Node>,
-        signatures: &[P<Signature>],
+        signatures: &[Ptr<'c, SignatureIn<'c>>],
         modifiers_mask: ModifierFlags,
-    ) -> Option<P<ConstructorAccessibilityError>> {
+    ) -> Option<Ptr<'c, ConstructorAccessibilityErrorIn<'c>>> {
         if let Some(result) = signatures.iter().find_map(|&signature| {
             let declaration = signature.declaration()?;
             let modifiers = get_selected_modifier_flags(declaration, modifiers_mask);
@@ -171,7 +171,7 @@ impl Checker {
                     }
                 }
                 let declaring_class = self.get_declared_type_of_symbol(parent_symbol);
-                return Some(Some(P::new(ConstructorAccessibilityError {
+                return Some(Some(Ptr::new_current(ConstructorAccessibilityErrorIn {
                     kind: modifiers,
                     declaring_class,
                 })));
@@ -185,7 +185,11 @@ impl Checker {
     }
 
     // checker.go:8864
-    fn type_has_protected_accessible_base(&mut self, target: P<Symbol>, t: P<Type>) -> bool {
+    fn type_has_protected_accessible_base(
+        &mut self,
+        target: P<Symbol>,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> bool {
         let target_type = Self::get_target_type(t).unwrap();
         let base_types = self.get_base_types(target_type);
         if base_types.is_empty() {
@@ -224,9 +228,9 @@ impl Checker {
 }
 
 // checker.go:8894
-pub fn some_signature(
-    signatures: &[P<Signature>],
-    mut f: impl FnMut(P<Signature>) -> bool,
+pub fn some_signature<'c>(
+    signatures: &[Ptr<'c, SignatureIn<'c>>],
+    mut f: impl FnMut(Ptr<'c, SignatureIn<'c>>) -> bool,
 ) -> bool {
     signatures.iter().any(|&sig| {
         let composite = sig.composite();
@@ -236,14 +240,14 @@ pub fn some_signature(
     })
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:8903
     pub(crate) fn resolve_tagged_template_expression(
         &mut self,
         node: P<Node>,
-        candidates_out_array: Option<&mut Vec<P<Signature>>>,
+        candidates_out_array: Option<&mut Vec<Ptr<'c, SignatureIn<'c>>>>,
         check_mode: CheckMode,
-    ) -> P<Signature> {
+    ) -> Ptr<'c, SignatureIn<'c>> {
         let tag = node.as_tagged_template_expression().tag;
         let tag_type = self.check_expression(tag);
         let apparent_type = self.get_apparent_type(tag_type);
@@ -284,9 +288,9 @@ impl Checker {
     pub(crate) fn resolve_decorator(
         &mut self,
         node: P<Node>,
-        candidates_out_array: Option<&mut Vec<P<Signature>>>,
+        candidates_out_array: Option<&mut Vec<Ptr<'c, SignatureIn<'c>>>>,
         check_mode: CheckMode,
-    ) -> P<Signature> {
+    ) -> Ptr<'c, SignatureIn<'c>> {
         if !can_have_decorators(node.parent().unwrap()) {
             return self.resolve_error_call(node);
         }
@@ -344,7 +348,7 @@ impl Checker {
     fn is_potentially_uncalled_decorator(
         &mut self,
         decorator: P<Node>,
-        signatures: &[P<Signature>],
+        signatures: &[Ptr<'c, SignatureIn<'c>>],
     ) -> bool {
         if signatures.is_empty() {
             return false;
@@ -372,9 +376,9 @@ impl Checker {
     pub(crate) fn resolve_instanceof_expression(
         &mut self,
         node: P<Node>,
-        candidates_out_array: Option<&mut Vec<P<Signature>>>,
+        candidates_out_array: Option<&mut Vec<Ptr<'c, SignatureIn<'c>>>>,
         check_mode: CheckMode,
-    ) -> P<Signature> {
+    ) -> Ptr<'c, SignatureIn<'c>> {
         // if rightType is an object type with a custom `[Symbol.hasInstance]` method, then it is potentially
         // valid on the right-hand side of the `instanceof` operator. This allows normal `object` types to
         // participate in `instanceof`, as per Step 2 of https://tc39.es/ecma262/#sec-instanceofoperator.
@@ -434,19 +438,19 @@ impl Checker {
     pub(crate) fn resolve_call(
         &mut self,
         node: P<Node>,
-        signatures: &[P<Signature>],
-        candidates_out_array: Option<&mut Vec<P<Signature>>>,
+        signatures: &[Ptr<'c, SignatureIn<'c>>],
+        candidates_out_array: Option<&mut Vec<Ptr<'c, SignatureIn<'c>>>>,
         check_mode: CheckMode,
         call_chain_flags: SignatureFlags,
         head_message: Option<&'static Message>,
-    ) -> P<Signature> {
+    ) -> Ptr<'c, SignatureIn<'c>> {
         if self.census_on() {
             let callee = signatures.first().and_then(|s| s.declaration());
             let generic =
                 signatures.iter().filter(|s| !s.type_parameters().is_empty()).count() as u64;
             self.census.as_mut().unwrap().call_stack.push(callee);
             let span = self.census_begin(crate::workcensus::Cat::Call, || {
-                crate::workcensus::CKey::OptNode(callee)
+                crate::workcensus::CKeyIn::OptNode(callee)
             });
             let r = self.resolve_call_worker(
                 node,
@@ -461,7 +465,7 @@ impl Checker {
             census.call_stack.pop();
             census.record(
                 crate::workcensus::Cat::Call,
-                crate::workcensus::CKey::OptNode(callee),
+                crate::workcensus::CKeyIn::OptNode(callee),
                 timing,
                 signatures.len() as u64,
                 generic,
@@ -482,12 +486,12 @@ impl Checker {
     fn resolve_call_worker(
         &mut self,
         node: P<Node>,
-        signatures: &[P<Signature>],
-        candidates_out_array: Option<&mut Vec<P<Signature>>>,
+        signatures: &[Ptr<'c, SignatureIn<'c>>],
+        candidates_out_array: Option<&mut Vec<Ptr<'c, SignatureIn<'c>>>>,
         check_mode: CheckMode,
         call_chain_flags: SignatureFlags,
         head_message: Option<&'static Message>,
-    ) -> P<Signature> {
+    ) -> Ptr<'c, SignatureIn<'c>> {
         let mut candidates_out_array = candidates_out_array;
         let mut head_message = head_message;
         let is_tagged_template = node.kind() == Kind::TaggedTemplateExpression;
@@ -495,7 +499,7 @@ impl Checker {
         let is_jsx_opening_or_self_closing_element = is_jsx_opening_like_element(node);
         let is_instanceof = node.kind() == Kind::BinaryExpression;
         let report_errors = !self.is_inference_partially_blocked && candidates_out_array.is_none();
-        let mut s = CallState { node: Some(node), ..CallState::default() };
+        let mut s = CallStateIn { node: Some(node), ..CallStateIn::default() };
         if !is_decorator && !is_instanceof && !is_super_call(node) && !is_jsx_opening_fragment(node)
         {
             s.type_arguments = node.type_arguments().to_vec();
@@ -585,7 +589,7 @@ impl Checker {
         // Whether the call is an error is determined by assignability of the arguments. The subtype pass
         // is just important for choosing the best signature. So in the case where there is only one
         // signature, the subtype pass is useless. So skipping it is an optimization.
-        let mut result: Option<P<Signature>> = None;
+        let mut result: Option<Ptr<'c, SignatureIn<'c>>> = None;
         let s_node = s.node.unwrap();
         s.recursive_resolution = self.call_resolution_stack.contains(&s_node);
         self.call_resolution_stack.push(s_node);
@@ -622,7 +626,7 @@ impl Checker {
         // don't hit this issue because they only observe this result after it's had a chance to
         // be cached, but the error reporting code below executes before getResolvedSignature sets
         // resolvedSignature.
-        self.signature_links.get(node).resolved_signature.set(Some(result));
+        self.signature_links.get_in(self.cx, node).resolved_signature.set(Some(result));
         // No signatures were applicable. Now report errors based on the last applicable signature with
         // no arguments excluded from assignability checks.
         // If candidate is undefined, it means that no candidates had a suitable arity. In that case,
@@ -642,16 +646,16 @@ impl Checker {
     // checker.go:9145
     fn reorder_candidates(
         &mut self,
-        signatures: &[P<Signature>],
+        signatures: &[Ptr<'c, SignatureIn<'c>>],
         call_chain_flags: SignatureFlags,
-    ) -> Vec<P<Signature>> {
+    ) -> Vec<Ptr<'c, SignatureIn<'c>>> {
         let mut last_parent: Option<P<Node>> = None;
         let mut last_symbol: Option<P<Symbol>> = None;
         let mut index: usize = 0;
         let mut cutoff_index: usize = 0;
         let mut splice_index: usize;
         let mut specialized_count = 0;
-        let mut result: Vec<P<Signature>> = Vec::with_capacity(signatures.len());
+        let mut result: Vec<Ptr<'c, SignatureIn<'c>>> = Vec::with_capacity(signatures.len());
         for &signature in signatures {
             let mut signature = signature;
             let mut symbol: Option<P<Symbol>> = None;
@@ -697,21 +701,21 @@ impl Checker {
 }
 
 // checker.go:9195
-pub fn signature_has_literal_types(s: P<Signature>) -> bool {
+pub fn signature_has_literal_types<'c>(s: Ptr<'c, SignatureIn<'c>>) -> bool {
     s.flags().intersects(SignatureFlags::HasLiteralTypes)
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:9199
     fn get_optional_call_signature(
         &mut self,
-        signature: P<Signature>,
+        signature: Ptr<'c, SignatureIn<'c>>,
         call_chain_flags: SignatureFlags,
-    ) -> P<Signature> {
+    ) -> Ptr<'c, SignatureIn<'c>> {
         if signature.flags() & SignatureFlags::CallChainFlags == call_chain_flags {
             return signature;
         }
-        let key = CachedSignatureKey {
+        let key = CachedSignatureKeyIn {
             sig: signature,
             key: if call_chain_flags == SignatureFlags::IsInnerCallChain {
                 SIGNATURE_KEY_INNER
@@ -731,9 +735,9 @@ impl Checker {
     // checker.go:9213
     fn choose_overload(
         &mut self,
-        s: &mut CallState,
-        relation: P<Relation>,
-    ) -> Option<P<Signature>> {
+        s: &mut CallStateIn<'c>,
+        relation: Ptr<'c, Relation>,
+    ) -> Option<Ptr<'c, SignatureIn<'c>>> {
         s.candidates_for_argument_error = Vec::new();
         s.candidate_for_argument_arity_error = None;
         s.candidate_for_type_argument_error = None;
@@ -768,7 +772,7 @@ impl Checker {
             {
                 continue;
             }
-            let mut inference_context: Option<P<InferenceContext>> = None;
+            let mut inference_context: Option<Ptr<'c, InferenceContextIn<'c>>> = None;
             let chosen = self.choose_overload_candidate(
                 s,
                 relation,
@@ -781,7 +785,7 @@ impl Checker {
             // 94% of these contexts are garbage once the candidate is decided (notes/mem-census.md); the inference
             // context stack entries that referred to it were popped by `inferTypeArguments`.
             if let Some(ctx) = inference_context {
-                InferenceContext::recycle(ctx);
+                InferenceContextIn::recycle(ctx);
             }
             if chosen.is_some() {
                 return chosen;
@@ -793,21 +797,21 @@ impl Checker {
     /// One iteration of `chooseOverload`'s candidate loop (`None` = `continue`).
     fn choose_overload_candidate(
         &mut self,
-        s: &mut CallState,
-        relation: P<Relation>,
+        s: &mut CallStateIn<'c>,
+        relation: Ptr<'c, Relation>,
         node: P<Node>,
         args: &[P<Node>],
         type_arguments: &[P<Node>],
         candidate_index: usize,
-        inference_context: &mut Option<P<InferenceContext>>,
-    ) -> Option<P<Signature>> {
+        inference_context: &mut Option<Ptr<'c, InferenceContextIn<'c>>>,
+    ) -> Option<Ptr<'c, SignatureIn<'c>>> {
         {
             let candidate = s.candidates[candidate_index];
-            let mut check_candidate: P<Signature>;
+            let mut check_candidate: Ptr<'c, SignatureIn<'c>>;
             if candidate.type_parameters().is_empty() {
                 check_candidate = candidate;
             } else {
-                let type_argument_types: Vec<P<Type>>;
+                let type_argument_types: Vec<Ptr<'c, TypeIn<'c>>>;
                 if type_arguments.is_empty() {
                     // When we are recursively resolving a call with a single candidate, we skip constraints checks during
                     // type inference to avoid circularity errors. For example, see #64192.
@@ -849,7 +853,7 @@ impl Checker {
                         return None;
                     }
                 }
-                let inferred_type_parameters: &[P<Type>] = match *inference_context {
+                let inferred_type_parameters: &[Ptr<'c, TypeIn<'c>>] = match *inference_context {
                     Some(ctx) => ctx.inferred_type_parameters(),
                     None => &[],
                 };
@@ -938,7 +942,7 @@ impl Checker {
         &mut self,
         node: P<Node>,
         args: &[P<Node>],
-        signature: P<Signature>,
+        signature: Ptr<'c, SignatureIn<'c>>,
         signature_help_trailing_comma: bool,
     ) -> bool {
         if is_jsx_opening_fragment(node) {
@@ -1022,13 +1026,17 @@ impl Checker {
 }
 
 // checker.go:9371
-pub fn accepts_void(t: P<Type>) -> bool {
+pub fn accepts_void<'c>(t: Ptr<'c, TypeIn<'c>>) -> bool {
     t.flags().intersects(TypeFlags::Void)
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:9375
-    fn get_decorator_argument_count(&mut self, node: P<Node>, signature: P<Signature>) -> usize {
+    fn get_decorator_argument_count(
+        &mut self,
+        node: P<Node>,
+        signature: Ptr<'c, SignatureIn<'c>>,
+    ) -> usize {
         if self.compiler_options.experimental_decorators.is_true() {
             return self.get_legacy_decorator_argument_count(node, signature);
         }
@@ -1042,7 +1050,7 @@ impl Checker {
     fn get_legacy_decorator_argument_count(
         &mut self,
         node: P<Node>,
-        signature: P<Signature>,
+        signature: Ptr<'c, SignatureIn<'c>>,
     ) -> usize {
         let parent = node.parent().unwrap();
         match parent.kind() {
@@ -1067,7 +1075,7 @@ impl Checker {
 
     // checker.go:9406
     pub(crate) fn has_correct_type_argument_arity(
-        signature: P<Signature>,
+        signature: Ptr<'c, SignatureIn<'c>>,
         type_arguments: &[P<Node>],
     ) -> bool {
         // If the user supplied type arguments, but the number of type arguments does not match
@@ -1082,11 +1090,11 @@ impl Checker {
     // checker.go:9414
     pub(crate) fn check_type_arguments(
         &mut self,
-        signature: P<Signature>,
+        signature: Ptr<'c, SignatureIn<'c>>,
         type_argument_nodes: &[P<Node>],
         report_errors: bool,
         head_message: Option<&'static Message>,
-    ) -> Vec<P<Type>> {
+    ) -> Vec<Ptr<'c, TypeIn<'c>>> {
         let is_java_script = is_in_js_file(signature.declaration());
         let type_parameters = signature.type_parameters();
         let mut type_argument_node_types = Vec::with_capacity(type_argument_nodes.len());
@@ -1099,7 +1107,7 @@ impl Checker {
             min_type_argument_count,
             is_java_script,
         );
-        let mut mapper: Option<P<TypeMapper>> = None;
+        let mut mapper: Option<Ptr<'c, TypeMapper>> = None;
         for (i, element) in type_argument_nodes.iter().enumerate() {
             assert!(
                 i < type_parameters.len(),
@@ -1152,8 +1160,8 @@ impl Checker {
         &mut self,
         node: P<Node>,
         args: &[P<Node>],
-        signature: P<Signature>,
-        relation: P<Relation>,
+        signature: Ptr<'c, SignatureIn<'c>>,
+        relation: Ptr<'c, Relation>,
         check_mode: CheckMode,
         report_errors: bool,
         diagnostic_output: Option<&mut Vec<P<Diagnostic>>>,
@@ -1300,9 +1308,9 @@ impl Checker {
     fn maybe_add_missing_await_info(
         &mut self,
         error_node: Option<P<Node>>,
-        source: P<Type>,
-        target: P<Type>,
-        relation: P<Relation>,
+        source: Ptr<'c, TypeIn<'c>>,
+        target: Ptr<'c, TypeIn<'c>>,
+        relation: Ptr<'c, Relation>,
         report_errors: bool,
         diagnostic_output: Option<&mut Vec<P<Diagnostic>>>,
     ) {
@@ -1353,7 +1361,7 @@ impl Checker {
     }
 
     // checker.go:9559
-    fn get_this_argument_type(&mut self, node: Option<P<Node>>) -> P<Type> {
+    fn get_this_argument_type(&mut self, node: Option<P<Node>>) -> Ptr<'c, TypeIn<'c>> {
         let Some(node) = node else {
             return self.void_type;
         };
@@ -1391,15 +1399,15 @@ impl Checker {
     fn infer_type_arguments(
         &mut self,
         node: P<Node>,
-        signature: P<Signature>,
+        signature: Ptr<'c, SignatureIn<'c>>,
         args: &[P<Node>],
         check_mode: CheckMode,
-        context: P<InferenceContext>,
-    ) -> Vec<P<Type>> {
+        context: Ptr<'c, InferenceContextIn<'c>>,
+    ) -> Vec<Ptr<'c, TypeIn<'c>>> {
         if self.census_on() {
             let start = self.census.as_ref().unwrap().infer_args.len();
             let span = self.census_begin(crate::workcensus::Cat::Infer, || {
-                crate::workcensus::CKey::OptNode(signature.declaration())
+                crate::workcensus::CKeyIn::OptNode(signature.declaration())
             });
             let r = self.infer_type_arguments_worker(node, signature, args, check_mode, context);
             let timing = self.census_end(span).unwrap();
@@ -1423,7 +1431,7 @@ impl Checker {
             }
             census.record(
                 crate::workcensus::Cat::Infer,
-                crate::workcensus::CKey::OptNode(signature.declaration()),
+                crate::workcensus::CKeyIn::OptNode(signature.declaration()),
                 timing,
                 args.len() as u64,
                 0,
@@ -1437,11 +1445,11 @@ impl Checker {
     fn infer_type_arguments_worker(
         &mut self,
         node: P<Node>,
-        signature: P<Signature>,
+        signature: Ptr<'c, SignatureIn<'c>>,
         args: &[P<Node>],
         check_mode: CheckMode,
-        context: P<InferenceContext>,
-    ) -> Vec<P<Type>> {
+        context: Ptr<'c, InferenceContextIn<'c>>,
+    ) -> Vec<Ptr<'c, TypeIn<'c>>> {
         if is_jsx_opening_like_element(node) {
             return self.infer_jsx_type_arguments(node, signature, check_mode, context);
         }
@@ -1523,7 +1531,7 @@ impl Checker {
                         );
                         // The snapshot is garbage now unless its mapper was stored (notes/mem-scoped-arenas.md).
                         if let Some(cloned) = cloned {
-                            InferenceContext::recycle(cloned);
+                            InferenceContextIn::recycle(cloned);
                         }
                     }
                     // Create a type mapper for instantiating generic contextual types using the inferences made
@@ -1540,7 +1548,7 @@ impl Checker {
                         context.flags.get(),
                         None,
                     );
-                    let mut outer_return_mapper: Option<P<TypeMapper>> = None;
+                    let mut outer_return_mapper: Option<Ptr<'c, TypeMapper>> = None;
                     if let Some(outer_context) = outer_context {
                         outer_return_mapper = Some(Self::create_outer_return_mapper(outer_context));
                     }
@@ -1566,7 +1574,7 @@ impl Checker {
                         context.set_return_mapper(None);
                     }
                     // Its inferred part was copied (`cloneInferredPartOfContext` clones the infos).
-                    InferenceContext::recycle(return_context);
+                    InferenceContextIn::recycle(return_context);
                 }
             }
         }
@@ -1654,11 +1662,11 @@ impl Checker {
     fn get_candidate_for_overload_failure(
         &mut self,
         node: P<Node>,
-        candidates: &mut [P<Signature>],
+        candidates: &mut [Ptr<'c, SignatureIn<'c>>],
         args: &[P<Node>],
         has_candidates_out_array: bool,
         check_mode: CheckMode,
-    ) -> P<Signature> {
+    ) -> Ptr<'c, SignatureIn<'c>> {
         // Else should not have called this.
         self.check_node_deferred(node);
         // Normally we will combine overloads. Skip this if they have type parameters since that's hard to combine.
@@ -1677,10 +1685,10 @@ impl Checker {
     fn pick_longest_candidate_signature(
         &mut self,
         node: P<Node>,
-        candidates: &mut [P<Signature>],
+        candidates: &mut [Ptr<'c, SignatureIn<'c>>],
         args: &[P<Node>],
         check_mode: CheckMode,
-    ) -> P<Signature> {
+    ) -> Ptr<'c, SignatureIn<'c>> {
         // Pick the longest signature. This way we can get a contextual type for cases like:
         //     declare function f(a: { xa: number; xb: number; }, b: number);
         //     f({ |
@@ -1721,7 +1729,7 @@ impl Checker {
     // checker.go:9733
     fn get_longest_candidate_index(
         &mut self,
-        candidates: &[P<Signature>],
+        candidates: &[Ptr<'c, SignatureIn<'c>>],
         args_count: usize,
     ) -> usize {
         let mut max_params_index = 0;
@@ -1743,13 +1751,14 @@ impl Checker {
     fn get_type_arguments_from_nodes(
         &mut self,
         type_argument_nodes: &[P<Node>],
-        type_parameters: &[P<Type>],
-    ) -> Vec<P<Type>> {
+        type_parameters: &[Ptr<'c, TypeIn<'c>>],
+    ) -> Vec<Ptr<'c, TypeIn<'c>>> {
         let mut type_argument_nodes = type_argument_nodes;
         if type_argument_nodes.len() > type_parameters.len() {
             type_argument_nodes = &type_argument_nodes[..type_parameters.len()];
         }
-        let mut type_arguments: Vec<P<Type>> = Vec::with_capacity(type_parameters.len());
+        let mut type_arguments: Vec<Ptr<'c, TypeIn<'c>>> =
+            Vec::with_capacity(type_parameters.len());
         type_arguments.extend(type_argument_nodes.iter().map(|&n| self.get_type_from_type_node(n)));
         while type_arguments.len() < type_parameters.len() {
             let mut t = self.get_default_from_type_parameter(type_parameters[type_arguments.len()]);
@@ -1768,11 +1777,11 @@ impl Checker {
     fn infer_signature_instantiation_for_overload_failure(
         &mut self,
         node: P<Node>,
-        type_parameters: &[P<Type>],
-        candidate: P<Signature>,
+        type_parameters: &[Ptr<'c, TypeIn<'c>>],
+        candidate: Ptr<'c, SignatureIn<'c>>,
         args: &[P<Node>],
         check_mode: CheckMode,
-    ) -> P<Signature> {
+    ) -> Ptr<'c, SignatureIn<'c>> {
         let inference_context = Self::new_inference_context(
             type_parameters,
             Some(candidate),
@@ -1792,8 +1801,8 @@ impl Checker {
     // checker.go:9773
     fn create_union_of_signatures_for_overload_failure(
         &mut self,
-        candidates: &[P<Signature>],
-    ) -> P<Signature> {
+        candidates: &[Ptr<'c, SignatureIn<'c>>],
+    ) -> Ptr<'c, SignatureIn<'c>> {
         let this_parameters: Vec<P<Symbol>> =
             candidates.iter().filter_map(|c| c.this_parameter()).collect();
         let mut this_parameter: Option<P<Symbol>> = None;
@@ -1841,8 +1850,12 @@ impl Checker {
             let mut rest_types = Vec::new();
             rest_types
                 .extend(candidates.iter().filter_map(|&s| self.try_get_rest_type_of_signature(s)));
-            let union =
-                self.get_union_type_ex(&rest_types, UnionReduction::Subtype, AliasArg::None, None);
+            let union = self.get_union_type_ex(
+                &rest_types,
+                UnionReduction::Subtype,
+                AliasArgIn::None,
+                None,
+            );
             let t = self.create_array_type(union);
             parameters
                 .push(self.create_combined_symbol_for_overload_failure(&rest_parameter_symbols, t));
@@ -1870,9 +1883,9 @@ impl Checker {
     fn create_combined_symbol_from_types(
         &mut self,
         sources: &[P<Symbol>],
-        types: &[P<Type>],
+        types: &[Ptr<'c, TypeIn<'c>>],
     ) -> P<Symbol> {
-        let t = self.get_union_type_ex(types, UnionReduction::Subtype, AliasArg::None, None);
+        let t = self.get_union_type_ex(types, UnionReduction::Subtype, AliasArgIn::None, None);
         self.create_combined_symbol_for_overload_failure(sources, t)
     }
 
@@ -1880,14 +1893,17 @@ impl Checker {
     fn create_combined_symbol_for_overload_failure(
         &mut self,
         sources: &[P<Symbol>],
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
     ) -> P<Symbol> {
         // This function is currently only used for erroneous overloads, so it's good enough to just use the first source.
         self.create_symbol_with_type(sources.first().copied().unwrap(), Some(t))
     }
 
     // checker.go:9823
-    pub(crate) fn get_rest_type_of_signature(&mut self, signature: P<Signature>) -> P<Type> {
+    pub(crate) fn get_rest_type_of_signature(
+        &mut self,
+        signature: Ptr<'c, SignatureIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         match self.try_get_rest_type_of_signature(signature) {
             Some(t) => t,
             None => self.any_type,
@@ -1895,7 +1911,10 @@ impl Checker {
     }
 
     // checker.go:9827
-    fn try_get_rest_type_of_signature(&mut self, signature: P<Signature>) -> Option<P<Type>> {
+    fn try_get_rest_type_of_signature(
+        &mut self,
+        signature: Ptr<'c, SignatureIn<'c>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if !signature_has_rest_parameter(signature) {
             return None;
         }
@@ -1912,8 +1931,8 @@ impl Checker {
     fn report_call_resolution_errors(
         &mut self,
         node: P<Node>,
-        s: &CallState,
-        signatures: &[P<Signature>],
+        s: &CallStateIn<'c>,
+        signatures: &[Ptr<'c, SignatureIn<'c>>],
         head_message: Option<&'static Message>,
     ) {
         let s_node = s.node.unwrap();
@@ -2013,8 +2032,8 @@ impl Checker {
     // checker.go:9877
     fn add_implementation_success_elaboration(
         &mut self,
-        s: &CallState,
-        failed: P<Signature>,
+        s: &CallStateIn<'c>,
+        failed: Ptr<'c, SignatureIn<'c>>,
         diagnostic: P<Diagnostic>,
     ) {
         if let Some(failed_declaration) = failed.declaration()
@@ -2045,7 +2064,7 @@ impl Checker {
     fn get_argument_arity_error(
         &mut self,
         node: P<Node>,
-        signatures: &[P<Signature>],
+        signatures: &[Ptr<'c, SignatureIn<'c>>],
         args: &[P<Node>],
         head_message: Option<&'static Message>,
     ) -> P<Diagnostic> {
@@ -2058,7 +2077,7 @@ impl Checker {
         let mut max_count = i64::MIN; // largest parameter count
         let mut max_below = i64::MIN; // largest parameter count that is smaller than the number of arguments
         let mut min_above = i64::MAX; // smallest parameter count that is larger than the number of arguments
-        let mut closest_signature: Option<P<Signature>> = None;
+        let mut closest_signature: Option<Ptr<'c, SignatureIn<'c>>> = None;
         for &sig in signatures {
             let min_parameter = self.get_min_argument_count(sig) as i64;
             let max_parameter = self.get_parameter_count(sig) as i64;
@@ -2242,11 +2261,11 @@ pub fn get_error_node_for_call_node(node: P<Node>) -> P<Node> {
     node
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:10045
     fn get_type_argument_arity_error(
         node: P<Node>,
-        signatures: &[P<Signature>],
+        signatures: &[Ptr<'c, SignatureIn<'c>>],
         type_arguments: &[P<Node>],
         head_message: Option<&'static Message>,
     ) -> P<Diagnostic> {
@@ -2335,7 +2354,7 @@ impl Checker {
     }
 
     // checker.go:10094
-    pub(crate) fn resolve_untyped_call(&mut self, node: P<Node>) -> P<Signature> {
+    pub(crate) fn resolve_untyped_call(&mut self, node: P<Node>) -> Ptr<'c, SignatureIn<'c>> {
         if Self::call_like_expression_may_have_type_arguments(node) {
             // Check type arguments even though we will give an error that untyped calls may not accept type arguments.
             // This gets us diagnostics for the type arguments and marks them as referenced.
@@ -2362,7 +2381,7 @@ impl Checker {
     }
 
     // checker.go:10115
-    pub(crate) fn resolve_error_call(&mut self, node: P<Node>) -> P<Signature> {
+    pub(crate) fn resolve_error_call(&mut self, node: P<Node>) -> Ptr<'c, SignatureIn<'c>> {
         self.resolve_untyped_call(node);
         self.unknown_signature
     }
@@ -2375,8 +2394,8 @@ impl Checker {
     // checker.go:10125
     pub(crate) fn is_untyped_function_call(
         &mut self,
-        func_type: P<Type>,
-        apparent_func_type: P<Type>,
+        func_type: Ptr<'c, TypeIn<'c>>,
+        apparent_func_type: Ptr<'c, TypeIn<'c>>,
         num_call_signatures: usize,
         num_construct_signatures: usize,
     ) -> bool {
@@ -2398,7 +2417,7 @@ impl Checker {
     fn invocation_error_details(
         &mut self,
         error_target: P<Node>,
-        apparent_type: P<Type>,
+        apparent_type: Ptr<'c, TypeIn<'c>>,
         kind: SignatureKind,
     ) -> P<Diagnostic> {
         let mut diagnostic: Option<P<Diagnostic>> = None;
@@ -2523,7 +2542,7 @@ impl Checker {
     pub(crate) fn invocation_error(
         &mut self,
         error_target: P<Node>,
-        apparent_type: P<Type>,
+        apparent_type: Ptr<'c, TypeIn<'c>>,
         kind: SignatureKind,
         related_information: Option<P<Diagnostic>>,
     ) {
@@ -2538,20 +2557,20 @@ impl Checker {
     // checker.go:10197
     fn invocation_error_recovery(
         &mut self,
-        apparent_type: P<Type>,
+        apparent_type: Ptr<'c, TypeIn<'c>>,
         kind: SignatureKind,
         diagnostic: P<Diagnostic>,
     ) {
         let Some(symbol) = apparent_type.symbol() else {
             return;
         };
-        let import_node = self.export_type_links.get(symbol).originating_import.get();
+        let import_node = self.export_type_links.get_in(self.cx, symbol).originating_import.get();
         // Create a diagnostic on the originating import if possible onto which we can attach a quickfix
         //  An import call expression cannot be rewritten into another form to correct the error - the only solution is to use `.default` at the use-site
         if let Some(import_node) = import_node
             && !is_import_call(import_node)
         {
-            let target = self.export_type_links.get(symbol).target.get().unwrap();
+            let target = self.export_type_links.get_in(self.cx, symbol).target.get().unwrap();
             let target_type = self.get_type_of_symbol(target);
             let sigs = self.get_signatures_of_type(target_type, kind);
             if sigs.is_empty() {
@@ -2564,7 +2583,7 @@ impl Checker {
     // checker.go:10213
     pub(crate) fn is_generic_function_returning_function(
         &mut self,
-        signature: P<Signature>,
+        signature: Ptr<'c, SignatureIn<'c>>,
     ) -> bool {
         if signature.type_parameters().is_empty() {
             return false;
@@ -2584,7 +2603,10 @@ impl Checker {
     }
 
     // checker.go:10226
-    pub(crate) fn check_tagged_template_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_tagged_template_expression(
+        &mut self,
+        node: P<Node>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if !self.check_grammar_tagged_template_chain(node) {
             self.check_grammar_type_arguments(node, node.type_argument_list());
         }
@@ -2598,12 +2620,12 @@ impl Checker {
         &mut self,
         node: P<Node>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         self.check_expression_ex(node.expression().unwrap(), check_mode)
     }
 
     // checker.go:10239
-    pub(crate) fn check_class_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_class_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         self.check_class_like_declaration(node);
         self.check_node_deferred(node);
         self.check_class_expression_external_helpers(node);
@@ -2702,7 +2724,7 @@ impl Checker {
         &mut self,
         node: P<Node>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         self.check_node_deferred(node);
         if let Some(full_signature) = node.function_like_data().unwrap().full_signature() {
             self.check_source_element(Some(full_signature));
@@ -2774,7 +2796,7 @@ impl Checker {
         node: P<Node>,
         check_mode: CheckMode,
     ) {
-        let links = self.node_links.get(node);
+        let links = self.node_links.get_in(self.cx, node);
         // Check if function expression is contextually typed and assign parameter types if so.
         if !links.flags.get().intersects(NodeCheckFlags::ContextChecked) {
             let contextual_signature = self.get_contextual_signature(node);
@@ -2793,7 +2815,9 @@ impl Checker {
                 if self.is_context_sensitive(node) {
                     if let Some(contextual_signature) = contextual_signature {
                         let inference_context = self.get_inference_context(node);
-                        let mut instantiated_contextual_signature: Option<P<Signature>> = None;
+                        let mut instantiated_contextual_signature: Option<
+                            Ptr<'c, SignatureIn<'c>>,
+                        > = None;
                         if check_mode.intersects(CheckMode::Inferential) {
                             self.infer_from_annotated_parameters_and_return(
                                 signature,
@@ -2911,9 +2935,9 @@ impl Checker {
     // checker.go:10436
     fn infer_from_annotated_parameters_and_return(
         &mut self,
-        sig: P<Signature>,
-        context: P<Signature>,
-        inference_context: Option<P<InferenceContext>>,
+        sig: Ptr<'c, SignatureIn<'c>>,
+        context: Ptr<'c, SignatureIn<'c>>,
+        inference_context: Option<Ptr<'c, InferenceContextIn<'c>>>,
     ) {
         let length = sig.parameters().len() - usize::from(signature_has_rest_parameter(sig));
         for i in 0..length {
@@ -2957,12 +2981,15 @@ impl Checker {
     // all identical ignoring their return type, the result is same signature but with return type as
     // union type of return types from these signatures
     // checker.go:10461
-    pub(crate) fn get_contextual_signature(&mut self, node: P<Node>) -> Option<P<Signature>> {
+    pub(crate) fn get_contextual_signature(
+        &mut self,
+        node: P<Node>,
+    ) -> Option<Ptr<'c, SignatureIn<'c>>> {
         let t = self.get_apparent_type_of_contextual_type(node, ContextFlags::Signature)?;
         if !t.flags().intersects(TypeFlags::Union) {
             return self.get_contextual_call_signature(t, node);
         }
-        let mut signature_list: Vec<P<Signature>> = Vec::new();
+        let mut signature_list: Vec<Ptr<'c, SignatureIn<'c>>> = Vec::new();
         let types = t.types();
         for &current in types {
             let signature = self.get_contextual_call_signature(current, node);
@@ -2974,7 +3001,7 @@ impl Checker {
                         false, /*partialMatch*/
                         true,  /*ignoreThisTypes*/
                         true,  /*ignoreReturnTypes*/
-                        super::checker::Checker::compare_types_identical,
+                        super::checker::CheckerIn::compare_types_identical,
                     ) == Ternary::FALSE
                 {
                     // Signatures aren't identical, do not use
@@ -2996,11 +3023,11 @@ impl Checker {
     // checker.go:10492
     pub(crate) fn create_union_signature(
         &mut self,
-        sig: P<Signature>,
-        union_signatures: &[P<Signature>],
-    ) -> P<Signature> {
+        sig: Ptr<'c, SignatureIn<'c>>,
+        union_signatures: &[Ptr<'c, SignatureIn<'c>>],
+    ) -> Ptr<'c, SignatureIn<'c>> {
         let result = self.clone_signature(sig);
-        result.set_composite(Some(P::new(CompositeSignature {
+        result.set_composite(Some(Ptr::new_current(CompositeSignatureIn {
             is_union: Cell::new(true),
             signatures: Cell::new(alloc_slice(union_signatures)),
         })));
@@ -3014,9 +3041,9 @@ impl Checker {
     // checker.go:10502
     pub(crate) fn get_contextual_call_signature(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         node: P<Node>,
-    ) -> Option<P<Signature>> {
+    ) -> Option<Ptr<'c, SignatureIn<'c>>> {
         let signatures = self.get_signatures_of_type(t, SignatureKind::Call);
         let mut applicable_by_arity = Vec::new();
         applicable_by_arity.extend(
@@ -3031,11 +3058,14 @@ impl Checker {
     }
 
     // checker.go:10511
-    fn get_intersected_signatures(&mut self, signatures: &[P<Signature>]) -> Option<P<Signature>> {
+    fn get_intersected_signatures(
+        &mut self,
+        signatures: &[Ptr<'c, SignatureIn<'c>>],
+    ) -> Option<Ptr<'c, SignatureIn<'c>>> {
         if !self.no_implicit_any {
             return None;
         }
-        let mut combined: Option<P<Signature>> = None;
+        let mut combined: Option<Ptr<'c, SignatureIn<'c>>> = None;
         combined = match signatures.iter().try_fold(combined, |mut combined, &sig| {
             match combined {
                 None => combined = Some(sig),
@@ -3062,7 +3092,7 @@ impl Checker {
 
     /** If the contextual signature has fewer parameters than the function expression, do not use it */
     // checker.go:10530
-    fn is_arity_smaller(&mut self, signature: P<Signature>, target: P<Node>) -> bool {
+    fn is_arity_smaller(&mut self, signature: Ptr<'c, SignatureIn<'c>>, target: P<Node>) -> bool {
         let parameters = target.parameters();
         let mut target_parameter_count = 0;
         while target_parameter_count < parameters.len() {
@@ -3083,7 +3113,11 @@ impl Checker {
     }
 
     // checker.go:10546
-    fn assign_contextual_parameter_types(&mut self, sig: P<Signature>, context: P<Signature>) {
+    fn assign_contextual_parameter_types(
+        &mut self,
+        sig: Ptr<'c, SignatureIn<'c>>,
+        context: Ptr<'c, SignatureIn<'c>>,
+    ) {
         if !context.type_parameters().is_empty() {
             if !sig.type_parameters().is_empty() {
                 // This signature has already has a contextual inference performed and cached on it
@@ -3143,7 +3177,7 @@ impl Checker {
     }
 
     // checker.go:10592
-    fn assign_non_contextual_parameter_types(&mut self, signature: P<Signature>) {
+    fn assign_non_contextual_parameter_types(&mut self, signature: Ptr<'c, SignatureIn<'c>>) {
         if let Some(this_parameter) = signature.this_parameter() {
             self.assign_parameter_type(this_parameter, None);
         }
@@ -3153,8 +3187,12 @@ impl Checker {
     }
 
     // checker.go:10601
-    fn assign_parameter_type(&mut self, parameter: P<Symbol>, contextual_type: Option<P<Type>>) {
-        let links = self.value_symbol_links.get(parameter);
+    fn assign_parameter_type(
+        &mut self,
+        parameter: P<Symbol>,
+        contextual_type: Option<Ptr<'c, TypeIn<'c>>>,
+    ) {
+        let links = self.value_symbol_links.get_in(self.cx, parameter);
         if links.resolved_type.get().is_some() {
             return;
         }
@@ -3190,7 +3228,7 @@ impl Checker {
     // When contextual typing assigns a type to a parameter that contains a binding pattern, we also need to push
     // the destructured type into the contained binding elements.
     // checker.go:10627
-    fn assign_binding_element_types(&mut self, pattern: P<Node>, parent_type: P<Type>) {
+    fn assign_binding_element_types(&mut self, pattern: P<Node>, parent_type: Ptr<'c, TypeIn<'c>>) {
         for &element in pattern.elements() {
             let name = element.name();
             if let Some(name) = name {
@@ -3201,7 +3239,7 @@ impl Checker {
                 );
                 if is_identifier(name) {
                     let symbol = self.get_symbol_of_declaration(element).unwrap();
-                    self.value_symbol_links.get(symbol).resolved_type.set(Some(t));
+                    self.value_symbol_links.get_in(self.cx, symbol).resolved_type.set(Some(t));
                 } else {
                     self.assign_binding_element_types(name, t);
                 }
@@ -3353,7 +3391,7 @@ impl Checker {
         {
             let mut lexical_scope = get_enclosing_block_scope_container(node);
             while let Some(scope) = lexical_scope {
-                let links = self.node_links.get(scope);
+                let links = self.node_links.get_in(self.cx, scope);
                 links
                     .flags
                     .set(links.flags.get() | NodeCheckFlags::ContainsClassWithPrivateIdentifiers);
@@ -3383,7 +3421,7 @@ impl Checker {
         let enclosing_block_scope = get_enclosing_block_scope_container(node).unwrap();
         if self
             .node_links
-            .get(enclosing_block_scope)
+            .get_in(self.cx, enclosing_block_scope)
             .flags
             .get()
             .intersects(NodeCheckFlags::ContainsClassWithPrivateIdentifiers)
@@ -3452,7 +3490,7 @@ impl Checker {
             // ClassExpression names don't contribute to their containers, but do matter for any of their block-scoped members.
             if node.members().iter().any(|&member| {
                 self.node_links
-                    .get(member)
+                    .get_in(self.cx, member)
                     .flags
                     .get()
                     .intersects(NodeCheckFlags::ContainsSuperPropertyInStaticInitializer)
@@ -3463,7 +3501,7 @@ impl Checker {
             // FunctionExpression names don't contribute to their containers, but do matter for their contents
             if self
                 .node_links
-                .get(node)
+                .get_in(self.cx, node)
                 .flags
                 .get()
                 .intersects(NodeCheckFlags::ContainsSuperPropertyInStaticInitializer)
@@ -3475,7 +3513,7 @@ impl Checker {
             if let Some(container) = container
                 && self
                     .node_links
-                    .get(container)
+                    .get_in(self.cx, container)
                     .flags
                     .get()
                     .intersects(NodeCheckFlags::ContainsSuperPropertyInStaticInitializer)
@@ -3506,13 +3544,13 @@ impl Checker {
     }
 
     // checker.go:10814
-    pub(crate) fn check_type_of_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_type_of_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         self.check_expression(node.expression().unwrap());
         self.typeof_type
     }
 
     // checker.go:10819
-    pub(crate) fn check_non_null_assertion(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_non_null_assertion(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         if node.flags().intersects(NodeFlags::OptionalChain) {
             // checkNonNullChain checks the same operand expression (node.Expression()),
             // so the child is still visited on this branch.
@@ -3523,7 +3561,7 @@ impl Checker {
     }
 
     // checker.go:10828
-    fn check_non_null_chain(&mut self, node: P<Node>) -> P<Type> {
+    fn check_non_null_chain(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         let expression = node.expression().unwrap();
         let left_type = self.check_expression(expression);
         let non_optional_type = self.get_optional_expression_type(left_type, expression);
@@ -3532,7 +3570,10 @@ impl Checker {
     }
 
     // checker.go:10834
-    pub(crate) fn check_expression_with_type_arguments(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_expression_with_type_arguments(
+        &mut self,
+        node: P<Node>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         self.check_grammar_expression_with_type_arguments(node);
         self.check_source_elements(node.type_arguments());
         if is_expression_with_type_arguments(node) {

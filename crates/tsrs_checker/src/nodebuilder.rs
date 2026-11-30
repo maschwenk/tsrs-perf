@@ -7,7 +7,7 @@ use tsrs_ast::*;
 //   type NodeBuilder (nodebuilder.go:10)
 //   type VerbosityContext (nodebuilder.go:21)
 
-impl NodeBuilder {
+impl<'c> NodeBuilderIn<'c> {
     // nodebuilder.go:29
     pub(crate) fn emit_context(&self) -> P<EmitContext> {
         self.impl_.e
@@ -19,7 +19,7 @@ impl NodeBuilder {
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) {
         let mut verbosity_level = None;
         let mut max_truncation_length = 0;
@@ -29,7 +29,7 @@ impl NodeBuilder {
         }
         self.ctx_stack.borrow_mut().push(self.impl_.ctx.get());
         // Per-call state, dead after `exit_context`: in the scratch region during emit (notes/mem-emit-regions.md).
-        let ctx = P::new_scratch(NodeBuilderContext {
+        let ctx = Ptr::new_scratch(NodeBuilderContextIn {
             tracker: Cell::new(tracker),
             flags: Cell::new(flags),
             internal_flags: Cell::new(internal_flags),
@@ -37,7 +37,7 @@ impl NodeBuilder {
             max_truncation_length: Cell::new(max_truncation_length),
             enclosing_declaration: Cell::new(enclosing_declaration),
             enclosing_file: Cell::new(ast::get_source_file_of_node(enclosing_declaration)),
-            ..NodeBuilderContext::new(self.host)
+            ..NodeBuilderContextIn::new(self.host)
         });
         self.impl_.ctx.set(Some(ctx));
         let tracker = new_symbol_tracker_impl(ctx, tracker);
@@ -103,12 +103,12 @@ impl NodeBuilder {
     // nodebuilder.go:111
     pub fn index_info_to_index_signature_declaration(
         &self,
-        c: &mut Checker,
-        info: P<IndexInfo>,
+        c: &mut CheckerIn<'c>,
+        info: Ptr<'c, IndexInfoIn<'c>>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) -> Option<P<Node>> {
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result = self.impl_.index_info_to_index_signature_declaration_helper(c, info, None);
@@ -119,12 +119,12 @@ impl NodeBuilder {
     // nodebuilder.go:117
     pub(crate) fn serialize_return_type_for_signature(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         signature_declaration: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) -> Option<P<Node>> {
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let signature = c.get_signature_from_declaration(signature_declaration);
@@ -137,12 +137,12 @@ impl NodeBuilder {
     // nodebuilder.go:126
     pub(crate) fn serialize_type_parameters_for_signature(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         signature_declaration: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) -> Vec<P<Node>> {
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let symbol = c.get_symbol_of_declaration(signature_declaration);
@@ -161,13 +161,13 @@ impl NodeBuilder {
     // nodebuilder.go:134
     pub(crate) fn serialize_type_for_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         declaration: P<Node>,
         symbol: Option<P<Symbol>>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) -> Option<P<Node>> {
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result =
@@ -179,12 +179,12 @@ impl NodeBuilder {
     // nodebuilder.go:140
     pub(crate) fn serialize_type_for_expression(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         expr: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) -> Option<P<Node>> {
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result = self.impl_.serialize_type_for_expression(c, expr);
@@ -195,13 +195,13 @@ impl NodeBuilder {
     // nodebuilder.go:146
     pub fn signature_to_signature_declaration(
         &self,
-        c: &mut Checker,
-        signature: P<Signature>,
+        c: &mut CheckerIn<'c>,
+        signature: Ptr<'c, SignatureIn<'c>>,
         kind: Kind,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) -> Option<P<Node>> {
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result = self.impl_.signature_to_signature_declaration_helper(c, signature, kind, None);
@@ -212,7 +212,7 @@ impl NodeBuilder {
     // nodebuilder.go:152
     pub(crate) fn expand_symbol_for_hover(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         meaning: SymbolFlags,
     ) -> Vec<P<Node>> {
@@ -323,18 +323,18 @@ pub fn simplify_modifiers(
     )
 }
 
-impl NodeBuilder {
+impl<'c> NodeBuilderIn<'c> {
     // SymbolToEntityName implements NodeBuilderInterface.
     // nodebuilder.go:225
     pub(crate) fn symbol_to_entity_name(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         meaning: SymbolFlags,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) -> Option<P<Node>> {
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result = self.impl_.symbol_to_name(c, symbol, meaning, false);
@@ -345,13 +345,13 @@ impl NodeBuilder {
     // nodebuilder.go:231
     pub(crate) fn symbol_to_expression(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         meaning: SymbolFlags,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) -> Option<P<Node>> {
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result = self.impl_.symbol_to_expression(c, symbol, meaning);
@@ -362,13 +362,13 @@ impl NodeBuilder {
     // nodebuilder.go:237
     pub(crate) fn symbol_to_node(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         meaning: SymbolFlags,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) -> Option<P<Node>> {
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result = self.impl_.symbol_to_node(c, symbol, meaning);
@@ -379,12 +379,12 @@ impl NodeBuilder {
     // nodebuilder.go:243
     pub fn symbol_to_parameter_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) -> Option<P<Node>> {
         // Go has a value receiver here (the copy's ctxStack is pushed/popped); the net effect on the shared impl ctx is
         // the same as with a pointer receiver.
@@ -397,12 +397,12 @@ impl NodeBuilder {
     // nodebuilder.go:249
     fn symbol_to_type_parameter_declarations(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) -> Vec<P<Node>> {
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result = self.impl_.symbol_to_type_parameter_declarations(c, symbol);
@@ -413,12 +413,12 @@ impl NodeBuilder {
     // nodebuilder.go:255
     pub fn type_parameter_to_declaration(
         &self,
-        c: &mut Checker,
-        parameter: P<Type>,
+        c: &mut CheckerIn<'c>,
+        parameter: Ptr<'c, TypeIn<'c>>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) -> Option<P<Node>> {
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result = self.impl_.type_parameter_to_declaration(c, parameter);
@@ -429,12 +429,12 @@ impl NodeBuilder {
     // nodebuilder.go:261
     pub(crate) fn type_predicate_to_type_predicate_node(
         &self,
-        c: &mut Checker,
-        predicate: P<TypePredicate>,
+        c: &mut CheckerIn<'c>,
+        predicate: Ptr<'c, TypePredicateIn<'c>>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) -> Option<P<Node>> {
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result = self.impl_.type_predicate_to_type_predicate_node(c, predicate);
@@ -445,12 +445,12 @@ impl NodeBuilder {
     // nodebuilder.go:267
     pub fn type_to_type_node(
         &self,
-        c: &mut Checker,
-        typ: P<Type>,
+        c: &mut CheckerIn<'c>,
+        typ: Ptr<'c, TypeIn<'c>>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) -> Option<P<Node>> {
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result = self.impl_.type_to_type_node(c, Some(typ));
@@ -460,12 +460,12 @@ impl NodeBuilder {
     // nodebuilder.go:272
     pub(crate) fn try_js_type_node_to_type_node(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: Option<&'static dyn SymbolTracker>,
+        tracker: Option<&'c dyn SymbolTracker<'c>>,
     ) -> Option<P<Node>> {
         self.enter_context(enclosing_declaration, flags, internal_flags, tracker);
         let result = self.impl_.try_js_type_node_to_type_node(c, node);
@@ -474,7 +474,7 @@ impl NodeBuilder {
 }
 
 // nodebuilder.go:279
-pub fn new_node_builder(ch: &Checker, e: P<EmitContext>) -> P<NodeBuilder> {
+pub fn new_node_builder<'c>(ch: &CheckerIn<'c>, e: P<EmitContext>) -> Ptr<'c, NodeBuilderIn<'c>> {
     new_node_builder_ex(ch, e, None /*idToSymbol*/)
 }
 
@@ -483,26 +483,26 @@ pub fn new_node_builder(ch: &Checker, e: P<EmitContext>) -> P<NodeBuilder> {
     clippy::implicit_hasher,
     reason = "The API deliberately accepts only FxHashMap, as required by the workspace hashing policy."
 )]
-pub fn new_node_builder_ex(
-    ch: &Checker,
+pub fn new_node_builder_ex<'c>(
+    ch: &CheckerIn<'c>,
     e: P<EmitContext>,
     id_to_symbol: Option<P<RefCell<FxHashMap<P<Node>, P<Symbol>>>>>,
-) -> P<NodeBuilder> {
+) -> Ptr<'c, NodeBuilderIn<'c>> {
     // Hover reads identifier bindings even when the caller did not supply a map.
     let id_to_symbol = id_to_symbol
-        .unwrap_or_else(|| P::new_in(e.factory.is_scratch(), RefCell::new(FxHashMap::default())));
+        .unwrap_or_else(|| Ptr::new_in(e.factory.is_scratch(), RefCell::new(FxHashMap::default())));
     new_node_builder_with_symbol_map(ch, e, Some(id_to_symbol))
 }
 
-pub fn new_node_builder_with_symbol_map(
-    ch: &Checker,
+pub fn new_node_builder_with_symbol_map<'c>(
+    ch: &CheckerIn<'c>,
     e: P<EmitContext>,
     id_to_symbol: Option<P<RefCell<FxHashMap<P<Node>, P<Symbol>>>>>,
-) -> P<NodeBuilder> {
+) -> Ptr<'c, NodeBuilderIn<'c>> {
     let impl_ = new_node_builder_impl(ch, e, id_to_symbol);
-    P::new_in(
+    Ptr::new_in(
         e.factory.is_scratch(),
-        NodeBuilder {
+        NodeBuilderIn {
             impl_,
             ctx_stack: RefCell::new(Vec::with_capacity(1)),
             host: ch.program.as_module_specifier_generation_host(),
@@ -511,12 +511,15 @@ pub fn new_node_builder_with_symbol_map(
     )
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // nodebuilder.go:288
-    pub(crate) fn get_node_builder(&mut self) -> (P<NodeBuilder>, Box<dyn FnMut(&mut Checker)>) {
-        let release_nodes: Box<dyn FnMut(&mut Checker)> = Box::new(|c: &mut Checker| {
-            c.type_to_string_nodebuilder.unwrap().emit_context().factory.release_arenas(); // Allow any allocated nodes to be freed if they're no longer in a cache
-        });
+    pub(crate) fn get_node_builder(
+        &mut self,
+    ) -> (Ptr<'c, NodeBuilderIn<'c>>, Box<dyn FnMut(&mut CheckerIn<'c>) + 'c>) {
+        let release_nodes: Box<dyn FnMut(&mut CheckerIn<'c>) + 'c> =
+            Box::new(|c: &mut CheckerIn<'c>| {
+                c.type_to_string_nodebuilder.unwrap().emit_context().factory.release_arenas(); // Allow any allocated nodes to be freed if they're no longer in a cache
+            });
         if let Some(node_builder) = self.type_to_string_nodebuilder {
             return (node_builder, release_nodes);
         }
@@ -529,7 +532,7 @@ impl Checker {
     pub(crate) fn get_node_builder_ex(
         &self,
         id_to_symbol: Option<P<RefCell<FxHashMap<P<Node>, P<Symbol>>>>>,
-    ) -> P<NodeBuilder> {
+    ) -> Ptr<'c, NodeBuilderIn<'c>> {
         new_node_builder_ex(self, new_emit_context(), id_to_symbol)
     }
 }

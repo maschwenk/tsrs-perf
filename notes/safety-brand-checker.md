@@ -92,3 +92,52 @@ option that keeps behavior identical and the note says what the other option wou
    must stay in the process arena (they outlive any scratch region). The script routes `alloc_str` through the
    context; where the compiler then reports an escape, the hand fix is to allocate that string with the alias form
    (process arena), which is today's behavior.
+
+## Where it stopped (11:07 UTC, stopped by the parent for account budget)
+
+The tree on this branch is the script's output plus `tools/codemod/brand-checker-hand.mjs` (four hand fixes). It does
+not compile: 22 errors in tsrs_checker, of these kinds:
+
+- 9 from one script bug: the boxed-closure rule writes `TypeIn<'c + 'c>` inside a return type (mapper.rs, checker_09.rs).
+  Fix the rule's return-type pattern; these disappear.
+- 2 link-store `get` calls the script missed (`self.value_symbol_links.get` in jsx.rs, a method of a non-checker impl).
+- 5 in the emit resolver: link stores read through `self.links` with the checker's context; needs the resolver's links
+  to carry `'c` (one field type) or a context of its own.
+- 1 design question: `Type`'s packed word holds either an AST symbol (`'static`) or a checker alias record (`'c`) in one
+  `PEither`, which has one lifetime, so reading the symbol back gives `Ptr<'c, Symbol>` where callers want `P<Symbol>`.
+  Options: a two-lifetime packed either in the core, or store the symbol inside the alias record always.
+- 2 boundary (AST): synthetic expressions keep the checker's type in the AST as `dyn Any` (`'static`).
+- 2 boundary (AST): the node visitor hooks (`VisitNodeHook`, `VisitFn`) are `'static` closures.
+- 1 in `new_node_builder_impl` (invariance through a field still typed `'static`).
+
+Outside the checker, this branch also changes tsrs_binder (resolvers no longer require a `'static` host; the lazily
+made name resolver is boxed), and one line each in tsrs_declarations and tsrs_transformers (`SymbolTracker<'static>`).
+Those are decisions for Max. Unverified: no crate other than tsrs_checker was compiled against this tree, and no
+measurement or gate ran on step 2.
+
+## Completion (branch `hill-climb/safety-brand-1130`)
+
+All 22 remaining compile errors in `tsrs_checker`, the checker integration tests, clippy warnings, and a multi-threaded
+arena race uncovered by conformance are resolved:
+
+- **Boxed-closure regex (9 errors):** fixed `tools/codemod/brand-checker.mjs` to match balanced angle brackets in closure return types.
+- **Missed link-store `get` calls (2 errors):** replaced the scalar function-context tracker in `brand-checker.mjs` with a stack so nested `fn`s do not wipe out the enclosing method's `self.cx`.
+- **Emit resolver link stores (5 + 1 errors):** branded `EmitResolverLinks` (`EmitResolverLinksIn<'c>`) so its `tsrs_core::LinkStoreIn<'c, ..>` fields match `c.cx`, and captured `let cx = c.cx;` in `has_visible_declarations`'s closure.
+- **Design question (`TypeSymbolWordIn`):** gave `tsrs_core::packed::PEitherIn<'a, 'b, A, B>` two lifetime parameters (with `pub type PEither<A, B> = PEitherIn<'static, 'static, A, B>`), zero runtime cost and zero new `unsafe`, so `TypeSymbolWordIn<'c> = PEitherIn<'static, 'c, Symbol, TypeSymbolAliasIn<'c>>` hands back `Option<P<Symbol>>` directly.
+- **AST `SyntheticExpression` boundary (2 errors):** kept `tsrs_ast` unchanged; `CheckerIn<'c>` stores synthetic expression types in a checker-owned `RefCell<Vec<Ptr<'c, TypeIn<'c>>>>` and puts a `'static` `SyntheticTypeId(usize)` into `SyntheticExpression.type_`.
+- **AST `NodeVisitor` boundary (3 errors):** made `NodeVisitorIn<'a>`, `VisitFnIn<'a>`, `Visit*HookIn<'a>`, and `NodeVisitorHooksIn<'a>` lifetime-generic in `tsrs_ast` (updating `tools/gen-ast/gen-ast.ts` and `generated.rs`), keeping `'static` aliases so other crates need no changes.
+- **Cross-thread `Cx::current()` fix:** conformance uncovered concurrent allocation into the creating thread's `!Sync` thread-local arena when a `Checker` without a region moves across threads (`CheckerSlot`, `PooledChecker`). `Cx<'a>` now stores `arena: Option<&'a Arena>` (still 8 bytes via niche optimization): `Some(&arena)` for `ScratchRegion::cx` and `None` for `Cx::current()`, resolving the current thread's active arena dynamically via `with_arena`.
+- **Reproducibility and lint:** `git checkout <prereq> -- crates/tsrs_checker/src && tools/codemod/brand-checker.sh` reproduces `crates/tsrs_checker/src` byte-for-byte.
+
+### Verification
+
+- `cargo check --workspace --all-targets`: pass (0 errors).
+- `cargo clippy --locked --all-targets --config 'build.warnings="deny"'` (compressed and `--features tsrs_core/plain-ptrs`): pass (0 errors, 0 warnings).
+- `cargo fmt --all -- --check`: pass.
+- `node tools/lint/source.mjs --self-test && node tools/lint/source.mjs && node tools/check-scripts.mjs`: pass; 428 total unsafe sites (330 non-boundary) before and after, with verdicts preserved on renamed rows.
+- Conformance (`tsrs_determinism conformance`): 38/38 runs pass, 0 failed (13,700 errors / 12,998 types / 12,998 symbols / 13,626 js pass; 0 fail, 0 crash).
+- Regressions (`tools/regressions.sh`): 86 passed, 0 failed.
+- Workspace tests (`cargo test --profile ci --locked --config 'build.warnings="deny"'`): all 35 suites pass (1,583 passed, 0 failed, 4 ignored).
+- Fourslash (`.github/scripts/go-fourslash-gate.sh` + `test_*.mjs`): 4,149 passed, 0 failed, 413 skipped (and 6/6 gate script tests).
+- Miri (all 4 jobs from `.github/workflows/miri.yml` on `nightly-2026-10-04`): pass (9, 15, 5, 15 passed + protected-borrow UB negative check).
+

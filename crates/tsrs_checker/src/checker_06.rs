@@ -7,22 +7,22 @@ use tsrs_diagnostics as diagnostics;
 use tsrs_diagnostics::Message;
 
 // Go closure state of getInstantiationExpressionType.
-struct InstantiationExpressionState {
+struct InstantiationExpressionStateIn<'c> {
     node: P<Node>,
-    type_arguments: &'static [P<Node>],
+    type_arguments: &'c [P<Node>],
     has_some_applicable_signature: bool,
-    non_applicable_type: Option<P<Type>>,
+    non_applicable_type: Option<Ptr<'c, TypeIn<'c>>>,
 }
 
-fn get_instantiated_signatures(
-    c: &mut Checker,
-    st: &InstantiationExpressionState,
-    signatures: &'static [P<Signature>],
-) -> Cow<'static, [P<Signature>]> {
+fn get_instantiated_signatures<'c>(
+    c: &mut CheckerIn<'c>,
+    st: &InstantiationExpressionStateIn<'c>,
+    signatures: &'c [Ptr<'c, SignatureIn<'c>>],
+) -> Cow<'c, [Ptr<'c, SignatureIn<'c>>]> {
     let type_arguments = st.type_arguments;
     let applicable_signatures = tsrs_core::filter(signatures, |sig| {
         !sig.type_parameters().is_empty()
-            && checker::Checker::has_correct_type_argument_arity(*sig, type_arguments)
+            && checker::CheckerIn::has_correct_type_argument_arity(*sig, type_arguments)
     });
     let mapped = tsrs_core::same_map(&applicable_signatures, |sig| {
         let type_argument_types =
@@ -43,11 +43,11 @@ fn get_instantiated_signatures(
     }
 }
 
-fn get_instantiated_type(
-    c: &mut Checker,
-    st: &mut InstantiationExpressionState,
-    t: P<Type>,
-) -> P<Type> {
+fn get_instantiated_type<'c>(
+    c: &mut CheckerIn<'c>,
+    st: &mut InstantiationExpressionStateIn<'c>,
+    t: Ptr<'c, TypeIn<'c>>,
+) -> Ptr<'c, TypeIn<'c>> {
     let mut has_signatures = false;
     let mut has_applicable_signature = false;
     let result =
@@ -59,13 +59,13 @@ fn get_instantiated_type(
     result
 }
 
-fn get_instantiated_type_part(
-    c: &mut Checker,
-    st: &mut InstantiationExpressionState,
+fn get_instantiated_type_part<'c>(
+    c: &mut CheckerIn<'c>,
+    st: &mut InstantiationExpressionStateIn<'c>,
     has_signatures: &mut bool,
     has_applicable_signature: &mut bool,
-    t: P<Type>,
-) -> P<Type> {
+    t: Ptr<'c, TypeIn<'c>>,
+) -> Ptr<'c, TypeIn<'c>> {
     if t.flags().intersects(TypeFlags::Object) {
         let resolved = c.resolve_structured_type_members(t);
         let call_signatures = get_instantiated_signatures(c, st, resolved.call_signatures());
@@ -127,13 +127,13 @@ fn get_instantiated_type_part(
     t
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:10857
     pub(crate) fn get_instantiation_expression_type(
         &mut self,
-        expr_type: P<Type>,
+        expr_type: Ptr<'c, TypeIn<'c>>,
         node: P<Node>,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let type_arguments = node.type_argument_list();
         if expr_type == self.silent_never_type
             || self.is_error_type(expr_type)
@@ -147,7 +147,7 @@ impl Checker {
         if let Some(&cached) = self.instantiation_expression_types.get(&key) {
             return cached;
         }
-        let mut st = InstantiationExpressionState {
+        let mut st = InstantiationExpressionStateIn {
             node,
             type_arguments: type_arguments.nodes(),
             has_some_applicable_signature: false,
@@ -173,7 +173,7 @@ impl Checker {
     }
 
     // checker.go:10941
-    pub(crate) fn check_satisfies_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_satisfies_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         let type_node = node.type_node().unwrap();
         self.check_source_element(Some(type_node));
         let expr_type = self.check_expression(node.expression().unwrap());
@@ -193,7 +193,7 @@ impl Checker {
     }
 
     // checker.go:10953
-    pub(crate) fn check_meta_property(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_meta_property(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         self.check_grammar_meta_property(node);
         match node.as_meta_property().keyword_token {
             Kind::NewKeyword => {
@@ -217,7 +217,7 @@ impl Checker {
     }
 
     // checker.go:10968
-    pub(crate) fn check_new_target_meta_property(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_new_target_meta_property(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         let container = ast::get_new_target_container(node);
         let Some(container) = container else {
             self.error(Some(node), &diagnostics::META_PROPERTY_0_IS_ONLY_ALLOWED_IN_THE_BODY_OF_A_FUNCTION_DECLARATION_FUNCTION_EXPRESSION_OR_CONSTRUCTOR, &[&"new.target"]);
@@ -232,7 +232,7 @@ impl Checker {
     }
 
     // checker.go:10982
-    fn check_import_meta_property(&mut self, node: P<Node>) -> P<Type> {
+    fn check_import_meta_property(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         if ModuleKind::NODE16 <= self.module_kind && self.module_kind <= ModuleKind::NODE_NEXT {
             let source_file_meta_data = self
                 .program
@@ -255,14 +255,14 @@ impl Checker {
     }
 
     // checker.go:10999
-    pub(crate) fn check_meta_property_keyword(&self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_meta_property_keyword(&self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         // !!! This is effectively a helper for GetSymbolAtLocation and GetTypeAtLocation
         let _ = node;
         self.error_type
     }
 
     // checker.go:11004
-    pub(crate) fn check_delete_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_delete_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         self.check_expression(node.expression().unwrap());
         let expr = ast::skip_parentheses(node.expression().unwrap());
         if !ast::is_access_expression(expr) {
@@ -320,13 +320,13 @@ impl Checker {
     }
 
     // checker.go:11040
-    pub(crate) fn check_void_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_void_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         self.check_node_deferred(node);
         self.undefined_widening_type
     }
 
     // checker.go:11045
-    pub(crate) fn check_await_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_await_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         self.check_grammar_await_or_await_using(node);
         let operand_type = self.check_expression(node.expression().unwrap());
         let awaited_type = self.check_awaited_type(operand_type, true /*withAlias*/, node, &diagnostics::TYPE_OF_AWAIT_OPERAND_MUST_EITHER_BE_A_VALID_PROMISE_OR_MUST_NOT_CONTAIN_A_CALLABLE_THEN_MEMBER);
@@ -347,7 +347,7 @@ impl Checker {
     }
 
     // checker.go:11055
-    pub(crate) fn check_prefix_unary_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_prefix_unary_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         let expr = node.as_prefix_unary_expression();
         let operand_type = self.check_expression(expr.operand);
         if operand_type == self.silent_never_type {
@@ -433,7 +433,7 @@ impl Checker {
     }
 
     // checker.go:11109
-    pub(crate) fn check_postfix_unary_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_postfix_unary_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         let expr = node.as_postfix_unary_expression();
         let operand_type = self.check_expression(expr.operand);
         if operand_type == self.silent_never_type {
@@ -458,7 +458,7 @@ impl Checker {
     }
 
     // checker.go:11123
-    fn get_unary_result_type(&mut self, operand_type: P<Type>) -> P<Type> {
+    fn get_unary_result_type(&mut self, operand_type: Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>> {
         if self.maybe_type_of_kind(operand_type, TypeFlags::BigIntLike) {
             if self.is_type_assignable_to_kind(operand_type, TypeFlags::AnyOrUnknown)
                 || self.maybe_type_of_kind(operand_type, TypeFlags::NumberLike)
@@ -476,7 +476,7 @@ impl Checker {
         &mut self,
         node: P<Node>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let cond = node.as_conditional_expression();
         let t = self.check_truthiness_expression(cond.condition, check_mode);
         self.check_testing_known_truthy_callable_or_awaitable_or_enum_member_type(
@@ -486,7 +486,7 @@ impl Checker {
         );
         let type1 = self.check_expression_ex(cond.when_true, check_mode);
         let type2 = self.check_expression_ex(cond.when_false, check_mode);
-        self.get_union_type_ex(&[type1, type2], UnionReduction::Subtype, AliasArg::None, None)
+        self.get_union_type_ex(&[type1, type2], UnionReduction::Subtype, AliasArgIn::None, None)
     }
 
     // checker.go:11143
@@ -494,7 +494,7 @@ impl Checker {
         &mut self,
         node: P<Node>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let t = self.check_expression_ex(node, check_mode);
         self.check_truthiness_of_type(t, node)
     }
@@ -504,7 +504,7 @@ impl Checker {
         &mut self,
         node: P<Node>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let array_or_iterable_type =
             self.check_expression_ex(node.expression().unwrap(), check_mode);
         let undefined_type = self.undefined_type;
@@ -517,7 +517,7 @@ impl Checker {
     }
 
     // checker.go:11152
-    pub(crate) fn check_yield_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_yield_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         self.check_grammar_yield_expression(node);
         // Always check the operand so its identifiers are resolved even when the yield is
         // outside a generator, keeping diagnostics stable regardless of traversal order.
@@ -558,7 +558,7 @@ impl Checker {
                 )
             }));
         }
-        let mut iteration_types = IterationTypes::default();
+        let mut iteration_types = IterationTypesIn::default();
         if let Some(rt) = return_type {
             iteration_types =
                 self.get_iteration_types_of_generator_function_return_type(rt, is_async);
@@ -620,10 +620,10 @@ impl Checker {
     pub(crate) fn get_yielded_type_of_yield_expression(
         &mut self,
         node: P<Node>,
-        expression_type: P<Type>,
-        sent_type: P<Type>,
+        expression_type: Ptr<'c, TypeIn<'c>>,
+        sent_type: Ptr<'c, TypeIn<'c>>,
         is_async: bool,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let error_node = node.expression().unwrap_or(node);
         let is_yield_star = node.as_yield_expression().asterisk_token.is_some();
         // A `yield*` expression effectively yields everything that its operand yields
@@ -652,8 +652,8 @@ impl Checker {
     }
 
     // checker.go:11234
-    pub(crate) fn check_synthetic_expression(&mut self, node: P<Node>) -> P<Type> {
-        let t = synthetic_expression_type(node);
+    pub(crate) fn check_synthetic_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
+        let t = self.synthetic_expression_type(node);
         if node.as_synthetic_expression().is_spread {
             let number_type = self.number_type;
             return self.get_indexed_access_type(t, number_type);
@@ -662,7 +662,11 @@ impl Checker {
     }
 
     // checker.go:11242
-    pub(crate) fn check_identifier(&mut self, node: P<Node>, check_mode: CheckMode) -> P<Type> {
+    pub(crate) fn check_identifier(
+        &mut self,
+        node: P<Node>,
+        check_mode: CheckMode,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if ast::is_this_in_type_query(node) {
             return self.check_this_expression(node);
         }
@@ -907,9 +911,9 @@ impl Checker {
     // checker.go:11411
     fn remove_optionality_from_declared_type(
         &mut self,
-        declared_type: P<Type>,
+        declared_type: Ptr<'c, TypeIn<'c>>,
         declaration: P<Node>,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let remove_undefined = self.strict_null_checks
             && ast::is_parameter_declaration(declaration)
             && declaration.initializer().is_some()
@@ -923,7 +927,7 @@ impl Checker {
 
     // checker.go:11419
     fn parameter_initializer_contains_undefined(&mut self, declaration: P<Node>) -> bool {
-        let links = self.node_links.get(declaration);
+        let links = self.node_links.get_in(self.cx, declaration);
         if !links.flags.get().intersects(NodeCheckFlags::InitializerIsUndefinedComputed) {
             if !self.push_type_resolution(
                 declaration.into(),
@@ -972,7 +976,7 @@ impl Checker {
         node: P<Node>,
         check_mode: CheckMode,
         write_only: bool,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         if node.flags().intersects(NodeFlags::OptionalChain) {
             return self.check_property_access_chain(node, check_mode);
         }
@@ -989,7 +993,11 @@ impl Checker {
     }
 
     // checker.go:11452
-    fn check_property_access_chain(&mut self, node: P<Node>, check_mode: CheckMode) -> P<Type> {
+    fn check_property_access_chain(
+        &mut self,
+        node: P<Node>,
+        check_mode: CheckMode,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let left_type = self.check_expression(node.expression().unwrap());
         let non_optional_type =
             self.get_optional_expression_type(left_type, node.expression().unwrap());
@@ -1010,11 +1018,11 @@ impl Checker {
         &mut self,
         node: P<Node>,
         left: P<Node>,
-        left_type: P<Type>,
+        left_type: Ptr<'c, TypeIn<'c>>,
         right: P<Node>,
         check_mode: CheckMode,
         write_only: bool,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let parent_symbol = self.get_resolved_symbol_or_nil(left);
         let assignment_kind = get_assignment_target_kind(node);
         let mut widened_type = left_type;
@@ -1133,9 +1141,9 @@ impl Checker {
         }
         self.mark_linked_references(node, ReferenceHint::Property, prop, Some(left_type));
 
-        let prop_type: P<Type> = match prop {
+        let prop_type: Ptr<'c, TypeIn<'c>> = match prop {
             None => {
-                let mut index_info: Option<P<IndexInfo>> = None;
+                let mut index_info: Option<Ptr<'c, IndexInfoIn<'c>>> = None;
                 if !ast::is_private_identifier(right)
                     && (assignment_kind == AssignmentKind::None
                         || !self.is_generic_object_type(left_type)
@@ -1230,7 +1238,7 @@ impl Checker {
                 self.check_property_not_used_before_declaration(prop, node, right);
                 let is_self_type_access = self.is_self_type_access(left, parent_symbol);
                 self.mark_property_as_referenced(prop, Some(node), is_self_type_access);
-                self.symbol_node_links.get(node).resolved_symbol.set(Some(prop));
+                self.symbol_node_links.get_in(self.cx, node).resolved_symbol.set(Some(prop));
                 self.check_property_accessibility(
                     node,
                     left.kind() == Kind::SuperKeyword,
@@ -1263,10 +1271,10 @@ impl Checker {
         &mut self,
         node: P<Node>,
         prop: Option<P<Symbol>>,
-        prop_type: P<Type>,
+        prop_type: Ptr<'c, TypeIn<'c>>,
         error_node: P<Node>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         // Only compute control flow type if this is a property access expression that isn't an
         // assignment target, and the referenced property was declared as a variable, property,
         // accessor, or optional method.
@@ -1361,7 +1369,7 @@ impl Checker {
         &mut self,
         reference: P<Node>,
         prop: Option<P<Symbol>>,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let mut initial_type = self.undefined_type;
         if let Some(p) = prop
             && let Some(value_declaration) = p.value_declaration()
@@ -1380,7 +1388,7 @@ impl Checker {
     pub(crate) fn get_type_of_property_in_base_class(
         &mut self,
         property: P<Symbol>,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let class_type = self.get_declaring_class(property);
         if let Some(class_type) = class_type {
             let base_class_types = self.get_base_types(class_type);
@@ -1427,7 +1435,7 @@ impl Checker {
     // checker.go:11691
     pub(crate) fn get_private_identifier_property_of_type(
         &mut self,
-        left_type: P<Type>,
+        left_type: Ptr<'c, TypeIn<'c>>,
         lexically_scoped_identifier: P<Symbol>,
     ) -> Option<P<Symbol>> {
         self.get_property_of_type(left_type, lexically_scoped_identifier.name())
@@ -1436,7 +1444,7 @@ impl Checker {
     // checker.go:11695
     fn check_private_identifier_property_access(
         &mut self,
-        left_type: P<Type>,
+        left_type: Ptr<'c, TypeIn<'c>>,
         right: P<Node>,
         lexically_scoped_identifier: Option<P<Symbol>>,
     ) -> bool {
@@ -1495,15 +1503,15 @@ impl Checker {
     pub(crate) fn report_nonexistent_property(
         &mut self,
         prop_node: P<Node>,
-        containing_type: P<Type>,
+        containing_type: Ptr<'c, TypeIn<'c>>,
         is_unchecked_js: bool,
     ) {
-        let key = NonExistentPropertyKey { prop_node, containing_type, is_unchecked_js };
+        let key = NonExistentPropertyKeyIn { prop_node, containing_type, is_unchecked_js };
         if self.non_existent_properties.has(&key) {
             return;
         }
         self.non_existent_properties.add(key);
-        let links = self.node_links.get(prop_node);
+        let links = self.node_links.get_in(self.cx, prop_node);
         if links.flags.get().intersects(NodeCheckFlags::TypeChecked) {
             return; // error already made/in progress
         }
@@ -1637,7 +1645,7 @@ impl Checker {
     fn get_suggested_lib_for_non_existent_property(
         &mut self,
         missing_property: &str,
-        containing_type: P<Type>,
+        containing_type: Ptr<'c, TypeIn<'c>>,
     ) -> String {
         let container = self.get_apparent_type(containing_type).symbol();
         if let Some(container) = container {
@@ -1661,7 +1669,7 @@ impl Checker {
     fn get_suggested_symbol_for_nonexistent_property(
         &mut self,
         name: P<Node>,
-        containing_type: P<Type>,
+        containing_type: Ptr<'c, TypeIn<'c>>,
     ) -> Option<P<Symbol>> {
         let mut props = self.get_properties_of_type(containing_type).to_vec();
         let parent = name.parent().unwrap();
@@ -1686,7 +1694,7 @@ impl Checker {
     fn is_valid_property_access_for_completions(
         &mut self,
         node: P<Node>,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         property: P<Symbol>,
     ) -> bool {
         self.is_property_accessible(
@@ -1714,7 +1722,7 @@ impl Checker {
         node: P<Node>,
         is_super: bool,
         is_write: bool,
-        containing_type: P<Type>,
+        containing_type: Ptr<'c, TypeIn<'c>>,
         property: P<Symbol>,
     ) -> bool {
         // Short-circuiting for improved performance.
@@ -1741,7 +1749,10 @@ impl Checker {
     }
 
     // checker.go:11855
-    fn container_seems_to_be_empty_dom_element(&mut self, containing_type: P<Type>) -> bool {
+    fn container_seems_to_be_empty_dom_element(
+        &mut self,
+        containing_type: Ptr<'c, TypeIn<'c>>,
+    ) -> bool {
         !self
             .compiler_options
             .lib
@@ -1753,7 +1764,7 @@ impl Checker {
 }
 
 // checker.go:11859
-pub fn has_common_dom_type_name(t: P<Type>) -> bool {
+pub fn has_common_dom_type_name<'c>(t: Ptr<'c, TypeIn<'c>>) -> bool {
     let Some(symbol) = t.symbol() else {
         return false;
     };
@@ -1764,7 +1775,7 @@ pub fn has_common_dom_type_name(t: P<Type>) -> bool {
         || name.starts_with("HTML") && name.ends_with("Element")
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:11867
     pub(crate) fn check_and_report_error_for_extending_interface(
         &mut self,
@@ -1932,7 +1943,7 @@ impl Checker {
         node: P<Node>,
         is_super: bool,
         writing: bool,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         prop: P<Symbol>,
     ) -> bool {
         self.check_property_accessibility_ex(
@@ -1946,7 +1957,7 @@ impl Checker {
         node: P<Node>,
         is_super: bool,
         writing: bool,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         prop: P<Symbol>,
         report_error: bool,
     ) -> bool {
@@ -1979,7 +1990,7 @@ impl Checker {
         location: P<Node>,
         is_super: bool,
         writing: bool,
-        containing_type: P<Type>,
+        containing_type: Ptr<'c, TypeIn<'c>>,
         prop: P<Symbol>,
         error_node: Option<P<Node>>,
     ) -> bool {
@@ -2073,7 +2084,7 @@ impl Checker {
         }
         // Find the first enclosing class that has the declaring classes of the protected constituents
         // of the property as base classes
-        let mut enclosing_class: Option<P<Type>> = None;
+        let mut enclosing_class: Option<Ptr<'c, TypeIn<'c>>> = None;
         let mut container = ast::get_containing_class(location);
         while let Some(cont) = container {
             let symbol = self.get_symbol_of_declaration(cont).unwrap();
@@ -2148,7 +2159,7 @@ impl Checker {
     fn for_each_property(
         &mut self,
         prop: P<Symbol>,
-        mut callback: impl FnMut(&mut Checker, P<Symbol>) -> bool,
+        mut callback: impl FnMut(&mut CheckerIn<'c>, P<Symbol>) -> bool,
     ) -> bool {
         self.for_each_property_worker(prop, &mut callback)
     }
@@ -2156,12 +2167,13 @@ impl Checker {
     fn for_each_property_worker(
         &mut self,
         prop: P<Symbol>,
-        callback: &mut dyn FnMut(&mut Checker, P<Symbol>) -> bool,
+        callback: &mut dyn FnMut(&mut CheckerIn<'c>, P<Symbol>) -> bool,
     ) -> bool {
         if !prop.check_flags().intersects(CheckFlags::Synthetic) {
             return callback(self, prop);
         }
-        let types = self.value_symbol_links.get(prop).containing_type().unwrap().types();
+        let types =
+            self.value_symbol_links.get_in(self.cx, prop).containing_type().unwrap().types();
         types.iter().any(|&t| {
             let p = self.get_property_of_type(t, prop.name());
             if let Some(p) = p
@@ -2176,7 +2188,7 @@ impl Checker {
 
     // Return the declaring class type of a property or undefined if property not declared in class
     // checker.go:12123
-    pub(crate) fn get_declaring_class(&mut self, prop: P<Symbol>) -> Option<P<Type>> {
+    pub(crate) fn get_declaring_class(&mut self, prop: P<Symbol>) -> Option<Ptr<'c, TypeIn<'c>>> {
         if prop.parent().is_some_and(|p| p.flags().intersects(SymbolFlags::Class)) {
             let parent = self.get_parent_of_symbol(prop).unwrap();
             return Some(self.get_declared_type_of_symbol(parent));
@@ -2206,7 +2218,7 @@ impl Checker {
     fn is_property_in_class_derived_from(
         &mut self,
         prop: P<Symbol>,
-        base_class: Option<P<Type>>,
+        base_class: Option<Ptr<'c, TypeIn<'c>>>,
     ) -> bool {
         self.for_each_property(prop, |c, sp| {
             let source_class = c.get_declaring_class(sp);
@@ -2246,7 +2258,7 @@ impl Checker {
     fn for_each_enclosing_class(
         &mut self,
         node: P<Node>,
-        mut callback: impl FnMut(&mut Checker, P<Node>) -> bool,
+        mut callback: impl FnMut(&mut CheckerIn<'c>, P<Node>) -> bool,
     ) -> bool {
         let mut containing_class = ast::get_containing_class(node);
         while let Some(cc) = containing_class {
@@ -2264,7 +2276,7 @@ impl Checker {
     // checker.go:12181
     fn is_class_derived_from_declaring_classes(
         &mut self,
-        check_class: P<Type>,
+        check_class: Ptr<'c, TypeIn<'c>>,
         prop: P<Symbol>,
         writing: bool,
     ) -> bool {
@@ -2280,11 +2292,14 @@ impl Checker {
     }
 
     // checker.go:12190
-    fn get_enclosing_class_from_this_parameter(&mut self, node: P<Node>) -> Option<P<Type>> {
+    fn get_enclosing_class_from_this_parameter(
+        &mut self,
+        node: P<Node>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         // 'this' type for a node comes from, in priority order...
         // 1. The type of a syntactic 'this' parameter in the enclosing function scope
         let this_parameter = get_this_parameter_from_node_context(node);
-        let mut this_type: Option<P<Type>> = None;
+        let mut this_type: Option<Ptr<'c, TypeIn<'c>>> = None;
         if let Some(this_parameter) = this_parameter
             && let Some(type_node) = this_parameter.type_node()
         {
@@ -2326,9 +2341,12 @@ pub fn get_this_parameter_from_node_context(node: P<Node>) -> Option<P<Node>> {
     None
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:12224
-    pub(crate) fn get_contextual_this_parameter_type(&mut self, fn_: P<Node>) -> Option<P<Type>> {
+    pub(crate) fn get_contextual_this_parameter_type(
+        &mut self,
+        fn_: P<Node>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if ast::is_arrow_function(fn_) {
             return None;
         }
@@ -2397,7 +2415,7 @@ impl Checker {
     }
 
     // checker.go:12280
-    pub(crate) fn check_this_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_this_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         // Stop at the first arrow function so that we can
         // tell whether 'this' needs to be captured.
         let mut container = ast::get_this_container(
@@ -2490,7 +2508,7 @@ impl Checker {
     }
 
     // checker.go:12337
-    fn try_get_this_type_at(&mut self, node: P<Node>) -> Option<P<Type>> {
+    fn try_get_this_type_at(&mut self, node: P<Node>) -> Option<Ptr<'c, TypeIn<'c>>> {
         self.try_get_this_type_at_ex(node, true /*includeGlobalThis*/, None /*container*/)
     }
 
@@ -2500,7 +2518,7 @@ impl Checker {
         node: P<Node>,
         include_global_this: bool,
         container: Option<P<Node>>,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let reparsed = ast::get_reparsed_node_for_node(node).unwrap();
         if reparsed.flags().intersects(NodeFlags::JSDoc)
             && !reparsed.flags().intersects(NodeFlags::Reparsed)
@@ -2520,7 +2538,7 @@ impl Checker {
         node: P<Node>,
         include_global_this: bool,
         container: Option<P<Node>>,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let container = match container {
             Some(container) => container,
             None => Self::get_this_container(
@@ -2725,7 +2743,11 @@ impl Checker {
     }
 
     // checker.go:12490
-    pub(crate) fn check_assertion(&mut self, node: P<Node>, check_mode: CheckMode) -> P<Type> {
+    pub(crate) fn check_assertion(
+        &mut self,
+        node: P<Node>,
+        check_mode: CheckMode,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if node.kind() == Kind::TypeAssertionExpression {
             let file = ast::get_source_file_of_node(node);
             if let Some(file) = file
@@ -2768,7 +2790,7 @@ impl Checker {
             }
             return self.get_regular_type_of_literal_type(expr_type);
         }
-        let links = self.assertion_links.get(node);
+        let links = self.assertion_links.get_in(self.cx, node);
         links.expr_type.set(Some(expr_type));
         self.check_node_deferred(node);
         self.get_type_from_type_node(type_node)
@@ -2777,7 +2799,8 @@ impl Checker {
     // checker.go:12518
     pub(crate) fn check_assertion_deferred(&mut self, node: P<Node>) {
         let type_node = node.type_node().unwrap();
-        let assertion_expr_type = self.assertion_links.get(node).expr_type.get().unwrap();
+        let assertion_expr_type =
+            self.assertion_links.get_in(self.cx, node).expr_type.get().unwrap();
         let base_type = self.get_base_type_of_literal_type(assertion_expr_type);
         let expr_type = self.get_regular_type_of_object_literal(base_type);
         let target_type = self.get_type_from_type_node(type_node);
@@ -2803,7 +2826,7 @@ impl Checker {
         &mut self,
         node: P<Node>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let binary = node.as_binary_expression();
         self.check_binary_like_expression(
             binary.left,
@@ -2822,7 +2845,7 @@ impl Checker {
         right: P<Node>,
         check_mode: CheckMode,
         error_node: Option<P<Node>>,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let operator = operator_token.kind();
         if operator == Kind::EqualsToken
             && (left.kind() == Kind::ObjectLiteralExpression
@@ -2906,7 +2929,7 @@ impl Checker {
                 let right_ok = self.check_arithmetic_operand_type(right, right_type, &diagnostics::THE_RIGHT_HAND_SIDE_OF_AN_ARITHMETIC_OPERATION_MUST_BE_OF_TYPE_ANY_NUMBER_BIGINT_OR_AN_ENUM_TYPE, true /*isAwaitValid*/);
 
                 // If both are any or unknown, allow operation; assume it will resolve to number
-                let result_type: P<Type> = if self
+                let result_type: Ptr<'c, TypeIn<'c>> = if self
                     .is_type_assignable_to_kind(left_type, TypeFlags::AnyOrUnknown)
                     && self.is_type_assignable_to_kind(right_type, TypeFlags::AnyOrUnknown)
                     || !self.maybe_type_of_kind(left_type, TypeFlags::BigIntLike)
@@ -2935,7 +2958,9 @@ impl Checker {
                         operator,
                         right_type,
                         error_node,
-                        Some(&mut |c: &mut Checker, l: P<Type>, r: P<Type>| {
+                        Some(&mut |c: &mut CheckerIn<'c>,
+                                   l: Ptr<'c, TypeIn<'c>>,
+                                   r: Ptr<'c, TypeIn<'c>>| {
                             c.both_are_big_int_like(l, r)
                         }),
                     );
@@ -2982,7 +3007,7 @@ impl Checker {
                     left_type = self.check_non_null_type(left_type, left);
                     right_type = self.check_non_null_type(right_type, right);
                 }
-                let mut result_type: Option<P<Type>> = None;
+                let mut result_type: Option<Ptr<'c, TypeIn<'c>>> = None;
                 if self.is_type_assignable_to_kind_ex(
                     left_type,
                     TypeFlags::NumberLike,
@@ -3048,7 +3073,9 @@ impl Checker {
                         operator,
                         right_type,
                         error_node,
-                        Some(&mut |c: &mut Checker, left: P<Type>, right: P<Type>| {
+                        Some(&mut |c: &mut CheckerIn<'c>,
+                                   left: Ptr<'c, TypeIn<'c>>,
+                                   right: Ptr<'c, TypeIn<'c>>| {
                             c.is_type_assignable_to_kind(left, close_enough_kind)
                                 && c.is_type_assignable_to_kind(right, close_enough_kind)
                         }),
@@ -3151,7 +3178,7 @@ impl Checker {
                     result_type = self.get_union_type_ex(
                         &[non_nullable, right_type],
                         UnionReduction::Subtype,
-                        AliasArg::None,
+                        AliasArgIn::None,
                         None,
                     );
                 }
@@ -3170,7 +3197,7 @@ impl Checker {
                     result_type = self.get_union_type_ex(
                         &[non_nullable, right_type],
                         UnionReduction::Subtype,
-                        AliasArg::None,
+                        AliasArgIn::None,
                         None,
                     );
                 }
@@ -3215,10 +3242,10 @@ impl Checker {
     pub(crate) fn check_destructuring_assignment(
         &mut self,
         node: P<Node>,
-        source_type: P<Type>,
+        source_type: Ptr<'c, TypeIn<'c>>,
         check_mode: CheckMode,
         right_is_this: bool,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let mut source_type = source_type;
         let mut target: P<Node>;
         if ast::is_shorthand_property_assignment(node) {
@@ -3268,9 +3295,9 @@ impl Checker {
     fn check_object_literal_assignment(
         &mut self,
         node: P<Node>,
-        source_type: P<Type>,
+        source_type: Ptr<'c, TypeIn<'c>>,
         right_is_this: bool,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let properties = node.property_list();
         if self.strict_null_checks && properties.nodes().is_empty() {
             return self.check_non_null_type(source_type, node);
@@ -3292,11 +3319,11 @@ impl Checker {
     pub(crate) fn check_object_literal_destructuring_property_assignment(
         &mut self,
         node: P<Node>,
-        object_literal_type: P<Type>,
+        object_literal_type: Ptr<'c, TypeIn<'c>>,
         property_index: usize,
         all_properties: Option<P<NodeList>>,
         right_is_this: bool,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let properties = node.properties();
         let property = properties[property_index];
         if ast::is_property_assignment(property) || ast::is_shorthand_property_assignment(property)
@@ -3339,7 +3366,7 @@ impl Checker {
                 expr_type,
                 access_flags,
                 name,
-                AliasArg::None,
+                AliasArgIn::None,
             );
             let t = self.get_flow_type_of_destructuring(property, element_type);
             let mut expr = property;
@@ -3396,9 +3423,9 @@ impl Checker {
     fn check_array_literal_assignment(
         &mut self,
         node: P<Node>,
-        source_type: P<Type>,
+        source_type: Ptr<'c, TypeIn<'c>>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let elements = node.elements();
         // This elementType will be used if the specific property corresponding to this index is not
         // present (aka the tuple element property). This call also checks that the parentType is in
@@ -3444,11 +3471,11 @@ impl Checker {
     pub(crate) fn check_array_literal_destructuring_element_assignment(
         &mut self,
         node: P<Node>,
-        source_type: P<Type>,
+        source_type: Ptr<'c, TypeIn<'c>>,
         element_index: usize,
-        element_type: P<Type>,
+        element_type: Ptr<'c, TypeIn<'c>>,
         check_mode: CheckMode,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let elements = node.element_list();
         let element = elements.nodes()[element_index];
         if !ast::is_omitted_expression(element) {
@@ -3471,7 +3498,7 @@ impl Checker {
                             index_type,
                             access_flags,
                             Some(synthetic),
-                            AliasArg::None,
+                            AliasArgIn::None,
                         )
                         .unwrap_or(self.error_type);
                     let mut assigned_type = element_type;
@@ -3534,9 +3561,9 @@ impl Checker {
     fn check_reference_assignment(
         &mut self,
         target: P<Node>,
-        source_type: P<Type>,
+        source_type: Ptr<'c, TypeIn<'c>>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let target_type = self.check_expression_ex(target, check_mode);
         let is_spread = ast::is_spread_assignment(target.parent().unwrap());
         let message: &'static Message = if is_spread {
@@ -3565,11 +3592,13 @@ impl Checker {
     // checker.go:12926
     fn report_operator_error(
         &mut self,
-        left_type: P<Type>,
+        left_type: Ptr<'c, TypeIn<'c>>,
         operator: Kind,
-        right_type: P<Type>,
+        right_type: Ptr<'c, TypeIn<'c>>,
         error_node: Option<P<Node>>,
-        is_related: Option<&mut dyn FnMut(&mut Checker, P<Type>, P<Type>) -> bool>,
+        is_related: Option<
+            &mut dyn FnMut(&mut CheckerIn<'c>, Ptr<'c, TypeIn<'c>>, Ptr<'c, TypeIn<'c>>) -> bool,
+        >,
     ) {
         let mut is_related = is_related;
         let mut would_work_with_await = false;
@@ -3611,11 +3640,15 @@ impl Checker {
     // checker.go:12947
     fn report_operator_error_unless(
         &mut self,
-        left_type: P<Type>,
+        left_type: Ptr<'c, TypeIn<'c>>,
         operator: Kind,
-        right_type: P<Type>,
+        right_type: Ptr<'c, TypeIn<'c>>,
         error_node: Option<P<Node>>,
-        mut types_are_compatible: impl FnMut(&mut Checker, P<Type>, P<Type>) -> bool,
+        mut types_are_compatible: impl FnMut(
+            &mut CheckerIn<'c>,
+            Ptr<'c, TypeIn<'c>>,
+            Ptr<'c, TypeIn<'c>>,
+        ) -> bool,
     ) {
         if !types_are_compatible(self, left_type, right_type) {
             self.report_operator_error(
@@ -3631,10 +3664,10 @@ impl Checker {
     // checker.go:12953
     fn get_base_types_if_unrelated(
         &mut self,
-        left_type: P<Type>,
-        right_type: P<Type>,
-        mut is_related: impl FnMut(&mut Checker, P<Type>, P<Type>) -> bool,
-    ) -> (P<Type>, P<Type>) {
+        left_type: Ptr<'c, TypeIn<'c>>,
+        right_type: Ptr<'c, TypeIn<'c>>,
+        mut is_related: impl FnMut(&mut CheckerIn<'c>, Ptr<'c, TypeIn<'c>>, Ptr<'c, TypeIn<'c>>) -> bool,
+    ) -> (Ptr<'c, TypeIn<'c>>, Ptr<'c, TypeIn<'c>>) {
         let mut effective_left = left_type;
         let mut effective_right = right_type;
         let left_base = self.get_base_type_of_literal_type(left_type);
@@ -3652,8 +3685,8 @@ impl Checker {
         left: P<Node>,
         operator: Kind,
         right: P<Node>,
-        left_type: P<Type>,
-        right_type: P<Type>,
+        left_type: Ptr<'c, TypeIn<'c>>,
+        right_type: Ptr<'c, TypeIn<'c>>,
     ) {
         let mut left_type = left_type;
         if ast::is_assignment_operator(operator) {
@@ -3662,7 +3695,8 @@ impl Checker {
             if ast::is_declaration_node(left_parent)
                 && ast::get_assignment_declaration_kind(left_parent)
                     == JSDeclarationKind::ExportsProperty
-                && let Some(symbol) = self.symbol_node_links.get(left).resolved_symbol.get()
+                && let Some(symbol) =
+                    self.symbol_node_links.get_in(self.cx, left).resolved_symbol.get()
                 && symbol.declarations().len() > 1
                 && right_type.flags().intersects(TypeFlags::Undefined)
             {
@@ -3696,7 +3730,11 @@ impl Checker {
     }
 
     // checker.go:12991
-    fn both_are_big_int_like(&mut self, left: P<Type>, right: P<Type>) -> bool {
+    fn both_are_big_int_like(
+        &mut self,
+        left: Ptr<'c, TypeIn<'c>>,
+        right: Ptr<'c, TypeIn<'c>>,
+    ) -> bool {
         self.is_type_assignable_to_kind(left, TypeFlags::BigIntLike)
             && self.is_type_assignable_to_kind(right, TypeFlags::BigIntLike)
     }
@@ -3715,13 +3753,13 @@ impl Checker {
     fn check_arithmetic_operand_type(
         &mut self,
         operand: P<Node>,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         diagnostic: &'static Message,
         is_await_valid: bool,
     ) -> bool {
         let number_or_big_int_type = self.number_or_big_int_type;
         if !self.is_type_assignable_to(t, number_or_big_int_type) {
-            let mut awaited_type: Option<P<Type>> = None;
+            let mut awaited_type: Option<Ptr<'c, TypeIn<'c>>> = None;
             if is_await_valid {
                 awaited_type = self.get_awaited_type_of_promise(t);
             }
@@ -3739,8 +3777,8 @@ impl Checker {
         &mut self,
         left: P<Node>,
         right: P<Node>,
-        left_type: P<Type>,
-        right_type: P<Type>,
+        left_type: Ptr<'c, TypeIn<'c>>,
+        right_type: Ptr<'c, TypeIn<'c>>,
         operator: Kind,
     ) -> bool {
         let offending_symbol_operand = if self

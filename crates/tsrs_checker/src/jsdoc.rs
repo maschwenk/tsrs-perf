@@ -3,7 +3,7 @@ use tsrs_ast as ast;
 use tsrs_core::*;
 use tsrs_diagnostics as diagnostics;
 
-impl Checker {
+impl CheckerIn<'_> {
     // jsdoc.go:9
     pub(crate) fn check_unmatched_jsdoc_parameters(&mut self, node: P<Node>) {
         let mut jsdoc_parameters: Vec<P<Node>> = Vec::new();
@@ -108,13 +108,13 @@ pub fn get_all_jsdoc_tags(node: P<Node>) -> Vec<P<Node>> {
     Vec::new()
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // jsdoc.go:102
     pub(crate) fn check_jsdoc_augments_tag_matches_extends(
         &mut self,
         node: P<Node>,
         base_type_node: P<Node>,
-        base_type: P<Type>,
+        base_type: Ptr<'c, TypeIn<'c>>,
     ) {
         if !ast::is_in_js_file(node) {
             return;

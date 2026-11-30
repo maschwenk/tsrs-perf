@@ -11,27 +11,28 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::packedmap::{PackedKey, PackedMap};
 
-pub struct Based<M: 'static, K: 'static = ()> {
+pub struct BasedIn<'c, M: 'c, K: 'c = ()> {
     pub(crate) own: M,
-    base: Option<&'static M>,
+    base: Option<&'c M>,
     /// Keys removed from the fork that the base may hold (only maps with `remove`).
     removed: FxHashSet<K>,
 }
+pub type Based<M, K = ()> = BasedIn<'static, M, K>;
 
-impl<M: Default, K> Default for Based<M, K> {
+impl<M: Default, K> Default for BasedIn<'_, M, K> {
     fn default() -> Self {
-        Based { own: M::default(), base: None, removed: FxHashSet::default() }
+        BasedIn { own: M::default(), base: None, removed: FxHashSet::default() }
     }
 }
 
-impl<M: Default, K> Based<M, K> {
+impl<'c, M: Default, K> BasedIn<'c, M, K> {
     /// An empty map that reads through to `base`'s (a frozen seed's) own map.
-    pub(crate) fn over(base: &'static Based<M, K>) -> Self {
-        Based { own: M::default(), base: Some(&base.own), removed: FxHashSet::default() }
+    pub(crate) fn over(base: &'c Based<M, K>) -> Self {
+        BasedIn { own: M::default(), base: Some(&base.own), removed: FxHashSet::default() }
     }
 }
 
-impl<K: PackedKey, V: Copy> Based<PackedMap<K, V>> {
+impl<K: PackedKey, V: Copy> BasedIn<'_, PackedMap<K, V>> {
     #[inline]
     pub(crate) fn get(&self, key: &K) -> Option<V> {
         match self.own.get(key) {
@@ -50,7 +51,7 @@ impl<K: PackedKey, V: Copy> Based<PackedMap<K, V>> {
     clippy::implicit_hasher,
     reason = "The API deliberately accepts only FxHashMap, as required by the workspace hashing policy."
 )]
-impl<K: Hash + Eq + Clone, V> Based<FxHashMap<K, V>, K> {
+impl<'c, K: Hash + Eq + Clone, V> BasedIn<'c, FxHashMap<K, V>, K> {
     #[inline]
     pub(crate) fn get(&self, key: &K) -> Option<&V> {
         match self.own.get(key) {
@@ -61,7 +62,7 @@ impl<K: Hash + Eq + Clone, V> Based<FxHashMap<K, V>, K> {
 
     /// The base's entry for `key`, unless the fork removed it.
     #[inline]
-    pub(crate) fn base_get(&self, key: &K) -> Option<&'static V> {
+    pub(crate) fn base_get(&self, key: &K) -> Option<&'c V> {
         let b = self.base.filter(|_| tsrs_core::sharedgraph::COMPILED_IN)?;
         if !self.removed.is_empty() && self.removed.contains(key) {
             return None;

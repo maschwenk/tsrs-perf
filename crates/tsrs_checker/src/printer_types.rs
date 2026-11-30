@@ -19,10 +19,10 @@ pub use tsrs_printer::{
 // nodebuilder/types.go
 
 /// Go `nodebuilder.SymbolTracker`.
-pub trait SymbolTracker {
+pub trait SymbolTracker<'c> {
     fn track_symbol(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         enclosing_declaration: Option<P<Node>>,
         meaning: SymbolFlags,
@@ -40,12 +40,12 @@ pub trait SymbolTracker {
         augmenting_symbol: P<Symbol>,
     );
     fn report_non_serializable_property(&self, property_name: &str);
-    fn report_inference_fallback(&self, c: &mut Checker, node: P<Node>);
+    fn report_inference_fallback(&self, c: &mut CheckerIn<'c>, node: P<Node>);
     fn push_error_fallback_node(&self, node: Option<P<Node>>);
     fn pop_error_fallback_node(&self);
 
     /// Go's type assertion `tracker.(*SymbolTrackerImpl)` (in `NewSymbolTrackerImpl`).
-    fn as_symbol_tracker_impl(&self) -> Option<&SymbolTrackerImpl> {
+    fn as_symbol_tracker_impl(&self) -> Option<&SymbolTrackerImplIn<'c>> {
         None
     }
 }
@@ -191,39 +191,44 @@ pub struct AccessibleSymbolChainContext {
 
 /// Go `SymbolTrackerImpl`, handled as `P<SymbolTrackerImpl>` and passed on as `&'static dyn SymbolTracker`
 /// (`p.get()`); the inherent methods (printer.rs) take `&self`.
-pub struct SymbolTrackerImpl {
-    pub(crate) context: P<NodeBuilderContext>,
-    pub(crate) inner: Option<&'static dyn SymbolTracker>,
+pub struct SymbolTrackerImplIn<'c> {
+    pub(crate) context: Ptr<'c, NodeBuilderContextIn<'c>>,
+    pub(crate) inner: Option<&'c dyn SymbolTracker<'c>>,
     pub(crate) disable_track_symbol: Cell<bool>,
 }
+pub type SymbolTrackerImpl = SymbolTrackerImplIn<'static>;
 
-impl SymbolTracker for SymbolTrackerImpl {
+impl<'c> SymbolTracker<'c> for SymbolTrackerImplIn<'c> {
     fn track_symbol(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         enclosing_declaration: Option<P<Node>>,
         meaning: SymbolFlags,
     ) -> bool {
-        SymbolTrackerImpl::track_symbol(self, c, symbol, enclosing_declaration, meaning)
+        SymbolTrackerImplIn::track_symbol(self, c, symbol, enclosing_declaration, meaning)
     }
     fn report_inaccessible_this_error(&self) {
-        SymbolTrackerImpl::report_inaccessible_this_error(self);
+        SymbolTrackerImplIn::report_inaccessible_this_error(self);
     }
     fn report_private_in_base_of_class_expression(&self, property_name: &str) {
-        SymbolTrackerImpl::report_private_in_base_of_class_expression(self, property_name);
+        SymbolTrackerImplIn::report_private_in_base_of_class_expression(self, property_name);
     }
     fn report_inaccessible_unique_symbol_error(&self) {
-        SymbolTrackerImpl::report_inaccessible_unique_symbol_error(self);
+        SymbolTrackerImplIn::report_inaccessible_unique_symbol_error(self);
     }
     fn report_cyclic_structure_error(&self) {
-        SymbolTrackerImpl::report_cyclic_structure_error(self);
+        SymbolTrackerImplIn::report_cyclic_structure_error(self);
     }
     fn report_likely_unsafe_import_required_error(&self, specifier: &str, symbol_name: &str) {
-        SymbolTrackerImpl::report_likely_unsafe_import_required_error(self, specifier, symbol_name);
+        SymbolTrackerImplIn::report_likely_unsafe_import_required_error(
+            self,
+            specifier,
+            symbol_name,
+        );
     }
     fn report_truncation_error(&self) {
-        SymbolTrackerImpl::report_truncation_error(self);
+        SymbolTrackerImplIn::report_truncation_error(self);
     }
     fn report_nonlocal_augmentation(
         &self,
@@ -231,7 +236,7 @@ impl SymbolTracker for SymbolTrackerImpl {
         parent_symbol: P<Symbol>,
         augmenting_symbol: P<Symbol>,
     ) {
-        SymbolTrackerImpl::report_nonlocal_augmentation(
+        SymbolTrackerImplIn::report_nonlocal_augmentation(
             self,
             containing_file,
             parent_symbol,
@@ -239,18 +244,18 @@ impl SymbolTracker for SymbolTrackerImpl {
         );
     }
     fn report_non_serializable_property(&self, property_name: &str) {
-        SymbolTrackerImpl::report_non_serializable_property(self, property_name);
+        SymbolTrackerImplIn::report_non_serializable_property(self, property_name);
     }
-    fn report_inference_fallback(&self, c: &mut Checker, node: P<Node>) {
-        SymbolTrackerImpl::report_inference_fallback(self, c, node);
+    fn report_inference_fallback(&self, c: &mut CheckerIn<'c>, node: P<Node>) {
+        SymbolTrackerImplIn::report_inference_fallback(self, c, node);
     }
     fn push_error_fallback_node(&self, node: Option<P<Node>>) {
-        SymbolTrackerImpl::push_error_fallback_node(self, node);
+        SymbolTrackerImplIn::push_error_fallback_node(self, node);
     }
     fn pop_error_fallback_node(&self) {
-        SymbolTrackerImpl::pop_error_fallback_node(self);
+        SymbolTrackerImplIn::pop_error_fallback_node(self);
     }
-    fn as_symbol_tracker_impl(&self) -> Option<&SymbolTrackerImpl> {
+    fn as_symbol_tracker_impl(&self) -> Option<&SymbolTrackerImplIn<'c>> {
         Some(self)
     }
 }

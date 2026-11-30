@@ -17,7 +17,7 @@ use crate::*;
 // Non-function declarations in checker.go:4321-6526 (hand-ported by checker-foundation):
 //   type InheritanceInfo (checker.go:5122)
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:4321
     pub(crate) fn check_class_like_declaration(&mut self, node: P<Node>) {
         self.check_grammar_class_like_declaration(node);
@@ -210,7 +210,7 @@ impl Checker {
         if symbol.declarations().len() == 1 {
             return;
         }
-        let links = self.declared_type_links.get(symbol);
+        let links = self.declared_type_links.get_in(self.cx, symbol);
         if !links.type_parameters_checked.get() {
             links.type_parameters_checked.set(true);
             let declarations = Self::get_class_or_interface_declarations_of_symbol(symbol);
@@ -250,8 +250,8 @@ impl Checker {
     pub(crate) fn are_type_parameters_identical(
         &mut self,
         declarations: &[P<Node>],
-        target_parameters: &[P<Type>],
-        mut get_type_parameter_declarations: impl FnMut(&mut Checker, P<Node>) -> Vec<P<Node>>,
+        target_parameters: &[Ptr<'c, TypeIn<'c>>],
+        mut get_type_parameter_declarations: impl FnMut(&mut CheckerIn<'c>, P<Node>) -> Vec<P<Node>>,
     ) -> bool {
         let max_type_argument_count = target_parameters.len();
         let min_type_argument_count = Self::get_min_type_argument_count(target_parameters);
@@ -304,7 +304,7 @@ impl Checker {
     }
 
     // checker.go:4538
-    fn check_base_type_accessibility(&mut self, t: P<Type>, node: P<Node>) {
+    fn check_base_type_accessibility(&mut self, t: Ptr<'c, TypeIn<'c>>, node: P<Node>) {
         let signatures = self.get_signatures_of_type(t, SignatureKind::Construct);
         let accessibility_error =
             self.get_constructor_accessibility_error(node, signatures, ModifierFlags::Private);
@@ -325,8 +325,8 @@ impl Checker {
     fn issue_member_specific_error(
         &mut self,
         node: P<Node>,
-        type_with_this: P<Type>,
-        base_with_this: P<Type>,
+        type_with_this: Ptr<'c, TypeIn<'c>>,
+        base_with_this: Ptr<'c, TypeIn<'c>>,
         broad_diag: &'static Message,
     ) {
         // iterate over all implemented properties and issue errors on each one which isn't compatible, rather than the class as a whole, if possible
@@ -372,7 +372,7 @@ impl Checker {
     }
 
     // checker.go:4571
-    fn get_type_without_signatures(&mut self, t: P<Type>) -> P<Type> {
+    fn get_type_without_signatures(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>> {
         if t.flags().intersects(TypeFlags::Object) {
             let resolved = self.resolve_structured_type_members(t);
             if !resolved.signatures().is_empty() {
@@ -385,7 +385,7 @@ impl Checker {
                 return result;
             }
         } else if t.flags().intersects(TypeFlags::Intersection) {
-            let types: Vec<P<Type>> = t
+            let types: Vec<Ptr<'c, TypeIn<'c>>> = t
                 .as_intersection_type()
                 .types()
                 .iter()
@@ -397,7 +397,11 @@ impl Checker {
     }
 
     // checker.go:4588
-    fn check_kinds_of_property_member_overrides(&mut self, t: P<Type>, base_type: P<Type>) {
+    fn check_kinds_of_property_member_overrides(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        base_type: Ptr<'c, TypeIn<'c>>,
+    ) {
         // TypeScript 1.0 spec (April 2014): 8.2.3
         // A derived class inherits all members from its base class it doesn't override.
         // Inheritance means that a derived class implicitly contains all non - overridden members of the base class.
@@ -654,11 +658,11 @@ impl Checker {
     fn check_members_for_override_modifier(
         &mut self,
         node: P<Node>,
-        t: P<Type>,
-        type_with_this: P<Type>,
-        static_type: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
+        type_with_this: Ptr<'c, TypeIn<'c>>,
+        static_type: Ptr<'c, TypeIn<'c>>,
     ) {
-        let mut base_with_this: Option<P<Type>> = None;
+        let mut base_with_this: Option<Ptr<'c, TypeIn<'c>>> = None;
         let base_type_node = get_class_extends_heritage_element(node);
         if base_type_node.is_some() {
             let base_types = self.get_base_types(t);
@@ -706,11 +710,11 @@ impl Checker {
     fn check_member_for_override_modifier(
         &mut self,
         node: P<Node>,
-        static_type: P<Type>,
-        base_static_type: P<Type>,
-        base_with_this: Option<P<Type>>,
-        t: P<Type>,
-        type_with_this: P<Type>,
+        static_type: Ptr<'c, TypeIn<'c>>,
+        base_static_type: Ptr<'c, TypeIn<'c>>,
+        base_with_this: Option<Ptr<'c, TypeIn<'c>>>,
+        t: Ptr<'c, TypeIn<'c>>,
+        type_with_this: Ptr<'c, TypeIn<'c>>,
         member: P<Node>,
     ) {
         let Some(symbol) = self.get_symbol_of_declaration(member) else {
@@ -755,7 +759,7 @@ impl Checker {
         let type_with_this = self.get_type_with_this_argument(t, None, false);
         let static_type = self.get_type_of_symbol(class_symbol);
 
-        let mut base_with_this: Option<P<Type>> = None;
+        let mut base_with_this: Option<Ptr<'c, TypeIn<'c>>> = None;
         if get_class_extends_heritage_element(node).is_some() {
             let base_types = self.get_base_types(t);
             if !base_types.is_empty() {
@@ -792,11 +796,11 @@ impl Checker {
     fn check_member_for_override_modifier_worker(
         &mut self,
         node: P<Node>,
-        static_type: P<Type>,
-        base_static_type: P<Type>,
-        base_with_this: Option<P<Type>>,
-        t: P<Type>,
-        type_with_this: P<Type>,
+        static_type: Ptr<'c, TypeIn<'c>>,
+        base_static_type: Ptr<'c, TypeIn<'c>>,
+        base_with_this: Option<Ptr<'c, TypeIn<'c>>>,
+        t: Ptr<'c, TypeIn<'c>>,
+        type_with_this: Ptr<'c, TypeIn<'c>>,
         member_has_override_modifier: bool,
         member_has_abstract_modifier: bool,
         member_is_static: bool,
@@ -894,7 +898,7 @@ impl Checker {
     fn get_suggested_symbol_for_nonexistent_class_member(
         &mut self,
         name: &str,
-        base_type: P<Type>,
+        base_type: Ptr<'c, TypeIn<'c>>,
     ) -> Option<P<Symbol>> {
         let properties = self.get_properties_of_type(base_type);
         self.get_spelling_suggestion_for_name(name, properties, SymbolFlags::ClassMember)
@@ -903,7 +907,7 @@ impl Checker {
     // checker.go:4877
     pub(crate) fn check_index_constraints(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         symbol: P<Symbol>,
         is_static_index: bool,
     ) {
@@ -945,10 +949,10 @@ impl Checker {
     // checker.go:4904
     fn check_index_constraint_for_property(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         prop: P<Symbol>,
-        prop_name_type: P<Type>,
-        prop_type: P<Type>,
+        prop_name_type: Ptr<'c, TypeIn<'c>>,
+        prop_type: Ptr<'c, TypeIn<'c>>,
     ) {
         let declaration = prop.value_declaration();
         let name = get_name_of_declaration(declaration);
@@ -1021,7 +1025,11 @@ impl Checker {
     }
 
     // checker.go:4950
-    fn check_index_constraint_for_index_signature(&mut self, t: P<Type>, check_info: P<IndexInfo>) {
+    fn check_index_constraint_for_index_signature(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        check_info: Ptr<'c, IndexInfoIn<'c>>,
+    ) {
         let declaration = check_info.declaration();
         let index_infos = self.get_applicable_index_infos(t, check_info.key_type());
         if index_infos.is_empty() {
@@ -1083,7 +1091,7 @@ impl Checker {
     fn check_class_or_interface_for_duplicate_index_signatures(&mut self, node: P<Node>) {
         // Only check the type once
         let symbol = self.get_symbol_of_declaration(node).unwrap();
-        let links = self.declared_type_links.get(symbol);
+        let links = self.declared_type_links.get_in(self.cx, symbol);
         if !links.index_signatures_checked.get() {
             links.index_signatures_checked.set(true);
             self.check_type_for_duplicate_index_signatures(node);
@@ -1101,7 +1109,7 @@ impl Checker {
             return;
         };
         // Go iterates a map here (random order); an insertion-ordered map keeps diagnostics deterministic.
-        let mut index_signature_map: collections::OrderedMap<P<Type>, Vec<P<Node>>> =
+        let mut index_signature_map: collections::OrderedMap<Ptr<'c, TypeIn<'c>>, Vec<P<Node>>> =
             tsrs_core::collections::OrderedMap::default();
         let declarations = index_symbol.declarations();
         for &declaration in declarations {
@@ -1180,7 +1188,7 @@ impl Checker {
     pub(crate) fn is_property_initialized_in_static_blocks(
         &mut self,
         prop_name: P<Node>,
-        prop_type: P<Type>,
+        prop_type: Ptr<'c, TypeIn<'c>>,
         static_blocks: &[P<Node>],
         start_pos: TextPos,
         end_pos: TextPos,
@@ -1224,7 +1232,7 @@ impl Checker {
     fn is_property_initialized_in_constructor(
         &mut self,
         prop_name: P<Node>,
-        prop_type: P<Type>,
+        prop_type: Ptr<'c, TypeIn<'c>>,
         constructor: P<Node>,
     ) -> bool {
         let reference = if is_computed_property_name(prop_name) {
@@ -1322,7 +1330,7 @@ impl Checker {
     // TS2320 and TS2430 are anchored to the first interface declaration in both modes.
     fn is_interface_check_site(&mut self, symbol: P<Symbol>, node: P<Node>) -> bool {
         if tsrs_core::compat::go_compatible_history() {
-            let links = self.declared_type_links.get(symbol);
+            let links = self.declared_type_links.get_in(self.cx, symbol);
             if links.interface_checked.get() {
                 return false;
             }
@@ -1341,19 +1349,19 @@ impl Checker {
     // checker.go:5127
     fn check_inherited_properties_are_identical(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         type_node: Option<P<Node>>,
     ) -> bool {
         let base_types = self.get_base_types(t);
         if base_types.len() < 2 {
             return true;
         }
-        let mut seen: FxHashMap<&'static str, InheritanceInfo> = FxHashMap::default();
+        let mut seen: FxHashMap<&'static str, InheritanceInfoIn<'c>> = FxHashMap::default();
         let declared_members = self.resolve_declared_members(t).declared_members.get();
         if let Some(declared_members) = declared_members {
             seen.extend(declared_members.entries().into_iter().filter_map(|(id, p)| {
                 if self.is_named_member(p, id) {
-                    Some((p.name(), InheritanceInfo { prop: p, containing_type: t }))
+                    Some((p.name(), InheritanceInfoIn { prop: p, containing_type: t }))
                 } else {
                     None
                 }
@@ -1370,10 +1378,10 @@ impl Checker {
             for &prop in properties {
                 match seen.entry(prop.name()) {
                     Entry::Vacant(entry) => {
-                        entry.insert(InheritanceInfo { prop, containing_type: base });
+                        entry.insert(InheritanceInfoIn { prop, containing_type: base });
                     }
                     Entry::Occupied(entry) => {
-                        let InheritanceInfo {
+                        let InheritanceInfoIn {
                             prop: existing_prop,
                             containing_type: existing_containing_type,
                         } = *entry.get();
@@ -1402,7 +1410,7 @@ impl Checker {
         self.compare_properties(
             source_prop,
             target_prop,
-            super::checker::Checker::compare_types_identical,
+            super::checker::CheckerIn::compare_types_identical,
         ) != Ternary::FALSE
     }
 
@@ -1429,7 +1437,7 @@ impl Checker {
         //
         // Only perform this check once per symbol
         let enum_symbol = self.get_symbol_of_declaration(node).unwrap();
-        let links = self.declared_type_links.get(enum_symbol);
+        let links = self.declared_type_links.get_in(self.cx, enum_symbol);
         if !links.enum_checked.get() {
             links.enum_checked.set(true);
             let declarations = enum_symbol.declarations();
@@ -1643,7 +1651,7 @@ impl Checker {
     fn get_type_of_module_declaration_import_attributes(
         &mut self,
         attributes: Option<P<Node>>,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let Some(attributes) = attributes else {
             return self.empty_object_type;
         };
@@ -1651,7 +1659,10 @@ impl Checker {
     }
 
     // checker.go:5337
-    pub(crate) fn get_type_of_module_import_attributes(&mut self, symbol: P<Symbol>) -> P<Type> {
+    pub(crate) fn get_type_of_module_import_attributes(
+        &mut self,
+        symbol: P<Symbol>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if let Some(&t) = self.module_import_attributes_types.get(&symbol) {
             return t;
         }
@@ -1693,7 +1704,7 @@ fn get_first_non_ambient_class_or_function_declaration(symbol: P<Symbol>) -> Opt
     None
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     // checker.go:5366
     pub(crate) fn get_isolated_modules_like_flag_name(&self) -> String {
         if self.compiler_options.verbatim_module_syntax.is_true() {
@@ -1944,7 +1955,7 @@ fn has_type_json_import_attribute(node: P<Node>) -> bool {
     })
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:5537
     pub(crate) fn check_import_attributes(&mut self, declaration: P<Node>) {
         let Some(node) = get_import_attributes(declaration) else {
@@ -1990,7 +2001,7 @@ impl Checker {
     pub(crate) fn get_type_from_import_attributes(
         &mut self,
         node: Option<P<Node>>,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let node = node?;
         if is_import_attributes(node) {
             return Some(self.check_import_attributes_expression(node));
@@ -1999,8 +2010,11 @@ impl Checker {
     }
 
     // checker.go:5579
-    pub(crate) fn check_import_attributes_expression(&mut self, node: P<Node>) -> P<Type> {
-        let links = self.type_node_links.get(node);
+    pub(crate) fn check_import_attributes_expression(
+        &mut self,
+        node: P<Node>,
+    ) -> Ptr<'c, TypeIn<'c>> {
+        let links = self.type_node_links.get_in(self.cx, node);
         if links.resolved_type.get().is_none() {
             let symbol =
                 self.new_symbol(SymbolFlags::ObjectLiteral, INTERNAL_SYMBOL_NAME_IMPORT_ATTRIBUTES);
@@ -2011,7 +2025,10 @@ impl Checker {
                 let value_type =
                     self.check_expression_cached(attribute.as_import_attribute().value);
                 let resolved_type = self.get_regular_type_of_literal_type(value_type);
-                self.value_symbol_links.get(member).resolved_type.set(Some(resolved_type));
+                self.value_symbol_links
+                    .get_in(self.cx, member)
+                    .resolved_type
+                    .set(Some(resolved_type));
                 members.set(member.name(), member);
             }
             let t = self.new_anonymous_type(Some(symbol), Some(members), &[], &[], &[]);
@@ -2029,7 +2046,7 @@ impl Checker {
     pub(crate) fn get_import_attributes_type_for_module_specifier(
         &mut self,
         module_specifier: P<Node>,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let parent = module_specifier.parent().unwrap();
         if is_import_declaration_or_js_import_declaration(parent) || is_export_declaration(parent) {
             return self.get_type_from_import_attributes(get_import_attributes(parent));
@@ -2287,7 +2304,7 @@ pub(crate) fn is_contained_by_namespace(node: P<Node>) -> bool {
     is_module_declaration(container) && !is_ambient_module(container)
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     // checker.go:5748
     pub(crate) fn check_export_assignment(&mut self, node: P<Node>) {
         let is_export_equals = node.as_export_assignment().is_export_equals;
@@ -2503,11 +2520,11 @@ pub(crate) fn get_verbatim_module_syntax_error_message(node: P<Node>) -> &'stati
     &diagnostics::ECMA_SCRIPT_IMPORTS_AND_EXPORTS_CANNOT_BE_WRITTEN_IN_A_COMMON_JS_FILE_UNDER_VERBATIM_MODULE_SYNTAX_ADJUST_THE_TYPE_FIELD_IN_THE_NEAREST_PACKAGE_JSON_TO_MAKE_THIS_FILE_AN_ECMA_SCRIPT_MODULE_OR_ADJUST_YOUR_VERBATIM_MODULE_SYNTAX_MODULE_AND_MODULE_RESOLUTION_SETTINGS_IN_TYPE_SCRIPT
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     // checker.go:5858
     pub(crate) fn check_external_module_exports(&mut self, node: P<Node>) {
         let module_symbol = self.get_symbol_of_declaration(node).unwrap();
-        let links = self.module_symbol_links.get(module_symbol);
+        let links = self.module_symbol_links.get_in(self.cx, module_symbol);
         if !links.exports_checked.get() {
             let export_equals_symbol =
                 module_symbol.exports().and_then(|e| e.lookup(INTERNAL_SYMBOL_NAME_EXPORT_EQUALS));
@@ -2609,7 +2626,7 @@ fn is_not_overload(node: P<Node>) -> bool {
     !is_function_declaration(node) && !is_method_declaration(node) || node.body().is_some()
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:5925
     pub(crate) fn check_missing_declaration(&mut self, node: P<Node>) {
         self.check_decorators(node);
@@ -2957,9 +2974,9 @@ impl Checker {
     fn error_next_variable_or_property_declaration_must_have_same_type(
         &mut self,
         first_declaration: Option<P<Node>>,
-        first_type: P<Type>,
+        first_type: Ptr<'c, TypeIn<'c>>,
         next_declaration: P<Node>,
-        next_type: P<Type>,
+        next_type: Ptr<'c, TypeIn<'c>>,
     ) {
         let next_declaration_name = get_name_of_declaration(next_declaration);
         let message = if is_property_declaration(next_declaration)
@@ -3176,10 +3193,10 @@ impl Checker {
     pub(crate) fn check_iterated_type_or_element_type(
         &mut self,
         use_: IterationUse,
-        input_type: P<Type>,
-        sent_type: P<Type>,
+        input_type: Ptr<'c, TypeIn<'c>>,
+        sent_type: Ptr<'c, TypeIn<'c>>,
         error_node: Option<P<Node>>,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         if is_type_any(Some(input_type)) {
             return input_type;
         }
@@ -3196,11 +3213,11 @@ impl Checker {
     pub(crate) fn get_iterated_type_or_element_type(
         &mut self,
         use_: IterationUse,
-        input_type: P<Type>,
-        sent_type: P<Type>,
+        input_type: Ptr<'c, TypeIn<'c>>,
+        sent_type: Ptr<'c, TypeIn<'c>>,
         error_node: Option<P<Node>>,
         check_assignability: bool,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let allow_async_iterables = use_.intersects(IterationUse::AllowsAsyncIterablesFlag);
         if input_type == self.never_type {
             if let Some(error_node) = error_node {
@@ -3251,7 +3268,7 @@ impl Checker {
                 // After we remove all types that are StringLike, we will know if there was a string constituent
                 // based on whether the result of filter is a new array.
                 let array_types = input_type.types();
-                let filtered_types: Vec<P<Type>> = array_types
+                let filtered_types: Vec<Ptr<'c, TypeIn<'c>>> = array_types
                     .iter()
                     .copied()
                     .filter(|t| !t.flags().intersects(TypeFlags::StringLike))
@@ -3260,7 +3277,7 @@ impl Checker {
                     array_type = self.get_union_type_ex(
                         &filtered_types,
                         UnionReduction::Subtype,
-                        AliasArg::None,
+                        AliasArgIn::None,
                         None,
                     );
                 }
@@ -3324,7 +3341,7 @@ impl Checker {
                 return Some(self.get_union_type_ex(
                     &types,
                     UnionReduction::Subtype,
-                    AliasArg::None,
+                    AliasArgIn::None,
                     None,
                 ));
             }
@@ -3332,7 +3349,7 @@ impl Checker {
             return Some(self.get_union_type_ex(
                 &types,
                 UnionReduction::Subtype,
-                AliasArg::None,
+                AliasArgIn::None,
                 None,
             ));
         }
@@ -3349,9 +3366,9 @@ impl Checker {
     pub(crate) fn get_iteration_type_of_generator_function_return_type(
         &mut self,
         type_kind: IterationTypeKind,
-        return_type: P<Type>,
+        return_type: Ptr<'c, TypeIn<'c>>,
         is_async_generator: bool,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if is_type_any(Some(return_type)) {
             return None;
         }
@@ -3363,11 +3380,11 @@ impl Checker {
     // checker.go:6394
     pub(crate) fn get_iteration_types_of_generator_function_return_type(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         is_async_generator: bool,
-    ) -> IterationTypes {
+    ) -> IterationTypesIn<'c> {
         if is_type_any(Some(t)) {
-            return IterationTypes {
+            return IterationTypesIn {
                 yield_type: Some(self.any_type),
                 return_type: Some(self.any_type),
                 next_type: Some(self.any_type),
@@ -3399,9 +3416,9 @@ impl Checker {
         &mut self,
         use_: IterationUse,
         type_kind: IterationTypeKind,
-        input_type: P<Type>,
+        input_type: Ptr<'c, TypeIn<'c>>,
         error_node: Option<P<Node>>,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if is_type_any(Some(input_type)) {
             return None;
         }
@@ -3431,13 +3448,13 @@ impl Checker {
     // checker.go:6435
     pub(crate) fn get_iteration_types_of_iterable(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         use_: IterationUse,
         error_node: Option<P<Node>>,
-    ) -> IterationTypes {
+    ) -> IterationTypesIn<'c> {
         let t = self.get_reduced_type(t);
         if is_type_any(Some(t)) {
-            return IterationTypes {
+            return IterationTypesIn {
                 yield_type: Some(self.any_type),
                 return_type: Some(self.any_type),
                 next_type: Some(self.any_type),
@@ -3467,13 +3484,14 @@ impl Checker {
     )]
     fn get_iteration_types_of_iterable_worker(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         use_: IterationUse,
         error_node: Option<P<Node>>,
         no_cache: bool,
-    ) -> IterationTypes {
+    ) -> IterationTypesIn<'c> {
         if t.flags().intersects(TypeFlags::Union) {
-            let mut all_iteration_types: Vec<IterationTypes> = Vec::with_capacity(t.types().len());
+            let mut all_iteration_types: Vec<IterationTypesIn<'c>> =
+                Vec::with_capacity(t.types().len());
             all_iteration_types = match t.types().iter().try_fold(
                 all_iteration_types,
                 |mut all_iteration_types, &constituent| {
@@ -3493,7 +3511,7 @@ impl Checker {
                                 );
                             });
                         }
-                        return std::ops::ControlFlow::Break(IterationTypes::default());
+                        return std::ops::ControlFlow::Break(IterationTypesIn::default());
                     }
                     all_iteration_types.push(iteration_types);
 
@@ -3563,6 +3581,6 @@ impl Checker {
                 }
             });
         }
-        IterationTypes::default()
+        IterationTypesIn::default()
     }
 }
