@@ -1,5 +1,5 @@
 use crate::*;
-use tsrs_core::{PChunk, PKey};
+use tsrs_core::{AllocCx, PChunkIn, PKey};
 
 /// Go `core.LinkStore` keyed by node or symbol identity.
 ///
@@ -13,17 +13,18 @@ use tsrs_core::{PChunk, PKey};
 /// the values live in fixed-size arena chunks in first-access order (stable addresses, as before). 5.1M links
 /// in 26 stores on the private monorepo single.
 ///
-/// Stable addresses: a chunk is never reallocated, freed or recycled, so a `P<V>` handed out stays valid for
+/// Stable addresses: a chunk is never reallocated, freed or recycled, so a `Ptr<'c, V>` handed out stays valid for
 /// the store's lifetime. Callers rely on it: they keep links across accesses that create others, and
 /// `run_without_resolved_signature_caching` keeps them in a vector across a nested check.
-pub struct LinkStore<K: 'static, V: 'static> {
+pub struct LinkStoreIn<'c, K: 'c, V: 'c> {
     slots: hashbrown::HashTable<LinkSlot>,
-    chunks: Vec<PChunk<V, LINK_CHUNK>>,
+    chunks: Vec<PChunkIn<'c, V, LINK_CHUNK>>,
     len: u32,
-    key: std::marker::PhantomData<P<K>>,
+    key: std::marker::PhantomData<Ptr<'c, K>>,
     /// Shared graph: the frozen seed's store, read through; a record is copied on first `get`.
-    parent: Option<&'static LinkStore<K, V>>,
+    parent: Option<&'c LinkStoreIn<'c, K, V>>,
 }
+pub type LinkStore<K, V> = LinkStoreIn<'static, K, V>;
 
 #[repr(C, packed(4))]
 #[derive(Clone, Copy)]
@@ -43,9 +44,9 @@ const _: () = assert!(std::mem::size_of::<LinkSlot>() == 8);
 const LINK_CHUNK_SHIFT: u32 = 6;
 const LINK_CHUNK: usize = 1 << LINK_CHUNK_SHIFT;
 
-impl<K: 'static, V: 'static> Default for LinkStore<K, V> {
+impl<'c, K: 'c, V: 'c> Default for LinkStoreIn<'c, K, V> {
     fn default() -> Self {
-        LinkStore {
+        LinkStoreIn {
             slots: hashbrown::HashTable::new(),
             chunks: Vec::new(),
             len: 0,
@@ -55,7 +56,7 @@ impl<K: 'static, V: 'static> Default for LinkStore<K, V> {
     }
 }
 
-impl<K: 'static, V: 'static> LinkStore<K, V> {
+impl<'c, K: 'c, V: 'c> LinkStoreIn<'c, K, V> {
     #[inline]
     fn hash(key: PKey) -> u64 {
         use std::hash::BuildHasher;
@@ -63,12 +64,12 @@ impl<K: 'static, V: 'static> LinkStore<K, V> {
     }
 
     #[inline]
-    fn address(key: P<K>) -> PKey {
+    fn address(key: Ptr<'c, K>) -> PKey {
         key.key()
     }
 
     #[inline]
-    fn at(&self, index: u32) -> P<V> {
+    fn at(&self, index: u32) -> Ptr<'c, V> {
         debug_assert!(index < self.len);
         #[expect(
             clippy::disallowed_methods,
@@ -80,7 +81,7 @@ impl<K: 'static, V: 'static> LinkStore<K, V> {
     }
 
     #[inline]
-    fn index(&self, key: P<K>) -> Option<u32> {
+    fn index(&self, key: Ptr<'c, K>) -> Option<u32> {
         self.index_by_pkey(Self::address(key))
     }
 
@@ -90,7 +91,7 @@ impl<K: 'static, V: 'static> LinkStore<K, V> {
     }
 
     #[inline]
-    pub(crate) fn try_get(&self, key: P<K>) -> Option<P<V>> {
+    pub(crate) fn try_get(&self, key: Ptr<'c, K>) -> Option<Ptr<'c, V>> {
         match self.index(key) {
             Some(index) => Some(self.at(index)),
             None => self.parent.filter(|_| tsrs_core::sharedgraph::COMPILED_IN)?.try_get(key),
@@ -98,7 +99,7 @@ impl<K: 'static, V: 'static> LinkStore<K, V> {
     }
 
     #[inline]
-    pub(crate) fn has(&self, key: P<K>) -> bool {
+    pub(crate) fn has(&self, key: Ptr<'c, K>) -> bool {
         self.index(key).is_some()
             || self
                 .parent
@@ -108,8 +109,8 @@ impl<K: 'static, V: 'static> LinkStore<K, V> {
 
     /// Shared graph: an empty store that reads through to `self` (frozen).
     #[must_use]
-    pub(crate) fn fork(&'static self) -> Self {
-        LinkStore {
+    pub(crate) fn fork(&'c self) -> Self {
+        LinkStoreIn {
             slots: hashbrown::HashTable::new(),
             chunks: Vec::new(),
             len: 0,
@@ -119,29 +120,33 @@ impl<K: 'static, V: 'static> LinkStore<K, V> {
     }
 }
 
-impl<K: 'static, V: Default + LinkCopy + 'static> LinkStore<K, V> {
+impl<'c, K: 'c, V: Default + LinkCopy + 'c> LinkStoreIn<'c, K, V> {
     /// Returns the links for `key`, creating them on first use. A hit is a probe and no call (so no saved
     /// registers where this is inlined); the first access probes again in `create`.
     #[inline]
     #[cfg_attr(feature = "site-counts", track_caller)]
-    pub fn get(&mut self, key: impl Into<Option<P<K>>>) -> P<V> {
+    pub fn get_in(
+        &mut self,
+        cx: impl AllocCx<'c>,
+        key: impl Into<Option<Ptr<'c, K>>>,
+    ) -> Ptr<'c, V> {
         // Go pointer keys may be nil; zero is never an arena handle or address.
         let key = key.into().map_or(0, Self::address);
         match self.index_by_pkey(key) {
             Some(index) => self.at(index),
-            None => self.create(key),
+            None => self.create(cx, key),
         }
     }
 
     /// `get` of a key without links.
     #[cfg_attr(feature = "site-counts", track_caller)]
     #[inline(never)]
-    fn create(&mut self, key: PKey) -> P<V> {
+    fn create(&mut self, cx: impl AllocCx<'c>, key: PKey) -> Ptr<'c, V> {
         crate::sitecount::hit("links", std::any::type_name::<V>());
         let index = self.len;
         // The chunk first: `V::default` may unwind, and a published key must have its slot.
         if (index as usize).is_multiple_of(LINK_CHUNK) {
-            self.chunks.push(PChunk::new_default());
+            self.chunks.push(PChunkIn::new_default_in(cx));
         }
         self.slots
             .insert_unique(Self::hash(key), LinkSlot { key, index }, |slot| Self::hash(slot.key));
@@ -216,20 +221,21 @@ pub trait KeyedLinks {
 /// value's key once.
 ///
 /// Stable addresses: as `LinkStore`, the values sit in arena chunks that are never reallocated, freed or
-/// recycled, so a `P<V>` stays valid for the store's lifetime while the table of indexes grows and rehashes
+/// recycled, so a `Ptr<'c, V>` stays valid for the store's lifetime while the table of indexes grows and rehashes
 /// around it.
-pub struct KeyedLinkStore<K: 'static, V: 'static> {
+pub struct KeyedLinkStoreIn<'c, K: 'c, V: 'c> {
     slots: hashbrown::HashTable<u32>, // the value's position in `chunks`
-    chunks: Vec<PChunk<V, LINK_CHUNK>>,
+    chunks: Vec<PChunkIn<'c, V, LINK_CHUNK>>,
     len: u32,
-    key: std::marker::PhantomData<P<K>>,
+    key: std::marker::PhantomData<Ptr<'c, K>>,
     /// Shared graph: as `LinkStore::parent`.
-    parent: Option<&'static KeyedLinkStore<K, V>>,
+    parent: Option<&'c KeyedLinkStoreIn<'c, K, V>>,
 }
+pub type KeyedLinkStore<K, V> = KeyedLinkStoreIn<'static, K, V>;
 
-impl<K: 'static, V: 'static> Default for KeyedLinkStore<K, V> {
+impl<'c, K: 'c, V: 'c> Default for KeyedLinkStoreIn<'c, K, V> {
     fn default() -> Self {
-        KeyedLinkStore {
+        KeyedLinkStoreIn {
             slots: hashbrown::HashTable::new(),
             chunks: Vec::new(),
             len: 0,
@@ -242,7 +248,7 @@ impl<K: 'static, V: 'static> Default for KeyedLinkStore<K, V> {
 /// The value at `index` of a store's chunks (`LinkStore::at`, as a function so that a probe closure can borrow the
 /// chunks while the table is borrowed mutably).
 #[inline]
-fn keyed_at<V>(chunks: &[PChunk<V, LINK_CHUNK>], index: u32) -> P<V> {
+fn keyed_at<'c, V>(chunks: &[PChunkIn<'c, V, LINK_CHUNK>], index: u32) -> Ptr<'c, V> {
     #[expect(
         clippy::disallowed_methods,
         reason = "measured with the other link-store lookups (see LinkStore::at)"
@@ -252,7 +258,7 @@ fn keyed_at<V>(chunks: &[PChunk<V, LINK_CHUNK>], index: u32) -> P<V> {
     chunk.get(index as usize)
 }
 
-impl<K: 'static, V: KeyedLinks + 'static> KeyedLinkStore<K, V> {
+impl<'c, K: 'c, V: KeyedLinks + 'c> KeyedLinkStoreIn<'c, K, V> {
     #[inline]
     fn hash(key: PKey) -> u64 {
         use std::hash::BuildHasher;
@@ -260,12 +266,12 @@ impl<K: 'static, V: KeyedLinks + 'static> KeyedLinkStore<K, V> {
     }
 
     #[inline]
-    pub fn try_get(&self, key: P<K>) -> Option<P<V>> {
+    pub fn try_get(&self, key: Ptr<'c, K>) -> Option<Ptr<'c, V>> {
         self.try_get_pkey(key.key())
     }
 
     #[inline]
-    fn try_get_pkey(&self, key: PKey) -> Option<P<V>> {
+    fn try_get_pkey(&self, key: PKey) -> Option<Ptr<'c, V>> {
         let chunks = &self.chunks;
         match self
             .slots
@@ -278,32 +284,32 @@ impl<K: 'static, V: KeyedLinks + 'static> KeyedLinkStore<K, V> {
     }
 
     #[inline]
-    pub fn has(&self, key: P<K>) -> bool {
+    pub fn has(&self, key: Ptr<'c, K>) -> bool {
         self.try_get(key).is_some()
     }
 }
 
-impl<K: 'static, V: KeyedLinks + Default + LinkCopy + 'static> KeyedLinkStore<K, V> {
+impl<'c, K: 'c, V: KeyedLinks + Default + LinkCopy + 'c> KeyedLinkStoreIn<'c, K, V> {
     /// Returns the links for `key`, creating them on first use.
     #[inline]
     #[cfg_attr(feature = "site-counts", track_caller)]
-    pub fn get(&mut self, key: P<K>) -> P<V> {
+    pub fn get_in(&mut self, cx: impl AllocCx<'c>, key: Ptr<'c, K>) -> Ptr<'c, V> {
         let key = key.key();
         let chunks = &self.chunks;
         match self.slots.find(Self::hash(key), |&i| keyed_at(chunks, i).link_key().get() == key) {
             Some(&index) => keyed_at(chunks, index),
-            None => self.create(key),
+            None => self.create(cx, key),
         }
     }
 
     /// `get` of a key without links (see `LinkStore::create`).
     #[cfg_attr(feature = "site-counts", track_caller)]
     #[inline(never)]
-    fn create(&mut self, key: PKey) -> P<V> {
+    fn create(&mut self, cx: impl AllocCx<'c>, key: PKey) -> Ptr<'c, V> {
         crate::sitecount::hit("links", std::any::type_name::<V>());
         let index = self.len;
         if (index as usize).is_multiple_of(LINK_CHUNK) {
-            self.chunks.push(PChunk::new_default());
+            self.chunks.push(PChunkIn::new_default_in(cx));
         }
         self.len += 1;
         let value = keyed_at(&self.chunks, index);
@@ -340,7 +346,7 @@ pub struct SymbolReferenceLinkStore {
 impl SymbolReferenceLinkStore {
     /// Shared graph: a copy (the slots are heap data of the frozen seed checker).
     #[must_use]
-    pub(crate) fn fork(&'static self) -> Self {
+    pub(crate) fn fork(&self) -> Self {
         SymbolReferenceLinkStore { slots: self.slots.clone() }
     }
 }
@@ -396,7 +402,7 @@ impl SymbolReferenceLinkStore {
 /// per id (the slot's offset from the group's first slot, 0 = no links), found through a vector indexed by
 /// group number (one `Option<P<IdGroup>>` per group of the id space below the highest id seen). The groups
 /// and the values live in the arena (the values in fixed-size chunks, in first-access order). Stable
-/// addresses: chunks are never reallocated, freed or recycled, so a `P<V>` stays valid for the store's
+/// addresses: chunks are never reallocated, freed or recycled, so a `Ptr<'c, V>` stays valid for the store's
 /// lifetime (`value_symbol_links` callers keep links across other accesses).
 ///
 /// Node and symbol ids come from process-wide counters in per-thread blocks of 1,024, so with several
@@ -406,14 +412,15 @@ impl SymbolReferenceLinkStore {
 /// checkers, and the ids-to-slots tables took 3.3 MB per checker (notes/mem-64.md). A group whose offsets
 /// outgrow 16 bits (a link made more than 65,535 links after the group's first) gets a 4-byte-per-id dense
 /// form, as the narrow pages did.
-pub struct IdLinkStore<V: 'static> {
-    pub index: Vec<Option<P<IdGroup>>>,
+pub struct IdLinkStoreIn<'c, V: 'c> {
+    pub index: Vec<Option<Ptr<'c, IdGroup>>>,
     wide_slots: FxHashMap<u64, u32>, // ids >= 2^32 (long-running processes such as the test runner)
-    chunks: Vec<PChunk<V, ID_LINK_CHUNK>>,
+    chunks: Vec<PChunkIn<'c, V, ID_LINK_CHUNK>>,
     len: u32,
     /// Shared graph: as `LinkStore::parent`.
-    parent: Option<&'static IdLinkStore<V>>,
+    parent: Option<&'c IdLinkStoreIn<'c, V>>,
 }
+pub type IdLinkStore<V> = IdLinkStoreIn<'static, V>;
 
 /// Slots as `slot - before` (0 = no links); `before` is one less than the first slot the group got (wrapping; slots
 /// only grow). When an offset does not fit, `dense` points at the 4-byte form (`slot + 1`, 0 = no links), which is
@@ -449,9 +456,9 @@ const ID_LINK_CHUNK: usize = 1 << ID_LINK_CHUNK_SHIFT;
 const ID_GROUP_SHIFT: u32 = 7;
 const ID_GROUP: usize = 1 << ID_GROUP_SHIFT;
 
-impl<V: 'static> Default for IdLinkStore<V> {
+impl<'c, V: 'c> Default for IdLinkStoreIn<'c, V> {
     fn default() -> Self {
-        IdLinkStore {
+        IdLinkStoreIn {
             index: Vec::new(),
             wide_slots: FxHashMap::default(),
             chunks: Vec::new(),
@@ -461,9 +468,9 @@ impl<V: 'static> Default for IdLinkStore<V> {
     }
 }
 
-impl<V: 'static> IdLinkStore<V> {
+impl<'c, V: 'c> IdLinkStoreIn<'c, V> {
     #[inline]
-    fn at(&self, slot: u32) -> P<V> {
+    fn at(&self, slot: u32) -> Ptr<'c, V> {
         debug_assert!(slot < self.len);
         #[expect(
             clippy::disallowed_methods,
@@ -511,7 +518,7 @@ impl<V: 'static> IdLinkStore<V> {
     }
 
     #[inline]
-    pub fn try_get(&self, id: u64) -> Option<P<V>> {
+    pub fn try_get(&self, id: u64) -> Option<Ptr<'c, V>> {
         match self.slot(id) {
             Some(slot) => Some(self.at(slot)),
             None => self.parent.filter(|_| tsrs_core::sharedgraph::COMPILED_IN)?.try_get(id),
@@ -529,8 +536,8 @@ impl<V: 'static> IdLinkStore<V> {
 
     /// Shared graph: an empty store that reads through to `self` (frozen).
     #[must_use]
-    fn fork(&'static self) -> Self {
-        IdLinkStore {
+    fn fork(&'c self) -> Self {
+        IdLinkStoreIn {
             index: Vec::new(),
             wide_slots: FxHashMap::default(),
             chunks: Vec::new(),
@@ -540,23 +547,23 @@ impl<V: 'static> IdLinkStore<V> {
     }
 }
 
-impl<V: Default + LinkCopy + 'static> IdLinkStore<V> {
+impl<'c, V: Default + LinkCopy + 'c> IdLinkStoreIn<'c, V> {
     #[inline]
     #[cfg_attr(feature = "site-counts", track_caller)]
-    pub fn get(&mut self, id: u64) -> P<V> {
+    pub fn get_in(&mut self, cx: impl AllocCx<'c>, id: u64) -> Ptr<'c, V> {
         if let Some(slot) = self.slot(id) {
             return self.at(slot);
         }
-        self.create(id)
+        self.create(cx, id)
     }
 
     #[inline(never)]
     #[cfg_attr(feature = "site-counts", track_caller)]
-    fn create(&mut self, id: u64) -> P<V> {
+    fn create(&mut self, cx: impl AllocCx<'c>, id: u64) -> Ptr<'c, V> {
         crate::sitecount::hit("links", std::any::type_name::<V>());
         let slot = self.len;
         if (slot as usize).is_multiple_of(ID_LINK_CHUNK) {
-            self.chunks.push(PChunk::new_default());
+            self.chunks.push(PChunkIn::new_default_in(cx));
         }
         self.len += 1;
         if u32::try_from(id).is_ok() {
@@ -572,7 +579,7 @@ impl<V: Default + LinkCopy + 'static> IdLinkStore<V> {
             }
             let i = id as usize & (ID_GROUP - 1);
             let group = *self.index[group_index].get_or_insert_with(|| {
-                P::new(IdGroup {
+                Ptr::new_current(IdGroup {
                     before: slot.wrapping_sub(1),
                     dense: Cell::new(None),
                     slots: [const { Cell::new(0) }; ID_GROUP],
@@ -591,7 +598,7 @@ impl<V: Default + LinkCopy + 'static> IdLinkStore<V> {
                             })
                         });
                         dense[i].set(slot + 1);
-                        group.dense.set(Some(P::new(dense)));
+                        group.dense.set(Some(Ptr::new_current(dense)));
                     }
                 }
             }
@@ -620,18 +627,19 @@ impl<V: Default + LinkCopy + 'static> IdLinkStore<V> {
 /// Stable addresses: groups and tables are arena objects that are never freed, moved or recycled (like
 /// `IdLinkStore`'s groups and chunks), so a value handed out stays where it is for the store's lifetime.
 /// Callers keep the reference across later accesses that create other links (`get_resolved_symbol` holds it
-/// across `resolve_name`). Values are handed out as `&'static V`, not `P<V>`: a cell of a 4-byte value is
+/// across `resolve_name`). Values are handed out as `&'c V`, not `Ptr<'c, V>`: a cell of a 4-byte value is
 /// 4-aligned, and a `P` handle names 8-byte units.
 ///
 /// Unlike `IdLinkStore`, the store cannot tell an id whose links were never created from one whose links are
 /// unset: both read as `V::default()`. That is the same answer for every reader of a value whose fields are
 /// all unset by default (`SymbolNodeLinks`).
-pub struct InlineIdStore<V: 'static> {
-    blocks: Vec<Option<P<InlineBlock<V>>>>,
-    wide: FxHashMap<u64, P<V>>, // ids >= 2^32 (long-running processes such as the test runner)
+pub struct InlineIdStoreIn<'c, V: 'c> {
+    blocks: Vec<Option<Ptr<'c, InlineBlock<'c, V>>>>,
+    wide: FxHashMap<u64, Ptr<'c, V>>, // ids >= 2^32 (long-running processes such as the test runner)
     /// Shared graph: the frozen seed's store; a new group starts as a copy of the parent's group.
-    parent: Option<&'static InlineIdStore<V>>,
+    parent: Option<&'c InlineIdStoreIn<'c, V>>,
 }
+pub type InlineIdStore<V> = InlineIdStoreIn<'static, V>;
 
 const INLINE_GROUP_SHIFT: u32 = 5;
 const INLINE_GROUP: usize = 1 << INLINE_GROUP_SHIFT;
@@ -640,17 +648,17 @@ const INLINE_BLOCK_SHIFT: u32 = 10;
 const INLINE_BLOCK_GROUPS: usize = 1 << (INLINE_BLOCK_SHIFT - INLINE_GROUP_SHIFT);
 
 type InlineGroup<V> = [V; INLINE_GROUP];
-type InlineBlock<V> = [Cell<Option<P<InlineGroup<V>>>>; INLINE_BLOCK_GROUPS];
+type InlineBlock<'c, V> = [Cell<Option<Ptr<'c, InlineGroup<V>>>>; INLINE_BLOCK_GROUPS];
 
-impl<V: 'static> Default for InlineIdStore<V> {
+impl<'c, V: 'c> Default for InlineIdStoreIn<'c, V> {
     fn default() -> Self {
-        InlineIdStore { blocks: Vec::new(), wide: FxHashMap::default(), parent: None }
+        InlineIdStoreIn { blocks: Vec::new(), wide: FxHashMap::default(), parent: None }
     }
 }
 
-impl<V: 'static> InlineIdStore<V> {
+impl<'c, V: 'c> InlineIdStoreIn<'c, V> {
     #[inline]
-    fn narrow(&self, id: u32) -> Option<&'static V> {
+    fn narrow(&self, id: u32) -> Option<&'c V> {
         let block = (*self.blocks.get((id >> INLINE_BLOCK_SHIFT) as usize)?)?;
         let group =
             block.get()[(id >> INLINE_GROUP_SHIFT) as usize & (INLINE_BLOCK_GROUPS - 1)].get()?;
@@ -658,7 +666,7 @@ impl<V: 'static> InlineIdStore<V> {
     }
 
     #[inline]
-    pub fn try_get(&self, id: u64) -> Option<&'static V> {
+    pub fn try_get(&self, id: u64) -> Option<&'c V> {
         let own = match u32::try_from(id) {
             Ok(id) => self.narrow(id),
             Err(_) => self.wide_get(id),
@@ -671,34 +679,34 @@ impl<V: 'static> InlineIdStore<V> {
 
     /// Shared graph: an empty store that reads through to `self` (frozen).
     #[must_use]
-    fn fork(&'static self) -> Self {
-        InlineIdStore { blocks: Vec::new(), wide: FxHashMap::default(), parent: Some(self) }
+    fn fork(&'c self) -> Self {
+        InlineIdStoreIn { blocks: Vec::new(), wide: FxHashMap::default(), parent: Some(self) }
     }
 
     // Out of line: keeps the hash lookup out of every inlined `try_get`.
     #[cold]
     #[inline(never)]
-    fn wide_get(&self, id: u64) -> Option<&'static V> {
+    fn wide_get(&self, id: u64) -> Option<&'c V> {
         self.wide.get(&id).map(|v| v.get())
     }
 }
 
-impl<V: Default + LinkCopy + 'static> InlineIdStore<V> {
+impl<'c, V: Default + LinkCopy + 'c> InlineIdStoreIn<'c, V> {
     #[inline]
     #[cfg_attr(feature = "site-counts", track_caller)]
-    pub fn get(&mut self, id: u64) -> &'static V {
+    pub fn get_in(&mut self, cx: impl AllocCx<'c>, id: u64) -> &'c V {
         if let Ok(narrow) = u32::try_from(id)
             && let Some(value) = self.narrow(narrow)
         {
             return value;
         }
-        self.create(id)
+        self.create(cx, id)
     }
 
     /// The value of an id whose group does not exist yet (or a wide id): allocates the block table and the group.
     #[inline(never)]
     #[cfg_attr(feature = "site-counts", track_caller)]
-    fn create(&mut self, id: u64) -> &'static V {
+    fn create(&mut self, cx: impl AllocCx<'c>, id: u64) -> &'c V {
         crate::sitecount::hit("links", std::any::type_name::<V>());
         let Ok(id) = u32::try_from(id) else {
             let parent = self.parent;
@@ -706,7 +714,7 @@ impl<V: Default + LinkCopy + 'static> InlineIdStore<V> {
                 .wide
                 .entry(id)
                 .or_insert_with(|| {
-                    let v = P::new(V::default());
+                    let v = cx.alloc(V::default());
                     if let Some(frozen) = parent
                         .filter(|_| tsrs_core::sharedgraph::COMPILED_IN)
                         .and_then(|p| p.wide_get(id))
@@ -727,17 +735,17 @@ impl<V: Default + LinkCopy + 'static> InlineIdStore<V> {
             }
             self.blocks.resize(need, None);
         }
-        let block =
-            *self.blocks[b].get_or_insert_with(|| P::new(std::array::from_fn(|_| Cell::new(None))));
+        let block = *self.blocks[b]
+            .get_or_insert_with(|| cx.alloc(std::array::from_fn(|_| Cell::new(None))));
         let cell = &block.get()[(id >> INLINE_GROUP_SHIFT) as usize & (INLINE_BLOCK_GROUPS - 1)];
         let group = if let Some(group) = cell.get() {
             group
         } else {
-            let group: P<InlineGroup<V>> = P::new(std::array::from_fn(|_| V::default()));
+            let group: Ptr<'c, InlineGroup<V>> = cx.alloc(std::array::from_fn(|_| V::default()));
             if let Some(p) = self.parent.filter(|_| tsrs_core::sharedgraph::COMPILED_IN) {
                 let first = id & !(INLINE_GROUP as u32 - 1);
                 if let Some(frozen) = p.narrow(first) {
-                    let frozen_group: &'static [V] = std::slice::from_ref(frozen);
+                    let frozen_group: &'c [V] = std::slice::from_ref(frozen);
                     // SAFETY: `frozen` is the first value of the parent's group array of INLINE_GROUP values.
                     let frozen_group =
                         unsafe { std::slice::from_raw_parts(frozen_group.as_ptr(), INLINE_GROUP) };
@@ -778,27 +786,28 @@ pub fn dense_link_key(id: u64) -> Option<u64> {
 /// High-range ids are normalized before indexing the dense `InlineIdStore`; an ordinary id assigned elsewhere
 /// uses a separate store so the two ranges cannot alias. Its one user, `symbol_node_links`, holds a 4-byte
 /// symbol handle per node.
-pub struct NodeLinkStore<V: 'static> {
+pub struct NodeLinkStoreIn<'c, V: 'c> {
     generator: ast::NodeIdGenerator,
-    block_store: InlineIdStore<V>,
-    ordinary_store: InlineIdStore<V>,
+    block_store: InlineIdStoreIn<'c, V>,
+    ordinary_store: InlineIdStoreIn<'c, V>,
 }
+pub type NodeLinkStore<V> = NodeLinkStoreIn<'static, V>;
 
-impl<V: 'static> Default for NodeLinkStore<V> {
+impl<'c, V: 'c> Default for NodeLinkStoreIn<'c, V> {
     fn default() -> Self {
-        NodeLinkStore {
+        NodeLinkStoreIn {
             generator: ast::NodeIdGenerator::default(),
-            block_store: InlineIdStore::default(),
-            ordinary_store: InlineIdStore::default(),
+            block_store: InlineIdStoreIn::default(),
+            ordinary_store: InlineIdStoreIn::default(),
         }
     }
 }
 
-impl<V: 'static> NodeLinkStore<V> {
+impl<'c, V: 'c> NodeLinkStoreIn<'c, V> {
     /// Shared graph: see `InlineIdStore::fork`.
     #[must_use]
-    pub(crate) fn fork(&'static self) -> Self {
-        NodeLinkStore {
+    pub(crate) fn fork(&'c self) -> Self {
+        NodeLinkStoreIn {
             generator: ast::NodeIdGenerator::default(),
             block_store: self.block_store.fork(),
             ordinary_store: self.ordinary_store.fork(),
@@ -806,25 +815,25 @@ impl<V: 'static> NodeLinkStore<V> {
     }
 }
 
-impl<V: Default + LinkCopy + 'static> NodeLinkStore<V> {
+impl<'c, V: Default + LinkCopy + 'c> NodeLinkStoreIn<'c, V> {
     /// The node's links, created on first use. The reference stays valid for the store's lifetime (`InlineIdStore`).
     #[inline]
     #[cfg_attr(feature = "site-counts", track_caller)]
-    pub fn get(&mut self, node: P<Node>) -> &'static V {
+    pub fn get_in(&mut self, cx: impl AllocCx<'c>, node: P<Node>) -> &'c V {
         let id = self.generator.get_node_id(node).0;
         if let Some(key) = dense_link_key(id) {
-            self.block_store.get(key)
+            self.block_store.get_in(cx, key)
         } else {
-            self.ordinary_store.get(id)
+            self.ordinary_store.get_in(cx, id)
         }
     }
 }
 
-impl<V: 'static> NodeLinkStore<V> {
+impl<'c, V: 'c> NodeLinkStoreIn<'c, V> {
     /// `None` if no id of the node's group of 32 has links yet; otherwise the node's value, unset if the node itself
     /// never had links (`InlineIdStore`). Assigns the node an id, as Go's `TryGet` does.
     #[inline]
-    pub(crate) fn try_get(&self, node: P<Node>) -> Option<&'static V> {
+    pub(crate) fn try_get(&self, node: P<Node>) -> Option<&'c V> {
         let id = self.generator.get_node_id(node).0;
         if let Some(key) = dense_link_key(id) {
             self.block_store.try_get(key)
@@ -835,7 +844,7 @@ impl<V: 'static> NodeLinkStore<V> {
 
     /// `try_get` that returns `None` for a node without an id instead of assigning one (no side effect).
     #[inline]
-    pub fn try_get_if_id_assigned(&self, node: P<Node>) -> Option<&'static V> {
+    pub fn try_get_if_id_assigned(&self, node: P<Node>) -> Option<&'c V> {
         let id = ast::get_assigned_node_id(node)?.0;
         let (store, key) = match dense_link_key(id) {
             Some(key) => (&self.block_store, key),
@@ -855,33 +864,38 @@ impl<V: 'static> NodeLinkStore<V> {
 /// map covers nodes assigned an id before this checker first sees them. Rust uses 32-id groups
 /// behind a second-level index: Go's 256-id pages increased multi-checker RSS on the public
 /// VS Code case because each checker sparsely touches blocks assigned by other checkers.
-pub struct NodeValueLinkStore<V: 'static> {
+pub struct NodeValueLinkStoreIn<'c, V: 'c> {
     generator: ast::NodeIdGenerator,
-    values: NodeValues<V>,
+    values: NodeValuesIn<'c, V>,
 }
+pub type NodeValueLinkStore<V> = NodeValueLinkStoreIn<'static, V>;
 
 // Forks need the frozen links, while each checker allocates ids from its own block.
-struct NodeValues<V: 'static> {
-    blocks: Vec<Option<P<NodeValueBlock<V>>>>,
-    ordinary: FxHashMap<u64, P<V>>,
-    parent: Option<&'static NodeValues<V>>,
+struct NodeValuesIn<'c, V: 'c> {
+    blocks: Vec<Option<Ptr<'c, NodeValueBlock<'c, V>>>>,
+    ordinary: FxHashMap<u64, Ptr<'c, V>>,
+    parent: Option<&'c NodeValuesIn<'c, V>>,
 }
 
-type NodeValueGroup<V> = [Cell<Option<P<V>>>; INLINE_GROUP];
-type NodeValueBlock<V> = [Cell<Option<P<NodeValueGroup<V>>>>; INLINE_BLOCK_GROUPS];
+type NodeValueGroup<'c, V> = [Cell<Option<Ptr<'c, V>>>; INLINE_GROUP];
+type NodeValueBlock<'c, V> = [Cell<Option<Ptr<'c, NodeValueGroup<'c, V>>>>; INLINE_BLOCK_GROUPS];
 
-impl<V: 'static> Default for NodeValueLinkStore<V> {
+impl<'c, V: 'c> Default for NodeValueLinkStoreIn<'c, V> {
     fn default() -> Self {
         Self {
             generator: ast::NodeIdGenerator::default(),
-            values: NodeValues { blocks: Vec::new(), ordinary: FxHashMap::default(), parent: None },
+            values: NodeValuesIn {
+                blocks: Vec::new(),
+                ordinary: FxHashMap::default(),
+                parent: None,
+            },
         }
     }
 }
 
-impl<V: 'static> NodeValues<V> {
+impl<'c, V: 'c> NodeValuesIn<'c, V> {
     #[inline]
-    fn local(&self, id: u64) -> Option<P<V>> {
+    fn local(&self, id: u64) -> Option<Ptr<'c, V>> {
         if let Some(key) = dense_link_key(id) {
             let block = (*self.blocks.get((key >> INLINE_BLOCK_SHIFT) as usize)?)?;
             let group =
@@ -893,15 +907,15 @@ impl<V: 'static> NodeValues<V> {
     }
 
     #[inline]
-    fn try_get_id(&self, id: u64) -> Option<P<V>> {
+    fn try_get_id(&self, id: u64) -> Option<Ptr<'c, V>> {
         self.local(id)
             .or_else(|| self.parent.filter(|_| tsrs_core::sharedgraph::COMPILED_IN)?.try_get_id(id))
     }
 }
 
-impl<V: 'static> NodeValueLinkStore<V> {
+impl<'c, V: 'c> NodeValueLinkStoreIn<'c, V> {
     #[inline]
-    pub fn try_get(&self, node: P<Node>) -> Option<P<V>> {
+    pub fn try_get(&self, node: P<Node>) -> Option<Ptr<'c, V>> {
         self.values.try_get_id(self.generator.get_node_id(node).0)
     }
 
@@ -912,26 +926,26 @@ impl<V: 'static> NodeValueLinkStore<V> {
 
     /// Shared graph: the fork reads the frozen store and copies a link on first mutation.
     #[must_use]
-    pub fn fork(&'static self) -> Self {
+    pub fn fork(&'c self) -> Self {
         let mut fork = Self::default();
         fork.values.parent = Some(&self.values);
         fork
     }
 }
 
-impl<V: Default + LinkCopy + 'static> NodeValueLinkStore<V> {
+impl<'c, V: Default + LinkCopy + 'c> NodeValueLinkStoreIn<'c, V> {
     #[inline]
     #[cfg_attr(feature = "site-counts", track_caller)]
-    pub fn get(&mut self, node: P<Node>) -> P<V> {
+    pub fn get_in(&mut self, cx: impl AllocCx<'c>, node: P<Node>) -> Ptr<'c, V> {
         let id = self.generator.get_node_id(node).0;
-        self.values.local(id).unwrap_or_else(|| self.create(id))
+        self.values.local(id).unwrap_or_else(|| self.create(cx, id))
     }
 
     #[inline(never)]
     #[cfg_attr(feature = "site-counts", track_caller)]
-    fn create(&mut self, id: u64) -> P<V> {
+    fn create(&mut self, cx: impl AllocCx<'c>, id: u64) -> Ptr<'c, V> {
         crate::sitecount::hit("links", std::any::type_name::<V>());
-        let value = P::new(V::default());
+        let value = cx.alloc(V::default());
         if let Some(frozen) = self
             .values
             .parent
@@ -946,12 +960,12 @@ impl<V: Default + LinkCopy + 'static> NodeValueLinkStore<V> {
                 self.values.blocks.resize(block_index + 1, None);
             }
             let block = *self.values.blocks[block_index]
-                .get_or_insert_with(|| P::new(std::array::from_fn(|_| Cell::new(None))));
+                .get_or_insert_with(|| cx.alloc(std::array::from_fn(|_| Cell::new(None))));
             let cell = &block[(key >> INLINE_GROUP_SHIFT) as usize & (INLINE_BLOCK_GROUPS - 1)];
             let group = if let Some(group) = cell.get() {
                 group
             } else {
-                let group = P::new(std::array::from_fn(|_| Cell::new(None)));
+                let group = cx.alloc(std::array::from_fn(|_| Cell::new(None)));
                 cell.set(Some(group));
                 group
             };
@@ -968,27 +982,28 @@ impl<V: Default + LinkCopy + 'static> NodeValueLinkStore<V> {
 /// Its reserved high ids are observable: unique-symbol internal names embed them, and the node builder counts
 /// their length toward truncation. Rust keeps the packed `IdLinkStore` layout for high and ordinary ids in
 /// separate stores to prevent collisions.
-pub struct SymbolArenaLinkStore<V: 'static> {
+pub struct SymbolArenaLinkStoreIn<'c, V: 'c> {
     generator: ast::SymbolIdGenerator,
-    pub block_store: IdLinkStore<V>, // public for the integration tests
-    ordinary_store: IdLinkStore<V>,
+    pub block_store: IdLinkStoreIn<'c, V>, // public for the integration tests
+    ordinary_store: IdLinkStoreIn<'c, V>,
 }
+pub type SymbolArenaLinkStore<V> = SymbolArenaLinkStoreIn<'static, V>;
 
-impl<V: 'static> Default for SymbolArenaLinkStore<V> {
+impl<'c, V: 'c> Default for SymbolArenaLinkStoreIn<'c, V> {
     fn default() -> Self {
-        SymbolArenaLinkStore {
+        SymbolArenaLinkStoreIn {
             generator: ast::SymbolIdGenerator::default(),
-            block_store: IdLinkStore::default(),
-            ordinary_store: IdLinkStore::default(),
+            block_store: IdLinkStoreIn::default(),
+            ordinary_store: IdLinkStoreIn::default(),
         }
     }
 }
 
-impl<V: 'static> SymbolArenaLinkStore<V> {
+impl<'c, V: 'c> SymbolArenaLinkStoreIn<'c, V> {
     /// Shared graph: see `IdLinkStore::fork`.
     #[must_use]
-    pub(crate) fn fork(&'static self) -> Self {
-        SymbolArenaLinkStore {
+    pub(crate) fn fork(&'c self) -> Self {
+        SymbolArenaLinkStoreIn {
             generator: ast::SymbolIdGenerator::default(),
             block_store: self.block_store.fork(),
             ordinary_store: self.ordinary_store.fork(),
@@ -996,22 +1011,22 @@ impl<V: 'static> SymbolArenaLinkStore<V> {
     }
 }
 
-impl<V: Default + LinkCopy + 'static> SymbolArenaLinkStore<V> {
+impl<'c, V: Default + LinkCopy + 'c> SymbolArenaLinkStoreIn<'c, V> {
     #[inline]
     #[cfg_attr(feature = "site-counts", track_caller)]
-    pub fn get(&mut self, symbol: P<Symbol>) -> P<V> {
+    pub fn get_in(&mut self, cx: impl AllocCx<'c>, symbol: P<Symbol>) -> Ptr<'c, V> {
         let id = self.generator.get_symbol_id(symbol).0;
         if let Some(key) = dense_link_key(id) {
-            self.block_store.get(key)
+            self.block_store.get_in(cx, key)
         } else {
-            self.ordinary_store.get(id)
+            self.ordinary_store.get_in(cx, id)
         }
     }
 }
 
-impl<V: 'static> SymbolArenaLinkStore<V> {
+impl<'c, V: 'c> SymbolArenaLinkStoreIn<'c, V> {
     #[inline]
-    pub(crate) fn try_get(&self, symbol: P<Symbol>) -> Option<P<V>> {
+    pub(crate) fn try_get(&self, symbol: P<Symbol>) -> Option<Ptr<'c, V>> {
         let id = self.generator.get_symbol_id(symbol).0;
         if let Some(key) = dense_link_key(id) {
             self.block_store.try_get(key)
@@ -1023,7 +1038,7 @@ impl<V: 'static> SymbolArenaLinkStore<V> {
     /// `try_get` that returns `None` for a symbol without an id instead of assigning one (no side effect, no call:
     /// for fast paths whose fallback does the `get`).
     #[inline]
-    pub fn try_get_if_id_assigned(&self, symbol: P<Symbol>) -> Option<P<V>> {
+    pub fn try_get_if_id_assigned(&self, symbol: P<Symbol>) -> Option<Ptr<'c, V>> {
         let id = ast::get_assigned_symbol_id(symbol)?.0;
         let (store, key) = match dense_link_key(id) {
             Some(key) => (&self.block_store, key),

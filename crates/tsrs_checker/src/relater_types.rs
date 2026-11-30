@@ -72,30 +72,31 @@ bitflags! {
 }
 
 /// Go `type ErrorReporter func(message *diagnostics.Message, args ...any)`, with the checker passed back.
-pub(crate) type ErrorReporter<'a> =
-    &'a mut dyn FnMut(&mut Checker, &'static Message, &[&dyn Display]);
+pub(crate) type ErrorReporterIn<'c, 'a> =
+    &'a mut dyn FnMut(&mut CheckerIn<'c>, &'static Message, &[&dyn Display]);
 
 /// Go `RecursionId{value any}` restricted to `*ast.Node | *ast.Symbol | *Type` (see `asRecursionId`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum RecursionId {
+pub enum RecursionIdIn<'c> {
     Node(P<Node>),
     Symbol(P<Symbol>),
-    Type(P<Type>),
+    Type(Ptr<'c, TypeIn<'c>>),
 }
+pub type RecursionId = RecursionIdIn<'static>;
 
-impl From<P<Node>> for RecursionId {
+impl From<P<Node>> for RecursionIdIn<'_> {
     fn from(v: P<Node>) -> Self {
-        RecursionId::Node(v)
+        RecursionIdIn::Node(v)
     }
 }
-impl From<P<Symbol>> for RecursionId {
+impl From<P<Symbol>> for RecursionIdIn<'_> {
     fn from(v: P<Symbol>) -> Self {
-        RecursionId::Symbol(v)
+        RecursionIdIn::Symbol(v)
     }
 }
-impl From<P<Type>> for RecursionId {
-    fn from(v: P<Type>) -> Self {
-        RecursionId::Type(v)
+impl<'c> From<Ptr<'c, TypeIn<'c>>> for RecursionIdIn<'c> {
+    fn from(v: Ptr<'c, TypeIn<'c>>) -> Self {
+        RecursionIdIn::Type(v)
     }
 }
 
@@ -160,55 +161,60 @@ impl From<CacheHashKey> for PackedHashKey {
 const _: () = assert!(std::mem::size_of::<(PackedHashKey, u8)>() == 17);
 
 /// Go `TypeDiscriminator`; the `c` field is dropped (methods take `c: &mut Checker`).
-pub struct TypeDiscriminator<'a> {
+pub struct TypeDiscriminatorIn<'c, 'a> {
     pub(crate) props: Vec<P<Symbol>>,
-    pub(crate) is_related_to: &'a mut dyn FnMut(&mut Checker, P<Type>, P<Type>) -> Ternary,
+    pub(crate) is_related_to:
+        &'a mut dyn FnMut(&mut CheckerIn<'c>, Ptr<'c, TypeIn<'c>>, Ptr<'c, TypeIn<'c>>) -> Ternary,
 }
+pub type TypeDiscriminator<'a> = TypeDiscriminatorIn<'static, 'a>;
 
 /// Go `Discriminator` interface. Implementations delegate to the inherent (generated) methods.
-pub trait Discriminator {
-    fn len(&mut self, c: &mut Checker) -> usize; // Number of discriminant properties
-    fn name(&mut self, c: &mut Checker, index: usize) -> &'static str; // Property name of index-th discriminator
-    fn matches(&mut self, c: &mut Checker, index: usize, t: P<Type>) -> bool; // True if index-th discriminator matches the given type
+pub trait Discriminator<'c> {
+    fn len(&mut self, c: &mut CheckerIn<'c>) -> usize; // Number of discriminant properties
+    fn name(&mut self, c: &mut CheckerIn<'c>, index: usize) -> &'static str; // Property name of index-th discriminator
+    fn matches(&mut self, c: &mut CheckerIn<'c>, index: usize, t: Ptr<'c, TypeIn<'c>>) -> bool; // True if index-th discriminator matches the given type
 }
 
 #[derive(Default, Clone)]
-pub struct ErrorState {
-    pub(crate) error_chain: Option<P<ErrorChain>>,
+pub struct ErrorStateIn<'c> {
+    pub(crate) error_chain: Option<Ptr<'c, ErrorChainIn<'c>>>,
     pub(crate) related_info: Vec<P<Diagnostic>>,
 }
+pub type ErrorState = ErrorStateIn<'static>;
 
-pub struct ErrorChain {
-    pub(crate) next: Option<P<ErrorChain>>,
+pub struct ErrorChainIn<'c> {
+    pub(crate) next: Option<Ptr<'c, ErrorChainIn<'c>>>,
     pub(crate) message: &'static Message,
     pub(crate) args: Vec<String>,
 }
+pub type ErrorChain = ErrorChainIn<'static>;
 
 /// An entry of a relater's source or target stack: the type, and the recursion identity of its recursion identity
 /// target once a deeply-nested test has computed it (`is_deeply_nested_on_stack`; 0 before).
-pub struct RelaterStackEntry {
-    pub(crate) t: P<Type>,
+pub struct RelaterStackEntryIn<'c> {
+    pub(crate) t: Ptr<'c, TypeIn<'c>>,
     pub(crate) identity_key: Cell<u64>,
 }
+pub type RelaterStackEntry = RelaterStackEntryIn<'static>;
 
-impl RelaterStackEntry {
-    pub(crate) fn new(t: P<Type>) -> RelaterStackEntry {
-        RelaterStackEntry { t, identity_key: Cell::new(0) }
+impl<'c> RelaterStackEntryIn<'c> {
+    pub(crate) fn new(t: Ptr<'c, TypeIn<'c>>) -> RelaterStackEntryIn<'c> {
+        RelaterStackEntryIn { t, identity_key: Cell::new(0) }
     }
 }
 
 /// Go `Relater`. An arena handle (`P<Relater>`, pooled through `Checker::free_relater` like Go); the `c` field is
 /// dropped and every method takes `c: &mut Checker`.
 #[derive(Default)]
-pub struct Relater {
-    pub(crate) relation: Cell<Option<P<Relation>>>,
+pub struct RelaterIn<'c> {
+    pub(crate) relation: Cell<Option<Ptr<'c, Relation>>>,
     pub(crate) error_node: Cell<Option<P<Node>>>,
-    pub(crate) error_chain: Cell<Option<P<ErrorChain>>>,
+    pub(crate) error_chain: Cell<Option<Ptr<'c, ErrorChainIn<'c>>>>,
     pub(crate) related_info: RefCell<Vec<P<Diagnostic>>>,
     pub(crate) maybe_keys: RefCell<Vec<RelationKey>>,
     pub(crate) maybe_keys_set: RefCell<Set<RelationKey>>,
-    pub(crate) source_stack: RefCell<Vec<RelaterStackEntry>>,
-    pub(crate) target_stack: RefCell<Vec<RelaterStackEntry>>,
+    pub(crate) source_stack: RefCell<Vec<RelaterStackEntryIn<'c>>>,
+    pub(crate) target_stack: RefCell<Vec<RelaterStackEntryIn<'c>>>,
     pub(crate) maybe_count: Cell<usize>,
     pub(crate) source_depth: Cell<usize>,
     pub(crate) target_depth: Cell<usize>,
@@ -217,23 +223,24 @@ pub struct Relater {
     // A remaining budget, not a collection length: Go keeps decrementing it
     // below zero while unwinding a relation and treats every value <= 0 as exhausted.
     pub(crate) relation_count: Cell<isize>,
-    pub(crate) next: Cell<Option<P<Relater>>>,
+    pub(crate) next: Cell<Option<Ptr<'c, RelaterIn<'c>>>>,
     // The `'static` comparers that wrap this relater's methods (Go passes the method values). They capture only the
     // relater handle (and the intersection state), so they are built once per relater instead of leaking one per call.
-    worker_comparer: Cell<Option<TypeComparer>>,
-    pub(crate) signature_comparers: RefCell<Vec<(IntersectionState, TypeComparer)>>,
+    worker_comparer: Cell<Option<TypeComparerIn<'c>>>,
+    pub(crate) signature_comparers: RefCell<Vec<(IntersectionState, TypeComparerIn<'c>)>>,
 }
+pub type Relater = RelaterIn<'static>;
 
-impl Relater {
+impl<'c> RelaterIn<'c> {
     /// The arena handle of this relater, for closures that must be `'static` (`TypeComparer`), where Go passes
     /// `r.isRelatedToWorker` & co. as values.
-    pub(crate) fn as_p(&self) -> P<Relater> {
+    pub(crate) fn as_p(&self) -> Ptr<'c, RelaterIn<'c>> {
         // SAFETY: relaters are only created with `P::new` (`Checker::get_relater`) and never freed or moved.
-        unsafe { P::from_arena(&*std::ptr::from_ref::<Relater>(self)) }
+        unsafe { Ptr::from_arena(&*std::ptr::from_ref::<RelaterIn>(self)) }
     }
 
     /// `type_comparer` over `r.isRelatedToWorker`.
-    pub(crate) fn worker_comparer(&self) -> TypeComparer {
+    pub(crate) fn worker_comparer(&self) -> TypeComparerIn<'c> {
         if let Some(f) = self.worker_comparer.get() {
             return f;
         }
@@ -248,26 +255,26 @@ impl Relater {
 
 // The Go `Discriminator` implementations; the method bodies are the inherent methods in relater_1.rs / checker_15.rs.
 
-impl Discriminator for TypeDiscriminator<'_> {
-    fn len(&mut self, c: &mut Checker) -> usize {
-        TypeDiscriminator::len(self, c)
+impl<'c> Discriminator<'c> for TypeDiscriminatorIn<'c, '_> {
+    fn len(&mut self, c: &mut CheckerIn<'c>) -> usize {
+        TypeDiscriminatorIn::len(self, c)
     }
-    fn name(&mut self, c: &mut Checker, index: usize) -> &'static str {
-        TypeDiscriminator::name(self, c, index)
+    fn name(&mut self, c: &mut CheckerIn<'c>, index: usize) -> &'static str {
+        TypeDiscriminatorIn::name(self, c, index)
     }
-    fn matches(&mut self, c: &mut Checker, index: usize, t: P<Type>) -> bool {
-        TypeDiscriminator::matches(self, c, index, t)
+    fn matches(&mut self, c: &mut CheckerIn<'c>, index: usize, t: Ptr<'c, TypeIn<'c>>) -> bool {
+        TypeDiscriminatorIn::matches(self, c, index, t)
     }
 }
 
-impl Discriminator for ObjectLiteralDiscriminator {
-    fn len(&mut self, c: &mut Checker) -> usize {
+impl<'c> Discriminator<'c> for ObjectLiteralDiscriminator {
+    fn len(&mut self, c: &mut CheckerIn<'c>) -> usize {
         ObjectLiteralDiscriminator::len(self, c)
     }
-    fn name(&mut self, c: &mut Checker, index: usize) -> &'static str {
+    fn name(&mut self, c: &mut CheckerIn<'c>, index: usize) -> &'static str {
         ObjectLiteralDiscriminator::name(self, c, index)
     }
-    fn matches(&mut self, c: &mut Checker, index: usize, t: P<Type>) -> bool {
+    fn matches(&mut self, c: &mut CheckerIn<'c>, index: usize, t: Ptr<'c, TypeIn<'c>>) -> bool {
         ObjectLiteralDiscriminator::matches(self, c, index, t)
     }
 }

@@ -346,7 +346,7 @@ pub(crate) fn has_dot_dot_dot_token(node: P<Node>) -> bool {
 }
 
 // utilities.go:286
-pub fn is_type_any(t: Option<P<Type>>) -> bool {
+pub fn is_type_any<'c>(t: Option<Ptr<'c, TypeIn<'c>>>) -> bool {
     matches!(t, Some(t) if t.flags().intersects(TypeFlags::Any))
 }
 
@@ -360,7 +360,7 @@ pub(crate) fn is_optional_declaration(declaration: P<Node>) -> bool {
     ast::has_question_token(declaration)
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     // utilities.go:302
     pub(crate) fn is_optional_parameter(&mut self, node: P<Node>) -> bool {
         // !!! TODO: JSDoc support
@@ -442,7 +442,7 @@ pub(crate) fn create_symbol_table(symbols: &[P<Symbol>]) -> Option<P<SymbolTable
     Some(result)
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     // utilities.go:361
     pub(crate) fn sort_symbols(&mut self, symbols: &mut [P<Symbol>]) {
         if self.program.source_files_complete() {
@@ -566,7 +566,7 @@ impl Checker {
     }
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     /// `get_source_file_of_node(n)` (as a key, 0 for none) and its `file_index_map` index (0 for none), through a
     /// direct-mapped cache. tsrs-only: `compare_nodes` orders the declarations of union constituents, which walked
     /// both nodes' parents to their files and hashed the files for every comparison; a node's file never changes.
@@ -619,7 +619,11 @@ fn compare_numbers(a: jsnum::Number, b: jsnum::Number) -> Ordering {
 /// The identity and flag-order answers inline (union construction sorts and binary-searches with this: on large
 /// projects it runs >100M times, mostly decided by the flags); the rest out of line.
 #[inline]
-pub(crate) fn compare_types(c: &mut Checker, t1: Option<P<Type>>, t2: Option<P<Type>>) -> Ordering {
+pub(crate) fn compare_types<'c>(
+    c: &mut CheckerIn<'c>,
+    t1: Option<Ptr<'c, TypeIn<'c>>>,
+    t2: Option<Ptr<'c, TypeIn<'c>>>,
+) -> Ordering {
     if t1 == t2 {
         return Ordering::Equal;
     }
@@ -643,12 +647,16 @@ pub(crate) fn compare_types(c: &mut Checker, t1: Option<P<Type>>, t2: Option<P<T
 }
 
 #[inline(never)]
-fn compare_string_literal_types(t1: P<Type>, t2: P<Type>) -> Ordering {
+fn compare_string_literal_types<'c>(t1: Ptr<'c, TypeIn<'c>>, t2: Ptr<'c, TypeIn<'c>>) -> Ordering {
     literal_string_value(t1).cmp(literal_string_value(t2)).then_with(|| t1.id().0.cmp(&t2.id().0))
 }
 
 #[inline(never)]
-fn compare_types_same_flags(c: &mut Checker, t1: P<Type>, t2: P<Type>) -> Ordering {
+fn compare_types_same_flags<'c>(
+    c: &mut CheckerIn<'c>,
+    t1: Ptr<'c, TypeIn<'c>>,
+    t2: Ptr<'c, TypeIn<'c>>,
+) -> Ordering {
     // Order named types by name and, in the case of aliased types, by alias type arguments.
     let r = compare_type_names(c, t1, t2);
     if r != Ordering::Equal {
@@ -947,29 +955,29 @@ fn compare_types_same_flags(c: &mut Checker, t1: P<Type>, t2: P<Type>) -> Orderi
 }
 
 // Go `m.data.(*CompositeTypeMapper).m2` (panics like the Go type assertion on any other mapper kind).
-fn composite_mapper_m2(m: P<TypeMapper>) -> P<TypeMapper> {
+fn composite_mapper_m2(m: Ptr<'_, TypeMapper>) -> Ptr<'_, TypeMapper> {
     match m.data() {
-        TypeMapperData::Composite { m2, .. } => m2,
+        TypeMapperDataIn::Composite { m2, .. } => m2,
         _ => panic!("interface conversion: expected *CompositeTypeMapper"),
     }
 }
 
 // Go `t.AsLiteralType().value.(string)` and friends.
-fn literal_string_value(t: P<Type>) -> &'static str {
+fn literal_string_value<'c>(t: Ptr<'c, TypeIn<'c>>) -> &'static str {
     match t.as_literal_type().value.get() {
         Some(LiteralValue::String(s)) => s,
         _ => panic!("interface conversion: literal value is not a string"),
     }
 }
 
-fn literal_number_value(t: P<Type>) -> jsnum::Number {
+fn literal_number_value<'c>(t: Ptr<'c, TypeIn<'c>>) -> jsnum::Number {
     match t.as_literal_type().value.get() {
         Some(LiteralValue::Number(n)) => n,
         _ => panic!("interface conversion: literal value is not a jsnum.Number"),
     }
 }
 
-fn literal_bool_value(t: P<Type>) -> bool {
+fn literal_bool_value<'c>(t: Ptr<'c, TypeIn<'c>>) -> bool {
     match t.as_literal_type().value.get() {
         Some(LiteralValue::Boolean(b)) => b,
         _ => panic!("interface conversion: literal value is not a bool"),
@@ -977,7 +985,7 @@ fn literal_bool_value(t: P<Type>) -> bool {
 }
 
 // utilities.go:624
-fn get_sort_order_flags(t: P<Type>) -> u32 {
+fn get_sort_order_flags<'c>(t: Ptr<'c, TypeIn<'c>>) -> u32 {
     // Return TypeFlagsEnum for all enum-like unit types (they'll be sorted by their symbols)
     if t.flags().intersects(TypeFlags::EnumLiteral | TypeFlags::Enum)
         && !t.flags().intersects(TypeFlags::Union)
@@ -988,7 +996,11 @@ fn get_sort_order_flags(t: P<Type>) -> u32 {
 }
 
 // utilities.go:632
-fn compare_type_names(c: &mut Checker, t1: P<Type>, t2: P<Type>) -> Ordering {
+fn compare_type_names<'c>(
+    c: &mut CheckerIn<'c>,
+    t1: Ptr<'c, TypeIn<'c>>,
+    t2: Ptr<'c, TypeIn<'c>>,
+) -> Ordering {
     let s1 = get_type_name_symbol(t1);
     let s2 = get_type_name_symbol(t2);
     if s1 == s2 {
@@ -1023,7 +1035,7 @@ fn compare_names(a: &str, b: &str) -> Ordering {
 }
 
 // utilities.go:651
-fn get_type_name_symbol(t: P<Type>) -> Option<P<Symbol>> {
+fn get_type_name_symbol<'c>(t: Ptr<'c, TypeIn<'c>>) -> Option<P<Symbol>> {
     if let Some(alias) = t.alias() {
         return alias.symbol();
     }
@@ -1036,7 +1048,7 @@ fn get_type_name_symbol(t: P<Type>) -> Option<P<Symbol>> {
 }
 
 // utilities.go:668
-fn compare_tuple_types(t1: &'static TupleType, t2: &'static TupleType) -> Ordering {
+fn compare_tuple_types<'c>(t1: &'c TupleTypeIn<'c>, t2: &'c TupleTypeIn<'c>) -> Ordering {
     if std::ptr::eq(t1, t2) {
         return Ordering::Equal;
     }
@@ -1078,7 +1090,11 @@ fn compare_element_labels(n1: Option<P<Node>>, n2: Option<P<Node>>) -> Ordering 
 }
 
 // utilities.go:704
-fn compare_type_lists(c: &mut Checker, s1: &[P<Type>], s2: &[P<Type>]) -> Ordering {
+fn compare_type_lists<'c>(
+    c: &mut CheckerIn<'c>,
+    s1: &[Ptr<'c, TypeIn<'c>>],
+    s2: &[Ptr<'c, TypeIn<'c>>],
+) -> Ordering {
     if s1.len() != s2.len() {
         return s1.len().cmp(&s2.len());
     }
@@ -1096,10 +1112,10 @@ fn compare_type_lists(c: &mut Checker, s1: &[P<Type>], s2: &[P<Type>]) -> Orderi
 }
 
 // utilities.go:716
-fn compare_type_mappers(
-    c: &mut Checker,
-    m1: Option<P<TypeMapper>>,
-    m2: Option<P<TypeMapper>>,
+fn compare_type_mappers<'c>(
+    c: &mut CheckerIn<'c>,
+    m1: Option<Ptr<'c, TypeMapper>>,
+    m2: Option<Ptr<'c, TypeMapper>>,
 ) -> Ordering {
     if m1 == m2 {
         return Ordering::Equal;
@@ -1117,8 +1133,8 @@ fn compare_type_mappers(
     }
     match (m1.data(), m2.data()) {
         (
-            TypeMapperData::Simple { source: source1, target: target1 },
-            TypeMapperData::Simple { source: source2, target: target2 },
+            TypeMapperDataIn::Simple { source: source1, target: target1 },
+            TypeMapperDataIn::Simple { source: source2, target: target2 },
         ) => {
             let r = compare_types(c, Some(source1), Some(source2));
             if r != Ordering::Equal {
@@ -1136,8 +1152,8 @@ fn compare_type_mappers(
             compare_type_lists(c, targets1, targets2)
         }
         (
-            TypeMapperData::Merged { m1: m11, m2: m12 },
-            TypeMapperData::Merged { m1: m21, m2: m22 },
+            TypeMapperDataIn::Merged { m1: m11, m2: m12 },
+            TypeMapperDataIn::Merged { m1: m21, m2: m22 },
         ) => {
             let r = compare_type_mappers(c, Some(m11), Some(m21));
             if r != Ordering::Equal {
@@ -1255,7 +1271,7 @@ fn is_shift_operator_or_higher(kind: Kind) -> bool {
 }
 
 // utilities.go:867
-pub(crate) fn is_object_literal_type(t: P<Type>) -> bool {
+pub(crate) fn is_object_literal_type<'c>(t: Ptr<'c, TypeIn<'c>>) -> bool {
     t.object_flags().intersects(ObjectFlags::ObjectLiteral)
 }
 
@@ -1310,13 +1326,13 @@ pub(crate) fn is_node_descendant_of(node: Option<P<Node>>, ancestor: P<Node>) ->
 }
 
 // utilities.go:922
-pub(crate) fn is_type_usable_as_property_name(t: P<Type>) -> bool {
+pub(crate) fn is_type_usable_as_property_name<'c>(t: Ptr<'c, TypeIn<'c>>) -> bool {
     t.flags().intersects(TypeFlags::StringOrNumberLiteralOrUnique)
 }
 
 // Gets the symbolic name for a member from its type.
 // utilities.go:929
-pub(crate) fn get_property_name_from_type(t: P<Type>) -> std::borrow::Cow<'static, str> {
+pub(crate) fn get_property_name_from_type<'c>(t: Ptr<'c, TypeIn<'c>>) -> std::borrow::Cow<'c, str> {
     if t.flags().intersects(TypeFlags::StringLiteral) {
         return literal_string_value(t).into();
     }
@@ -1447,7 +1463,7 @@ pub(crate) fn is_late_bound_name(name: &str) -> bool {
 }
 
 // utilities.go:1033
-pub(crate) fn is_object_or_array_literal_type(t: P<Type>) -> bool {
+pub(crate) fn is_object_or_array_literal_type<'c>(t: Ptr<'c, TypeIn<'c>>) -> bool {
     t.object_flags().intersects(ObjectFlags::ObjectLiteral | ObjectFlags::ArrayLiteral)
 }
 
@@ -1472,7 +1488,7 @@ pub(crate) fn get_containing_class_excluding_class_decorators(node: P<Node>) -> 
 }
 
 // utilities.go:1056
-pub(crate) fn is_this_type_parameter(t: P<Type>) -> bool {
+pub(crate) fn is_this_type_parameter<'c>(t: Ptr<'c, TypeIn<'c>>) -> bool {
     t.flags().intersects(TypeFlags::TypeParameter) && t.as_type_parameter().is_this_type.get()
 }
 
@@ -1513,7 +1529,7 @@ pub(crate) fn is_this_initialized_declaration(node: Option<P<Node>>) -> bool {
         && matches!(node.initializer(), Some(init) if init.kind() == Kind::ThisKeyword)
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     // utilities.go:1083
     pub(crate) fn is_constant_variable(&mut self, symbol: P<Symbol>) -> bool {
         symbol.flags().intersects(SymbolFlags::Variable)
@@ -1582,7 +1598,7 @@ pub(crate) fn is_call_chain(node: P<Node>) -> bool {
     ast::is_call_expression(node) && node.flags().intersects(NodeFlags::OptionalChain)
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     // utilities.go:1132
     pub(crate) fn call_like_expression_may_have_type_arguments(node: P<Node>) -> bool {
         ast::is_call_or_new_expression(node)
@@ -1826,7 +1842,7 @@ pub(crate) fn has_type(node: P<Node>) -> bool {
 }
 
 // utilities.go:1312
-pub(crate) fn get_non_rest_parameter_count(sig: P<Signature>) -> usize {
+pub(crate) fn get_non_rest_parameter_count<'c>(sig: Ptr<'c, SignatureIn<'c>>) -> usize {
     sig.parameters.get().len() - usize::from(signature_has_rest_parameter(sig))
 }
 
@@ -1914,7 +1930,10 @@ pub(crate) fn all_declarations_in_same_source_file(symbol: P<Symbol>) -> bool {
 }
 
 // utilities.go:1647
-pub(crate) fn contains_non_missing_undefined_type(c: &Checker, t: P<Type>) -> bool {
+pub(crate) fn contains_non_missing_undefined_type<'c>(
+    c: &CheckerIn<'c>,
+    t: Ptr<'c, TypeIn<'c>>,
+) -> bool {
     let candidate =
         if t.flags().intersects(TypeFlags::Union) { t.as_union_type().types.get()[0] } else { t };
     candidate.flags().intersects(TypeFlags::Undefined) && candidate != c.missing_type
@@ -1968,7 +1987,7 @@ pub(crate) fn symbols_to_array(symbols: Option<P<SymbolTable>>) -> Vec<P<Symbol>
 }
 
 // utilities.go:1700
-pub fn skip_alias(symbol: P<Symbol>, checker: &mut Checker) -> P<Symbol> {
+pub fn skip_alias(symbol: P<Symbol>, checker: &mut CheckerIn<'_>) -> P<Symbol> {
     if symbol.flags().intersects(SymbolFlags::Alias) {
         return checker.get_aliased_symbol(symbol);
     }
@@ -1981,7 +2000,7 @@ pub fn is_external_module_symbol(module_symbol: P<Symbol>) -> bool {
     module_symbol.is_external_module()
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     // utilities.go:1712
     pub(crate) fn is_canceled(&self) -> bool {
         self.ctx.as_ref().is_some_and(|ctx| ctx.err().is_some())
@@ -2021,7 +2040,7 @@ pub(crate) fn node_starts_new_lexical_environment(node: P<Node>) -> bool {
     )
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // Determines whether a did-you-mean error should be a suggestion in an unchecked JS file.
     // Only applies to unchecked JS files without checkJS, // @ts-check or // @ts-nocheck
     // It does not suggest when the suggestion:
@@ -2078,7 +2097,7 @@ impl Checker {
     // Should all count as literals and not print errors on access or assignment of possibly existing properties.
     // This mirrors the behavior of the index signature propagation, to which this behaves similarly (but doesn't affect assignability or inference).
     // utilities.go:1807
-    pub(crate) fn is_js_literal_type(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_js_literal_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         if self.no_implicit_any {
             return false;
             // Flag is meaningless under `noImplicitAny` mode
@@ -2098,8 +2117,10 @@ impl Checker {
                 .any(|&t| self.is_js_literal_type(t));
         }
         if t.flags().intersects(TypeFlags::Instantiable) {
-            let constraint = self
-                .get_resolved_base_constraint(t, crate::checker_13::BaseConstraintStack::default());
+            let constraint = self.get_resolved_base_constraint(
+                t,
+                crate::checker_13::BaseConstraintStackIn::default(),
+            );
             return constraint != t && self.is_js_literal_type(constraint);
         }
         false

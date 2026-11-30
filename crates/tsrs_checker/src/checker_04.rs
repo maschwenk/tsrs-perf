@@ -9,13 +9,13 @@ use tsrs_diagnostics::Message;
 //   type UnusedKind (checker.go:7249)
 //   const (checker.go:7251): UnusedKindLocal, UnusedKindParameter
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:6527
     pub(crate) fn get_iteration_types_of_iterable_fast(
         &mut self,
-        t: P<Type>,
-        r: P<IterationTypesResolver>,
-    ) -> IterationTypes {
+        t: Ptr<'c, TypeIn<'c>>,
+        r: Ptr<'c, IterationTypesResolver>,
+    ) -> IterationTypesIn<'c> {
         // As an optimization, if the type is an instantiation of the following global type, then
         // just grab its related type arguments:
         // - `Iterable<T, TReturn, TNext>` or `AsyncIterable<T, TReturn, TNext>`
@@ -57,20 +57,20 @@ impl Checker {
             let unknown_type = self.unknown_type;
             return r.get_resolved_iteration_types(self, yield_type, return_type, unknown_type);
         }
-        IterationTypes::default()
+        IterationTypesIn::default()
     }
 }
 
 impl IterationTypesResolver {
     // checker.go:6554
-    fn get_resolved_iteration_types(
+    fn get_resolved_iteration_types<'c>(
         &self,
-        c: &mut Checker,
-        yield_type: P<Type>,
-        return_type: P<Type>,
-        next_type: P<Type>,
-    ) -> IterationTypes {
-        IterationTypes {
+        c: &mut CheckerIn<'c>,
+        yield_type: Ptr<'c, TypeIn<'c>>,
+        return_type: Ptr<'c, TypeIn<'c>>,
+        next_type: Ptr<'c, TypeIn<'c>>,
+    ) -> IterationTypesIn<'c> {
+        IterationTypesIn {
             yield_type: Some(
                 self.resolve_iteration_type(c, yield_type, None /*errorNode*/)
                     .unwrap_or(yield_type),
@@ -84,9 +84,12 @@ impl IterationTypesResolver {
     }
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:6562
-    pub(crate) fn is_reference_to_type(t: Option<P<Type>>, target: P<Type>) -> bool {
+    pub(crate) fn is_reference_to_type(
+        t: Option<Ptr<'c, TypeIn<'c>>>,
+        target: Ptr<'c, TypeIn<'c>>,
+    ) -> bool {
         match t {
             Some(t) => {
                 t.object_flags().intersects(ObjectFlags::Reference) && t.target() == Some(target)
@@ -96,7 +99,10 @@ impl Checker {
     }
 
     // checker.go:6566
-    fn is_reference_to_some_type(t: Option<P<Type>>, targets: &[P<Type>]) -> bool {
+    fn is_reference_to_some_type(
+        t: Option<Ptr<'c, TypeIn<'c>>>,
+        targets: &[Ptr<'c, TypeIn<'c>>],
+    ) -> bool {
         match t {
             Some(t) => {
                 t.object_flags().intersects(ObjectFlags::Reference)
@@ -107,19 +113,19 @@ impl Checker {
     }
 
     // checker.go:6570
-    pub(crate) fn get_builtin_iterator_return_type(&self) -> P<Type> {
+    pub(crate) fn get_builtin_iterator_return_type(&self) -> Ptr<'c, TypeIn<'c>> {
         if self.strict_builtin_iterator_return { self.undefined_type } else { self.any_type }
     }
 }
 
-impl IterationTypes {
+impl<'c> IterationTypesIn<'c> {
     // checker.go:6574
     pub(crate) fn has_types(&self) -> bool {
         self.yield_type.is_some() || self.return_type.is_some() || self.next_type.is_some()
     }
 
     // checker.go:6578
-    pub(crate) fn get_type(&self, type_kind: IterationTypeKind) -> Option<P<Type>> {
+    pub(crate) fn get_type(&self, type_kind: IterationTypeKind) -> Option<Ptr<'c, TypeIn<'c>>> {
         match type_kind {
             IterationTypeKind::Yield => self.yield_type,
             IterationTypeKind::Return => self.return_type,
@@ -128,13 +134,13 @@ impl IterationTypes {
     }
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:6590
     pub(crate) fn combine_iteration_types(
         &mut self,
-        iteration_types: &[IterationTypes],
-    ) -> IterationTypes {
-        IterationTypes {
+        iteration_types: &[IterationTypesIn<'c>],
+    ) -> IterationTypesIn<'c> {
+        IterationTypesIn {
             yield_type: self.get_iteration_type_union(iteration_types, |_, t| t.yield_type),
             return_type: self.get_iteration_type_union(iteration_types, |_, t| t.return_type),
             next_type: self.get_iteration_type_union(iteration_types, |_, t| t.next_type),
@@ -144,10 +150,10 @@ impl Checker {
     // checker.go:6598
     fn get_iteration_type_union(
         &mut self,
-        iteration_types: &[IterationTypes],
-        mut f: impl FnMut(&mut Checker, IterationTypes) -> Option<P<Type>>,
-    ) -> Option<P<Type>> {
-        let mut types: Vec<P<Type>> = Vec::new();
+        iteration_types: &[IterationTypesIn<'c>],
+        mut f: impl FnMut(&mut CheckerIn<'c>, IterationTypesIn<'c>) -> Option<Ptr<'c, TypeIn<'c>>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
+        let mut types: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
         types.extend(iteration_types.iter().filter_map(|&it| f(self, it)));
         if types.is_empty() {
             return None;
@@ -158,9 +164,9 @@ impl Checker {
     // checker.go:6606
     pub(crate) fn get_async_from_sync_iteration_types(
         &mut self,
-        iteration_types: IterationTypes,
+        iteration_types: IterationTypesIn<'c>,
         error_node: Option<P<Node>>,
-    ) -> IterationTypes {
+    ) -> IterationTypesIn<'c> {
         if !iteration_types.has_types()
             || iteration_types.yield_type == Some(self.any_type)
                 && iteration_types.return_type == Some(self.any_type)
@@ -178,7 +184,7 @@ impl Checker {
         let return_type = self
             .get_awaited_type_ex(iteration_types.return_type.unwrap(), error_node, None, &[])
             .unwrap_or(self.any_type);
-        IterationTypes {
+        IterationTypesIn {
             yield_type: Some(yield_type),
             return_type: Some(return_type),
             next_type: iteration_types.next_type,
@@ -196,30 +202,30 @@ impl Checker {
     // checker.go:6630
     pub(crate) fn get_iteration_types_of_iterable_slow(
         &mut self,
-        t: P<Type>,
-        r: P<IterationTypesResolver>,
+        t: Ptr<'c, TypeIn<'c>>,
+        r: Ptr<'c, IterationTypesResolver>,
         error_node: Option<P<Node>>,
         diagnostic_output: &mut Vec<P<Diagnostic>>,
-    ) -> IterationTypes {
+    ) -> IterationTypesIn<'c> {
         let name = self.get_property_name_for_known_symbol_name(r.iterator_symbol_name);
         if let Some(method) = self.get_property_of_type(t, &name)
             && !method.flags().intersects(SymbolFlags::Optional)
         {
             let method_type = self.get_type_of_symbol(method);
             if is_type_any(Some(method_type)) {
-                return IterationTypes {
+                return IterationTypesIn {
                     yield_type: Some(self.any_type),
                     return_type: Some(self.any_type),
                     next_type: Some(self.any_type),
                 };
             }
             let all_signatures = self.get_signatures_of_type(method_type, SignatureKind::Call);
-            let mut valid_signatures: Vec<P<Signature>> = Vec::new();
+            let mut valid_signatures: Vec<Ptr<'c, SignatureIn<'c>>> = Vec::new();
             valid_signatures.extend(all_signatures.iter().filter_map(|&sig| {
                 if self.get_min_argument_count(sig) == 0 { Some(sig) } else { None }
             }));
             if !valid_signatures.is_empty() {
-                let return_types: Vec<P<Type>> = valid_signatures
+                let return_types: Vec<Ptr<'c, TypeIn<'c>>> = valid_signatures
                     .iter()
                     .map(|&sig| self.get_return_type_of_signature(sig))
                     .collect();
@@ -236,7 +242,7 @@ impl Checker {
                 self.check_type_assignable_to_ex(t, target, error_node, None, diagnostic_output);
             }
         }
-        IterationTypes::default()
+        IterationTypesIn::default()
     }
 
     // Gets the *yield*, *return*, and *next* types from an `Iterator`-like or `AsyncIterator`-like type.
@@ -246,11 +252,11 @@ impl Checker {
     // checker.go:6655
     pub(crate) fn get_iteration_types_of_iterator(
         &mut self,
-        t: P<Type>,
-        r: P<IterationTypesResolver>,
+        t: Ptr<'c, TypeIn<'c>>,
+        r: Ptr<'c, IterationTypesResolver>,
         error_node: Option<P<Node>>,
         diagnostic_output: Option<&mut Vec<P<Diagnostic>>>,
-    ) -> IterationTypes {
+    ) -> IterationTypesIn<'c> {
         self.get_iteration_types_of_iterator_worker(t, r, error_node, diagnostic_output)
     }
 
@@ -263,13 +269,13 @@ impl Checker {
     // checker.go:6665
     fn get_iteration_types_of_iterator_worker(
         &mut self,
-        t: P<Type>,
-        r: P<IterationTypesResolver>,
+        t: Ptr<'c, TypeIn<'c>>,
+        r: Ptr<'c, IterationTypesResolver>,
         error_node: Option<P<Node>>,
         diagnostic_output: Option<&mut Vec<P<Diagnostic>>>,
-    ) -> IterationTypes {
+    ) -> IterationTypesIn<'c> {
         if is_type_any(Some(t)) {
-            return IterationTypes {
+            return IterationTypesIn {
                 yield_type: Some(self.any_type),
                 return_type: Some(self.any_type),
                 next_type: Some(self.any_type),
@@ -285,9 +291,9 @@ impl Checker {
     // checker.go:6676
     fn get_iteration_types_of_iterator_fast(
         &mut self,
-        t: P<Type>,
-        r: P<IterationTypesResolver>,
-    ) -> IterationTypes {
+        t: Ptr<'c, TypeIn<'c>>,
+        r: Ptr<'c, IterationTypesResolver>,
+    ) -> IterationTypesIn<'c> {
         // As an optimization, if the type is an instantiation of the following global type, then
         // just grab its related type arguments:
         // - `Iterable<T, TReturn, TNext>` or `AsyncIterable<T, TReturn, TNext>`
@@ -329,17 +335,17 @@ impl Checker {
             let unknown_type = self.unknown_type;
             return r.get_resolved_iteration_types(self, yield_type, return_type, unknown_type);
         }
-        IterationTypes::default()
+        IterationTypesIn::default()
     }
 
     // checker.go:6703
     fn get_iteration_types_of_iterator_slow(
         &mut self,
-        t: P<Type>,
-        r: P<IterationTypesResolver>,
+        t: Ptr<'c, TypeIn<'c>>,
+        r: Ptr<'c, IterationTypesResolver>,
         error_node: Option<P<Node>>,
         mut diagnostic_output: Option<&mut Vec<P<Diagnostic>>>,
-    ) -> IterationTypes {
+    ) -> IterationTypesIn<'c> {
         let next = self.get_iteration_types_of_method(
             t,
             r,
@@ -362,18 +368,18 @@ impl Checker {
     // checker.go:6711
     fn get_iteration_types_of_method(
         &mut self,
-        t: P<Type>,
-        resolver: P<IterationTypesResolver>,
+        t: Ptr<'c, TypeIn<'c>>,
+        resolver: Ptr<'c, IterationTypesResolver>,
         method_name: &str,
         error_node: Option<P<Node>>,
         diagnostic_output: Option<&mut Vec<P<Diagnostic>>>,
-    ) -> IterationTypes {
+    ) -> IterationTypesIn<'c> {
         let method = self.get_property_of_type(t, method_name);
         // Ignore 'return' or 'throw' if they are missing.
         if method.is_none() && method_name != "next" {
-            return IterationTypes::default();
+            return IterationTypesIn::default();
         }
-        let mut method_type: Option<P<Type>> = None;
+        let mut method_type: Option<Ptr<'c, TypeIn<'c>>> = None;
         if let Some(method) = method
             && !(method_name == "next" && method.flags().intersects(SymbolFlags::Optional))
         {
@@ -385,14 +391,14 @@ impl Checker {
             }
         }
         if is_type_any(method_type) {
-            return IterationTypes {
+            return IterationTypesIn {
                 yield_type: Some(self.any_type),
                 return_type: Some(self.any_type),
                 next_type: Some(self.any_type),
             };
         }
         // Both async and non-async iterators *must* have a `next` method.
-        let mut method_signatures: &[P<Signature>] = &[];
+        let mut method_signatures: &[Ptr<'c, SignatureIn<'c>>] = &[];
         if let Some(method_type) = method_type {
             method_signatures = self.get_signatures_of_type(method_type, SignatureKind::Call);
         }
@@ -408,7 +414,7 @@ impl Checker {
                     diagnostic_output,
                 );
             }
-            return IterationTypes::default();
+            return IterationTypesIn::default();
         }
         let method_type = method_type.unwrap();
         // If the method signature comes exclusively from the global iterator or generator type,
@@ -434,13 +440,13 @@ impl Checker {
                         .as_interface_type()
                         .type_parameters();
                 let mapper = method_type.mapper().unwrap();
-                let mut next_type: Option<P<Type>> = None;
+                let mut next_type: Option<Ptr<'c, TypeIn<'c>>> = None;
                 if method_name == "next" {
                     next_type = Some(self.get_mapped_type(type_parameters[2], mapper));
                 }
                 let yield_type = self.get_mapped_type(type_parameters[0], mapper);
                 let return_type = self.get_mapped_type(type_parameters[1], mapper);
-                return IterationTypes {
+                return IterationTypesIn {
                     yield_type: Some(yield_type),
                     return_type: Some(return_type),
                     next_type,
@@ -448,8 +454,8 @@ impl Checker {
             }
         }
         // Extract the first parameter and return type of each signature.
-        let mut method_parameter_types: Option<Vec<P<Type>>> = None;
-        let mut method_return_types: Option<Vec<P<Type>>> = None;
+        let mut method_parameter_types: Option<Vec<Ptr<'c, TypeIn<'c>>>> = None;
+        let mut method_return_types: Option<Vec<Ptr<'c, TypeIn<'c>>>> = None;
         for &signature in method_signatures {
             if method_name != "throw" && !signature.parameters().is_empty() {
                 let ty = self.get_type_at_position(signature, 0);
@@ -460,8 +466,8 @@ impl Checker {
         }
         // Resolve the *next* or *return* type from the first parameter of a `next()` or
         // `return()` method, respectively.
-        let mut return_types: Vec<P<Type>> = Vec::new();
-        let mut next_type: Option<P<Type>> = None;
+        let mut return_types: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
+        let mut next_type: Option<Ptr<'c, TypeIn<'c>>> = None;
         if method_name != "throw" {
             let method_parameter_type =
                 if let Some(method_parameter_types) = &method_parameter_types {
@@ -481,7 +487,7 @@ impl Checker {
             }
         }
         // Resolve the *yield* and *return* types from the return type of the method (i.e. `IteratorResult`)
-        let yield_type: Option<P<Type>>;
+        let yield_type: Option<Ptr<'c, TypeIn<'c>>>;
         let method_return_type = if let Some(method_return_types) = &method_return_types {
             self.get_intersection_type(method_return_types)
         } else {
@@ -499,7 +505,7 @@ impl Checker {
             match iteration_types.return_type {
                 Some(t) => return_types.push(t),
                 None if return_types.is_empty() => {
-                    return IterationTypes { yield_type, return_type: None, next_type };
+                    return IterationTypesIn { yield_type, return_type: None, next_type };
                 }
                 None => panic!("nil return type in getIterationTypesOfMethod"),
             }
@@ -518,7 +524,7 @@ impl Checker {
             return_types.push(self.any_type);
         }
         let return_type = self.get_union_type(&return_types);
-        IterationTypes { yield_type, return_type: Some(return_type), next_type }
+        IterationTypesIn { yield_type, return_type: Some(return_type), next_type }
     }
 
     // Gets the *yield* and *return* types of an `IteratorResult`-like type.
@@ -527,9 +533,12 @@ impl Checker {
     // returned to indicate to the caller that it should handle the error. Otherwise, an
     // `IterationTypes` record is returned.
     // checker.go:6819
-    fn get_iteration_types_of_iterator_result(&mut self, t: P<Type>) -> IterationTypes {
+    fn get_iteration_types_of_iterator_result(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> IterationTypesIn<'c> {
         if is_type_any(Some(t)) {
-            return IterationTypes {
+            return IterationTypesIn {
                 yield_type: Some(self.any_type),
                 return_type: Some(self.any_type),
                 next_type: Some(self.any_type),
@@ -539,7 +548,7 @@ impl Checker {
         // or `IteratorReturnResult<TReturn>` types, then just grab its type argument.
         let yield_result_type = self.get_global_iterator_yield_result_type();
         if Self::is_reference_to_type(Some(t), yield_result_type) {
-            return IterationTypes {
+            return IterationTypesIn {
                 yield_type: Some(self.get_type_arguments(t)[0]),
                 return_type: None,
                 next_type: None,
@@ -547,7 +556,7 @@ impl Checker {
         }
         let return_result_type = self.get_global_iterator_return_result_type();
         if Self::is_reference_to_type(Some(t), return_result_type) {
-            return IterationTypes {
+            return IterationTypesIn {
                 yield_type: None,
                 return_type: Some(self.get_type_arguments(t)[0]),
                 next_type: None,
@@ -555,8 +564,8 @@ impl Checker {
         }
         // Choose any constituents that can produce the requested iteration type.
         let yield_iterator_result =
-            self.filter_type(t, super::checker::Checker::is_yield_iterator_result);
-        let mut yield_type: Option<P<Type>> = None;
+            self.filter_type(t, super::checker::CheckerIn::is_yield_iterator_result);
+        let mut yield_type: Option<Ptr<'c, TypeIn<'c>>> = None;
         if yield_iterator_result != self.never_type {
             yield_type = self.get_type_of_property_of_type(
                 yield_iterator_result,
@@ -564,8 +573,8 @@ impl Checker {
             );
         }
         let return_iterator_result =
-            self.filter_type(t, super::checker::Checker::is_return_iterator_result);
-        let mut return_type: Option<P<Type>> = None;
+            self.filter_type(t, super::checker::CheckerIn::is_return_iterator_result);
+        let mut return_type: Option<Ptr<'c, TypeIn<'c>>> = None;
         if return_iterator_result != self.never_type {
             return_type = self.get_type_of_property_of_type(
                 return_iterator_result,
@@ -573,13 +582,13 @@ impl Checker {
             );
         }
         if yield_type.is_none() && return_type.is_none() {
-            return IterationTypes::default();
+            return IterationTypesIn::default();
         }
         // From https://tc39.github.io/ecma262/#sec-iteratorresult-interface
         // > ... If the iterator does not have a return value, `value` is `undefined`. In that case, the
         // > `value` property may be absent from the conforming object if it does not inherit an explicit
         // > `value` property.
-        IterationTypes {
+        IterationTypesIn {
             yield_type,
             return_type: Some(return_type.unwrap_or(self.void_type)),
             next_type: None,
@@ -587,17 +596,17 @@ impl Checker {
     }
 
     // checker.go:6852
-    fn is_yield_iterator_result(&mut self, t: P<Type>) -> bool {
+    fn is_yield_iterator_result(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         self.is_iterator_result(t, IterationTypeKind::Yield)
     }
 
     // checker.go:6856
-    fn is_return_iterator_result(&mut self, t: P<Type>) -> bool {
+    fn is_return_iterator_result(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         self.is_iterator_result(t, IterationTypeKind::Return)
     }
 
     // checker.go:6860
-    fn is_iterator_result(&mut self, t: P<Type>, kind: IterationTypeKind) -> bool {
+    fn is_iterator_result(&mut self, t: Ptr<'c, TypeIn<'c>>, kind: IterationTypeKind) -> bool {
         // From https://tc39.github.io/ecma262/#sec-iteratorresult-interface:
         // > [done] is the result status of an iterator `next` method call. If the end of the iterator was reached `done` is `true`.
         // > If the end was not reached `done` is `false` and a value is available.
@@ -612,7 +621,7 @@ impl Checker {
     pub(crate) fn report_type_not_iterable_error(
         &mut self,
         error_node: P<Node>,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         allow_async_iterables: bool,
     ) -> P<Diagnostic> {
         let message: &'static Message = if allow_async_iterables {
@@ -647,7 +656,7 @@ impl Checker {
     pub(crate) fn get_iteration_diagnostic_details(
         &mut self,
         use_: IterationUse,
-        input_type: P<Type>,
+        input_type: Ptr<'c, TypeIn<'c>>,
         allows_strings: bool,
     ) -> (&'static Message, bool) {
         let yield_type = self.get_iteration_type_of_iterable(
@@ -688,7 +697,7 @@ pub fn is_es2015_or_later_iterable(n: &str) -> bool {
     )
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     // checker.go:6906
     pub(crate) fn check_alias_symbol(&mut self, node: P<Node>) {
         let mut symbol = self.get_symbol_of_declaration(node).unwrap();
@@ -1058,7 +1067,7 @@ impl Checker {
 
     // checker.go:7133
     fn get_declaration_spaces(&mut self, node: P<Node>) -> DeclarationSpaces {
-        fn alias_spaces(c: &mut Checker, node: P<Node>) -> DeclarationSpaces {
+        fn alias_spaces(c: &mut CheckerIn<'_>, node: P<Node>) -> DeclarationSpaces {
             let mut result = DeclarationSpaces::None;
             let symbol = c.get_symbol_of_declaration(node).unwrap();
             let target = c.resolve_alias(symbol);
@@ -1165,7 +1174,7 @@ impl Checker {
         index: usize,
     ) {
         fn visit(
-            c: &mut Checker,
+            c: &mut CheckerIn<'_>,
             node: P<Node>,
             type_parameters: &[P<Node>],
             index: usize,
@@ -1188,7 +1197,7 @@ impl Checker {
     // checker.go:7212
     pub(crate) fn register_for_unused_identifiers_check(&mut self, node: P<Node>) {
         let source_file = get_source_file_of_node(node).unwrap();
-        let links = self.source_file_links.get(source_file);
+        let links = self.source_file_links.get_in(&self.cx, source_file);
         links.identifier_check_nodes.borrow_mut().push(node);
     }
 
@@ -1549,7 +1558,7 @@ pub fn import_clause_from_imported(node: P<Node>) -> Option<P<Node>> {
     }
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:7454
     fn check_unused_infer_type_parameter(&mut self, node: P<Node>) {
         let type_parameter = node.as_infer_type_node().type_parameter;
@@ -1651,7 +1660,7 @@ impl Checker {
     // Returns the type of an expression. Unlike checkExpression, this function is simply concerned
     // with computing the type and may not fully check all contained sub-expressions for errors.
     // checker.go:7509
-    pub(crate) fn get_type_of_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn get_type_of_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         // Don't bother caching types that require no flow analysis and are quick to compute.
         let quick_type = self.get_quick_type_of_expression(node);
         if let Some(quick_type) = quick_type {
@@ -1682,7 +1691,10 @@ impl Checker {
     // Returns the type of an expression. Unlike checkExpression, this function is simply concerned
     // with computing the type and may not fully check all contained sub-expressions for errors.
     // checker.go:7533
-    pub(crate) fn get_quick_type_of_expression(&mut self, node: P<Node>) -> Option<P<Type>> {
+    pub(crate) fn get_quick_type_of_expression(
+        &mut self,
+        node: P<Node>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let expr = skip_parentheses(node);
         if is_await_expression(expr) {
             let t = self.get_quick_type_of_expression(expr.expression().unwrap());
@@ -1727,9 +1739,9 @@ impl Checker {
     // checker.go:7559
     fn get_return_type_of_single_non_generic_signature(
         &mut self,
-        func_type: P<Type>,
+        func_type: Ptr<'c, TypeIn<'c>>,
         kind: SignatureKind,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let signature = self.get_single_signature(func_type, kind, true /*allowMembers*/);
         if let Some(signature) = signature
             && signature.type_parameters().is_empty()
@@ -1743,7 +1755,7 @@ impl Checker {
     fn get_return_type_of_single_non_generic_signature_of_call_chain(
         &mut self,
         expr: P<Node>,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let func_type = self.check_expression(expr.expression().unwrap());
         let non_optional_type =
             self.get_optional_expression_type(func_type, expr.expression().unwrap());
@@ -1760,27 +1772,31 @@ impl Checker {
     }
 
     // checker.go:7577
-    pub(crate) fn check_non_null_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_non_null_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         let t = self.check_expression(node);
         self.check_non_null_type(t, node)
     }
 
     // checker.go:7581
-    pub(crate) fn check_non_null_type(&mut self, t: P<Type>, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_non_null_type(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        node: P<Node>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         self.check_non_null_type_with_reporter(
             t,
             node,
-            super::checker::Checker::report_object_possibly_null_or_undefined_error,
+            super::checker::CheckerIn::report_object_possibly_null_or_undefined_error,
         )
     }
 
     // checker.go:7585
     fn check_non_null_type_with_reporter(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         node: P<Node>,
-        mut report_error: impl FnMut(&mut Checker, P<Node>, TypeFacts),
-    ) -> P<Type> {
+        mut report_error: impl FnMut(&mut CheckerIn<'c>, P<Node>, TypeFacts),
+    ) -> Ptr<'c, TypeIn<'c>> {
         if self.strict_null_checks && t.flags().intersects(TypeFlags::Unknown) {
             if is_entity_name_expression(node) {
                 let node_text = crate::entity_name_to_string(node);
@@ -1805,7 +1821,11 @@ impl Checker {
     }
 
     // checker.go:7609
-    pub(crate) fn check_non_null_non_void_type(&mut self, t: P<Type>, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_non_null_non_void_type(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        node: P<Node>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let non_null_type = self.check_non_null_type(t, node);
         if non_null_type.flags().intersects(TypeFlags::Void) {
             if is_entity_name_expression(node) {
@@ -1883,14 +1903,14 @@ impl Checker {
     pub(crate) fn check_expression_with_contextual_type(
         &mut self,
         node: P<Node>,
-        contextual_type: P<Type>,
-        inference_context: Option<P<InferenceContext>>,
+        contextual_type: Ptr<'c, TypeIn<'c>>,
+        inference_context: Option<Ptr<'c, InferenceContextIn<'c>>>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         if self.census_on() {
             let callee = self.census.as_ref().unwrap().call_stack.last().copied().flatten();
             let span = self.census_begin(crate::workcensus::Cat::CtxCheck, || {
-                crate::workcensus::CKey::OptNode(callee)
+                crate::workcensus::CKeyIn::OptNode(callee)
             });
             let r = self.check_expression_with_contextual_type_worker(
                 node,
@@ -1901,7 +1921,7 @@ impl Checker {
             let timing = self.census_end(span).unwrap();
             self.census.as_mut().unwrap().record(
                 crate::workcensus::Cat::CtxCheck,
-                crate::workcensus::CKey::OptNode(callee),
+                crate::workcensus::CKeyIn::OptNode(callee),
                 timing,
                 inference_context.is_some() as u64,
                 0,
@@ -1920,10 +1940,10 @@ impl Checker {
     fn check_expression_with_contextual_type_worker(
         &mut self,
         node: P<Node>,
-        contextual_type: P<Type>,
-        inference_context: Option<P<InferenceContext>>,
+        contextual_type: Ptr<'c, TypeIn<'c>>,
+        inference_context: Option<Ptr<'c, InferenceContextIn<'c>>>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let context_node = Self::get_context_node(node).unwrap();
         self.push_contextual_type(context_node, Some(contextual_type), false /*isCache*/);
         self.push_inference_context(context_node, inference_context);
@@ -1969,7 +1989,7 @@ impl Checker {
     }
 
     // checker.go:7685
-    pub(crate) fn check_expression_cached(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_expression_cached(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         self.check_expression_cached_ex(node, CheckMode::Normal)
     }
 
@@ -1978,11 +1998,11 @@ impl Checker {
         &mut self,
         node: P<Node>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         if check_mode != CheckMode::Normal {
             return self.check_expression_ex(node, check_mode);
         }
-        let links = self.type_node_links.get(node);
+        let links = self.type_node_links.get_in(&self.cx, node);
         if links.resolved_type.get().is_none() {
             // When computing a type that we're going to cache, we need to ignore any ongoing control flow
             // analysis because variables may have transient types in indeterminable states. Moving flowLoopStart
@@ -2003,7 +2023,7 @@ impl Checker {
     // and requesting the contextual type might cause a circularity or other bad behaviour.
     // It sets the contextual type of the node to any before calling getTypeOfExpression.
     // checker.go:7714
-    pub fn get_context_free_type_of_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub fn get_context_free_type_of_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         if let Some(&cached) = self.context_free_types.get(&node) {
             return cached;
         }
@@ -2016,12 +2036,16 @@ impl Checker {
     }
 
     // checker.go:7725
-    pub(crate) fn check_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         self.check_expression_ex(node, CheckMode::Normal)
     }
 
     // checker.go:7729
-    pub(crate) fn check_expression_ex(&mut self, node: P<Node>, check_mode: CheckMode) -> P<Type> {
+    pub(crate) fn check_expression_ex(
+        &mut self,
+        node: P<Node>,
+        check_mode: CheckMode,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let save_current_node = self.current_node;
         self.current_node = Some(node);
         self.instantiation_count = 0;
@@ -2052,7 +2076,7 @@ impl Checker {
     }
 
     // checker.go:7745
-    fn check_const_enum_access(&mut self, node: P<Node>, t: P<Type>) {
+    fn check_const_enum_access(&mut self, node: P<Node>, t: Ptr<'c, TypeIn<'c>>) {
         // enum object type for const enums are only permitted in:
         // - 'left' in property access
         // - 'object' in indexed access
@@ -2118,9 +2142,9 @@ impl Checker {
     pub(crate) fn instantiate_type_with_single_generic_call_signature(
         &mut self,
         node: P<Node>,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         if !check_mode.intersects(CheckMode::Inferential | CheckMode::SkipGenericFunctions) {
             return t;
         }
@@ -2163,7 +2187,7 @@ impl Checker {
         // if the outer function returns a function type with a single non-generic call signature and
         // if some of the outer function type parameters have no inferences so far. If so, we can
         // potentially add inferred type parameters to the outer function return type.
-        let mut return_signature: Option<P<Signature>> = None;
+        let mut return_signature: Option<Ptr<'c, SignatureIn<'c>>> = None;
         if let Some(context_signature) = context.signature.get() {
             let return_type = self.get_return_type_of_signature(context_signature);
             return_signature = self.get_single_call_or_construct_signature(return_type);
@@ -2183,7 +2207,7 @@ impl Checker {
                 );
             // Infer from the parameters of the instantiated signature to the parameters of the
             // contextual signature starting with an empty set of inference candidates.
-            let inferences: Vec<P<InferenceInfo>> = context
+            let inferences: Vec<Ptr<'c, InferenceInfoIn<'c>>> = context
                 .inferences
                 .get()
                 .iter()
@@ -2244,18 +2268,18 @@ impl Checker {
     // checker.go:7856
     fn get_unique_type_parameters(
         &mut self,
-        context: P<InferenceContext>,
-        type_parameters: &[P<Type>],
-    ) -> Vec<P<Type>> {
-        let mut old_type_parameters: Vec<P<Type>> = Vec::new();
-        let mut new_type_parameters: Vec<P<Type>> = Vec::new();
-        let mut result: Vec<P<Type>> = Vec::with_capacity(type_parameters.len());
+        context: Ptr<'c, InferenceContextIn<'c>>,
+        type_parameters: &[Ptr<'c, TypeIn<'c>>],
+    ) -> Vec<Ptr<'c, TypeIn<'c>>> {
+        let mut old_type_parameters: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
+        let mut new_type_parameters: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
+        let mut result: Vec<Ptr<'c, TypeIn<'c>>> = Vec::with_capacity(type_parameters.len());
         for &tp in type_parameters {
             let name = tp.symbol().unwrap().name();
             if has_type_parameter_by_name(context.inferred_type_parameters(), name)
                 || has_type_parameter_by_name(&result, name)
             {
-                let mut all: Vec<P<Type>> = context.inferred_type_parameters().to_vec();
+                let mut all: Vec<Ptr<'c, TypeIn<'c>>> = context.inferred_type_parameters().to_vec();
                 all.extend_from_slice(&result);
                 let new_name = get_unique_type_parameter_name(&all, name);
                 let symbol = self.new_symbol(SymbolFlags::TypeParameter, alloc_str(&new_name));
@@ -2280,12 +2304,15 @@ impl Checker {
 }
 
 // checker.go:7883
-pub fn has_type_parameter_by_name(type_parameters: &[P<Type>], name: &str) -> bool {
+pub fn has_type_parameter_by_name<'c>(type_parameters: &[Ptr<'c, TypeIn<'c>>], name: &str) -> bool {
     type_parameters.iter().any(|tp| tp.symbol().unwrap().name() == name)
 }
 
 // checker.go:7889
-pub fn get_unique_type_parameter_name(type_parameters: &[P<Type>], base_name: &str) -> String {
+pub fn get_unique_type_parameter_name<'c>(
+    type_parameters: &[Ptr<'c, TypeIn<'c>>],
+    base_name: &str,
+) -> String {
     let mut base_name = base_name;
     while base_name.len() > 1 && base_name.as_bytes()[base_name.len() - 1].is_ascii_digit() {
         base_name = &base_name[..base_name.len() - 1];
@@ -2300,9 +2327,13 @@ pub fn get_unique_type_parameter_name(type_parameters: &[P<Type>], base_name: &s
     }
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:7903
-    fn check_expression_worker(&mut self, node: P<Node>, check_mode: CheckMode) -> P<Type> {
+    fn check_expression_worker(
+        &mut self,
+        node: P<Node>,
+        check_mode: CheckMode,
+    ) -> Ptr<'c, TypeIn<'c>> {
         match node.kind() {
             Kind::Identifier => self.check_identifier(node, check_mode),
             Kind::PrivateIdentifier => self.check_private_identifier_expression(node),
@@ -2383,7 +2414,7 @@ impl Checker {
     }
 
     // checker.go:8009
-    fn check_private_identifier_expression(&mut self, node: P<Node>) -> P<Type> {
+    fn check_private_identifier_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         self.check_grammar_private_identifier_expression(node);
         let symbol = self.get_symbol_for_private_identifier_expression(node);
         if let Some(symbol) = symbol {
@@ -2400,7 +2431,7 @@ impl Checker {
         &mut self,
         node: P<Node>,
     ) -> Option<P<Symbol>> {
-        let links = self.symbol_node_links.get(node);
+        let links = self.symbol_node_links.get_in(&self.cx, node);
         if links.resolved_symbol.get().is_none() {
             let symbol = Self::lookup_symbol_for_private_identifier_declaration(node.text(), node);
             links.resolved_symbol.set(symbol);
@@ -2409,7 +2440,7 @@ impl Checker {
     }
 
     // checker.go:8026
-    pub(crate) fn check_super_expression(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn check_super_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         let is_call_expression = is_call_expression(node.parent().unwrap())
             && node.parent().unwrap().expression() == Some(node);
         let immediate_container =
@@ -2567,7 +2598,7 @@ impl Checker {
                     if !is_source_file(cur)
                         || is_external_or_common_js_module(cur.as_source_file_p())
                     {
-                        let links = self.node_links.get(cur);
+                        let links = self.node_links.get_in(&self.cx, cur);
                         links.flags.set(
                             links.flags.get()
                                 | NodeCheckFlags::ContainsSuperPropertyInStaticInitializer,
@@ -2597,12 +2628,12 @@ impl Checker {
     }
 
     // checker.go:8148
-    fn check_template_expression(&mut self, node: P<Node>) -> P<Type> {
+    fn check_template_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         let expr = node.as_template_expression();
         let spans = expr.template_spans.nodes();
         let length = spans.len();
         let mut texts: Vec<&str> = vec![""; length + 1];
-        let mut types: Vec<P<Type>> = Vec::with_capacity(length);
+        let mut types: Vec<Ptr<'c, TypeIn<'c>>> = Vec::with_capacity(length);
         texts[0] = expr.head.text();
         for (i, &span) in spans.iter().enumerate() {
             let t = self.check_expression(span.expression().unwrap());
@@ -2638,7 +2669,7 @@ impl Checker {
             some_type(
                 self,
                 contextual_type,
-                super::checker::Checker::is_template_literal_contextual_type,
+                super::checker::CheckerIn::is_template_literal_contextual_type,
             )
         } {
             return self.get_template_literal_type(&texts, &types);
@@ -2655,7 +2686,7 @@ impl Checker {
     }
 
     // checker.go:8180
-    fn is_template_literal_contextual_type(&mut self, t: P<Type>) -> bool {
+    fn is_template_literal_contextual_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         t.flags().intersects(TypeFlags::StringLiteral | TypeFlags::TemplateLiteral)
             || t.flags().intersects(TypeFlags::InstantiableNonPrimitive) && {
                 let constraint = self.get_base_constraint_of_type(t).unwrap_or(self.unknown_type);
@@ -2664,8 +2695,8 @@ impl Checker {
     }
 
     // checker.go:8184
-    fn check_regular_expression_literal(&mut self, node: P<Node>) -> P<Type> {
-        let node_links = self.node_links.get(node);
+    fn check_regular_expression_literal(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
+        let node_links = self.node_links.get_in(&self.cx, node);
         if !node_links.flags.get().intersects(NodeCheckFlags::TypeChecked) {
             node_links.flags.set(node_links.flags.get() | NodeCheckFlags::TypeChecked);
             self.check_grammar_regular_expression_literal(node);
@@ -2674,9 +2705,13 @@ impl Checker {
     }
 
     // checker.go:8193
-    pub(crate) fn check_array_literal(&mut self, node: P<Node>, check_mode: CheckMode) -> P<Type> {
+    pub(crate) fn check_array_literal(
+        &mut self,
+        node: P<Node>,
+        check_mode: CheckMode,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let elements = node.elements();
-        let mut element_types: Vec<P<Type>> = vec![self.error_type; elements.len()];
+        let mut element_types: Vec<Ptr<'c, TypeIn<'c>>> = vec![self.error_type; elements.len()];
         let mut element_infos: Vec<TupleElementInfo> =
             vec![TupleElementInfo::default(); elements.len()];
         self.push_cached_contextual_type(node);
@@ -2784,7 +2819,7 @@ impl Checker {
                     some_type(
                         self,
                         contextual_type,
-                        super::checker::Checker::is_mutable_array_like_type,
+                        super::checker::CheckerIn::is_mutable_array_like_type,
                     )
                 });
             let tuple = self.create_tuple_type_ex(
@@ -2795,7 +2830,7 @@ impl Checker {
             return self.create_array_literal_type(tuple);
         }
 
-        let element_type: P<Type> = if !element_types.is_empty() {
+        let element_type: Ptr<'c, TypeIn<'c>> = if !element_types.is_empty() {
             for (i, element) in element_types.iter_mut().enumerate() {
                 let e = *element;
                 if element_infos[i].flags.intersects(ElementFlags::Variadic) {
@@ -2806,12 +2841,12 @@ impl Checker {
                             number_type,
                             AccessFlags::None,
                             None,
-                            AliasArg::None,
+                            AliasArgIn::None,
                         )
                         .unwrap_or(self.any_type);
                 }
             }
-            self.get_union_type_ex(&element_types, UnionReduction::Subtype, AliasArg::None, None)
+            self.get_union_type_ex(&element_types, UnionReduction::Subtype, AliasArgIn::None, None)
         } else if self.strict_null_checks {
             self.implicit_never_type
         } else {
@@ -2822,7 +2857,7 @@ impl Checker {
     }
 
     // checker.go:8275
-    fn create_array_literal_type(&mut self, t: P<Type>) -> P<Type> {
+    fn create_array_literal_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>> {
         if !t.object_flags().intersects(ObjectFlags::Reference) {
             return t;
         }
@@ -2847,9 +2882,13 @@ pub fn is_spread_into_call_or_new(node: P<Node>) -> bool {
     is_spread_element(parent) && is_call_or_new_expression(parent.parent().unwrap())
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:8294
-    pub(crate) fn check_qualified_name(&mut self, node: P<Node>, check_mode: CheckMode) -> P<Type> {
+    pub(crate) fn check_qualified_name(
+        &mut self,
+        node: P<Node>,
+        check_mode: CheckMode,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let left = node.as_qualified_name().left;
         let left_type = if is_part_of_type_query(node) && is_this_identifier(left) {
             let t = self.check_this_expression(left);
@@ -2868,7 +2907,11 @@ impl Checker {
     }
 
     // checker.go:8305
-    fn check_indexed_access(&mut self, node: P<Node>, check_mode: CheckMode) -> P<Type> {
+    fn check_indexed_access(
+        &mut self,
+        node: P<Node>,
+        check_mode: CheckMode,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if node.flags().intersects(NodeFlags::OptionalChain) {
             return self.check_element_access_chain(node, check_mode);
         }
@@ -2877,7 +2920,11 @@ impl Checker {
     }
 
     // checker.go:8312
-    fn check_element_access_chain(&mut self, node: P<Node>, check_mode: CheckMode) -> P<Type> {
+    fn check_element_access_chain(
+        &mut self,
+        node: P<Node>,
+        check_mode: CheckMode,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let expression = node.expression().unwrap();
         let expr_type = self.check_expression(expression);
         let non_optional_type = self.get_optional_expression_type(expr_type, expression);
@@ -2890,9 +2937,9 @@ impl Checker {
     fn check_element_access_expression(
         &mut self,
         node: P<Node>,
-        expr_type: P<Type>,
+        expr_type: Ptr<'c, TypeIn<'c>>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let mut object_type = expr_type;
         if get_assignment_target_kind(node) != AssignmentKind::None
             || Self::is_method_access_for_call(node)
@@ -2940,7 +2987,7 @@ impl Checker {
                 effective_index_type,
                 access_flags,
                 Some(node),
-                AliasArg::None,
+                AliasArgIn::None,
             )
             .unwrap_or(self.error_type);
         let resolved_symbol = self.get_resolved_symbol_or_nil(node);
@@ -3003,7 +3050,7 @@ impl Checker {
 
     // Return true if the given type is considered to have numeric property names.
     // checker.go:8388
-    fn has_numeric_property_names(&mut self, t: P<Type>) -> bool {
+    fn has_numeric_property_names(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         let number_type = self.number_type;
         self.get_index_infos_of_type(t).len() == 1
             && self.get_index_info_of_type(t, number_type).is_some()
@@ -3012,9 +3059,9 @@ impl Checker {
     // checker.go:8392
     pub(crate) fn check_indexed_access_index_type(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         access_node: P<Node>,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         if !t.flags().intersects(TypeFlags::IndexedAccess) {
             return t;
         }
@@ -3069,7 +3116,7 @@ impl Checker {
     // checker.go:8429
     fn get_constituent_property(
         &mut self,
-        object_type: P<Type>,
+        object_type: Ptr<'c, TypeIn<'c>>,
         property_name: &str,
     ) -> Option<P<Symbol>> {
         let apparent_type = self.get_apparent_type(object_type);
@@ -3087,7 +3134,7 @@ impl Checker {
     }
 
     // checker.go:8439
-    fn check_import_call_expression(&mut self, node: P<Node>) -> P<Type> {
+    fn check_import_call_expression(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         // Check grammar of dynamic import
         self.check_grammar_import_call_expression(node);
         let args = node.arguments();
@@ -3106,7 +3153,7 @@ impl Checker {
             );
         }
         let specifier_type = self.check_expression_cached(specifier);
-        let mut options_type: Option<P<Type>> = None;
+        let mut options_type: Option<Ptr<'c, TypeIn<'c>>> = None;
         if args.len() > 1 {
             options_type = Some(self.check_expression_cached(args[1]));
         }
@@ -3125,7 +3172,7 @@ impl Checker {
                 &[&type_string],
             );
         }
-        let mut import_attributes_type: Option<P<Type>> = None;
+        let mut import_attributes_type: Option<Ptr<'c, TypeIn<'c>>> = None;
         if let Some(options_type) = options_type {
             let import_call_options_type = self.get_global_import_call_options_type_checked();
             if import_call_options_type != self.empty_object_type {
@@ -3195,7 +3242,11 @@ impl Checker {
      * @returns On success, the expression's signature's return type. On failure, anyType.
      */
     // checker.go:8496
-    fn check_call_expression(&mut self, node: P<Node>, check_mode: CheckMode) -> P<Type> {
+    fn check_call_expression(
+        &mut self,
+        node: P<Node>,
+        check_mode: CheckMode,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if self.compiler_options.rewrite_relative_import_extensions.is_true()
             && is_in_js_file(node)
             && is_require_call(node, false /*requireStringLiteralLikeArgument*/)
@@ -3267,7 +3318,11 @@ impl Checker {
     }
 
     // checker.go:8538
-    pub(crate) fn check_deprecated_signature(&mut self, sig: P<Signature>, node: P<Node>) {
+    pub(crate) fn check_deprecated_signature(
+        &mut self,
+        sig: Ptr<'c, SignatureIn<'c>>,
+        node: P<Node>,
+    ) {
         if sig.flags().intersects(SignatureFlags::IsSignatureCandidateForOverloadFailure) {
             return;
         }
@@ -3346,10 +3401,10 @@ impl Checker {
     pub fn get_resolved_signature(
         &mut self,
         node: P<Node>,
-        candidates_out_array: Option<&mut Vec<P<Signature>>>,
+        candidates_out_array: Option<&mut Vec<Ptr<'c, SignatureIn<'c>>>>,
         check_mode: CheckMode,
-    ) -> P<Signature> {
-        let links = self.signature_links.get(node);
+    ) -> Ptr<'c, SignatureIn<'c>> {
+        let links = self.signature_links.get_in(&self.cx, node);
         // If getResolvedSignature has already been called, we will have cached the resolvedSignature.
         // However, it is possible that either candidatesOutArray was not passed in the first time,
         // or that a different candidatesOutArray was passed in. Therefore, we need to redo the work
@@ -3404,9 +3459,9 @@ impl Checker {
     fn resolve_signature(
         &mut self,
         node: P<Node>,
-        candidates_out_array: Option<&mut Vec<P<Signature>>>,
+        candidates_out_array: Option<&mut Vec<Ptr<'c, SignatureIn<'c>>>>,
         check_mode: CheckMode,
-    ) -> P<Signature> {
+    ) -> Ptr<'c, SignatureIn<'c>> {
         match node.kind() {
             Kind::CallExpression => {
                 self.resolve_call_expression(node, candidates_out_array, check_mode)
@@ -3432,9 +3487,9 @@ impl Checker {
     fn resolve_call_expression(
         &mut self,
         node: P<Node>,
-        candidates_out_array: Option<&mut Vec<P<Signature>>>,
+        candidates_out_array: Option<&mut Vec<Ptr<'c, SignatureIn<'c>>>>,
         check_mode: CheckMode,
-    ) -> P<Signature> {
+    ) -> Ptr<'c, SignatureIn<'c>> {
         let expression = node.expression().unwrap();
         if expression.kind() == Kind::SuperKeyword {
             let super_type = self.check_super_expression(expression);
@@ -3489,7 +3544,7 @@ impl Checker {
         func_type = self.check_non_null_type_with_reporter(
             func_type,
             expression,
-            super::checker::Checker::report_cannot_invoke_possibly_null_or_undefined_error,
+            super::checker::CheckerIn::report_cannot_invoke_possibly_null_or_undefined_error,
         );
         if func_type == self.silent_never_type {
             return self.silent_never_signature;

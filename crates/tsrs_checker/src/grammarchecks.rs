@@ -9,7 +9,7 @@ use tsrs_diagnostics as diagnostics;
 use tsrs_diagnostics::Message;
 use tsrs_scanner as scanner;
 
-impl Checker {
+impl CheckerIn<'_> {
     // grammarchecks.go:19
     pub(crate) fn grammar_error_on_first_token(
         &mut self,
@@ -103,7 +103,7 @@ pub(crate) fn get_identifier_from_entity_name_expression(node: P<Node>) -> Optio
 // Body of the scanner error callback installed by checkGrammarRegularExpressionLiteral. The Rust scanner buffers
 // errors instead of calling back, so they are drained (in report order) right after every scanner call.
 fn on_reg_exp_scanner_errors(
-    c: &mut Checker,
+    c: &mut CheckerIn<'_>,
     s: &mut Scanner,
     source_file: P<SourceFile>,
     last_error: &mut Option<P<Diagnostic>>,
@@ -130,7 +130,7 @@ fn on_reg_exp_scanner_errors(
     }
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     // grammarchecks.go:69
     pub(crate) fn check_grammar_regular_expression_literal(&mut self, node: P<Node>) -> bool {
         let source_file = ast::get_source_file_of_node(node).unwrap();
@@ -1459,7 +1459,7 @@ impl Checker {
         {
             return self.grammar_error_on_node(parameter.name, &diagnostics::AN_INDEX_SIGNATURE_PARAMETER_TYPE_CANNOT_BE_A_LITERAL_TYPE_OR_GENERIC_TYPE_CONSIDER_USING_A_MAPPED_OBJECT_TYPE_INSTEAD, &[]);
         }
-        if !every_type(self, t, super::checker::Checker::is_valid_index_key_type) {
+        if !every_type(self, t, super::checker::CheckerIn::is_valid_index_key_type) {
             return self.grammar_error_on_node(parameter.name, &diagnostics::AN_INDEX_SIGNATURE_PARAMETER_TYPE_MUST_BE_STRING_NUMBER_SYMBOL_OR_A_TEMPLATE_LITERAL_TYPE, &[]);
         }
         if index_signature.function_like_base.type_.get().is_none() {
@@ -3207,7 +3207,7 @@ fn is_initializer_big_int_literal_expression(expr: P<Node>) -> bool {
     false
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     // grammarchecks.go:1978
     fn is_initializer_simple_literal_enum_reference(&mut self, expr: P<Node>) -> bool {
         if is_property_access_expression(expr) {
@@ -3283,7 +3283,7 @@ impl Checker {
     pub(crate) fn check_grammar_statement_in_ambient_context(&mut self, node: P<Node>) -> bool {
         if node.flags().intersects(NodeFlags::Ambient) {
             // Find containing block which is either Block, ModuleBlock, SourceFile
-            let links = self.node_links.get(node);
+            let links = self.node_links.get_in(&self.cx, node);
             let parent = node.parent().unwrap();
             if !links.has_reported_statement_in_ambient_context.get()
                 && (ast::is_function_like(parent) || ast::is_accessor(parent))
@@ -3306,7 +3306,7 @@ impl Checker {
                 || parent.kind() == Kind::ModuleBlock
                 || parent.kind() == Kind::SourceFile
             {
-                let links = self.node_links.get(parent);
+                let links = self.node_links.get_in(&self.cx, parent);
                 // Check if the containing block ever report this error
                 if !links.has_reported_statement_in_ambient_context.get() {
                     let reported = self.grammar_error_on_first_token(

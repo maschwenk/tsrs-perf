@@ -11,8 +11,8 @@
 //! bookkeeping after it ends is measured and charged to the enclosing span; the remaining per-span cost is calibrated
 //! at startup and subtracted.
 
-use crate::checker::Checker;
-use crate::types::{ConditionalRoot, Type};
+use crate::checker::CheckerIn;
+use crate::types::{ConditionalRootIn, TypeIn};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::fmt::Write as _;
 use std::sync::{Mutex, OnceLock};
@@ -20,6 +20,7 @@ use std::time::Instant;
 use tsrs_ast as ast;
 use tsrs_ast::{Node, Symbol};
 use tsrs_core::P;
+use tsrs_core::Ptr;
 
 /// `TSRS_WORK_CENSUS_SLOW`=<ms>: print spans of a few categories that take longer (diagnosis only).
 pub(crate) fn slow_threshold_ns() -> u64 {
@@ -95,9 +96,9 @@ impl Cat {
 
 /// What a stat row is keyed by. Names are resolved when the census is collected.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CKey {
+pub enum CKeyIn<'c> {
     None,
-    Root(P<ConditionalRoot>),
+    Root(Ptr<'c, ConditionalRootIn<'c>>),
     Node(P<Node>),
     OptNode(Option<P<Node>>),
     /// Relation kind (0 assignable, 1 comparable, 2 subtype, 3 strict subtype, 4 identity, 5 other), the target's
@@ -108,6 +109,7 @@ pub enum CKey {
     /// A mapped type (its declaration node) with the bucket of its key count.
     Mapped(Option<P<Node>>, u32),
 }
+pub type CKey = CKeyIn<'static>;
 
 #[derive(Default, Clone, Copy)]
 pub struct Stat {
@@ -123,10 +125,11 @@ pub struct Stat {
 }
 
 #[derive(Clone, Copy)]
-pub struct Span {
+pub struct SpanIn<'c> {
     cat: Cat,
-    key: CKey,
+    key: CKeyIn<'c>,
 }
+pub type Span = SpanIn<'static>;
 
 #[derive(Clone, Copy)]
 pub struct Timing {
@@ -144,17 +147,17 @@ struct Frame {
     overhead_ns: u64,
 }
 
-pub struct Census {
+pub struct CensusIn<'c> {
     epoch: Instant,
     pair_ns: f64,
     pending_end: u64,
     stack: Vec<Frame>,
     depth: [u32; CAT_COUNT],
-    active: FxHashMap<(Cat, CKey), u32>,
+    active: FxHashMap<(Cat, CKeyIn<'c>), u32>,
     frames: u64,
-    pub(crate) stats: FxHashMap<(Cat, CKey), Stat>,
+    pub(crate) stats: FxHashMap<(Cat, CKeyIn<'c>), Stat>,
     /// Distribution fan-out per conditional root and size bucket: count, constituents, never results, time.
-    pub(crate) fanout: FxHashMap<(P<ConditionalRoot>, u32), Stat>,
+    pub(crate) fanout: FxHashMap<(Ptr<'c, ConditionalRootIn<'c>>, u32), Stat>,
     /// structuredTypeRelatedTo pairs (source id, target id) -> relation kinds seen.
     pub(crate) rel_pairs: FxHashMap<(u32, u32), u8>,
     /// recursiveTypeRelatedTo cache per relation kind: hit, miss, maybe-stack hit.
@@ -180,6 +183,7 @@ pub struct Census {
     pub(crate) call_stack: Vec<Option<P<Node>>>,
     pub(crate) file_wall_ns: u64,
 }
+pub type Census = CensusIn<'static>;
 
 pub(crate) fn bucket(n: usize) -> u32 {
     if n <= 1 { 0 } else { (n - 1).bit_width() }
@@ -189,9 +193,9 @@ fn bucket_label(b: u32) -> String {
     if b == 0 { "<=1".to_string() } else { format!("{}..{}", (1usize << (b - 1)) + 1, 1usize << b) }
 }
 
-impl Census {
-    pub(crate) fn new() -> Box<Census> {
-        let mut c = Box::new(Census {
+impl<'c> CensusIn<'c> {
+    pub(crate) fn new() -> Box<CensusIn<'c>> {
+        let mut c = Box::new(CensusIn {
             epoch: Instant::now(),
             pair_ns: 0.0,
             pending_end: 0,
@@ -219,12 +223,12 @@ impl Census {
         });
         // Calibrate what a nested span costs its parent beyond the measured bookkeeping (the clock reads at its
         // edges): run empty spans with a record each inside an outer span.
-        let outer = c.begin(Cat::File, CKey::None);
+        let outer = c.begin(Cat::File, CKeyIn::None);
         let n = 200_000u64;
         for i in 0..n {
-            let s = c.begin(Cat::Union, CKey::Bucket((i % 4) as u32));
+            let s = c.begin(Cat::Union, CKeyIn::Bucket((i % 4) as u32));
             let t = c.end(s);
-            c.record(Cat::Union, CKey::Bucket((i % 4) as u32), t, 0, 0, 0);
+            c.record(Cat::Union, CKeyIn::Bucket((i % 4) as u32), t, 0, 0, 0);
         }
         let t = c.end(outer);
         c.pair_ns = t.incl_ns as f64 / n as f64;
@@ -239,16 +243,16 @@ impl Census {
     }
 
     #[inline]
-    fn begin(&mut self, cat: Cat, key: CKey) -> Span {
+    fn begin(&mut self, cat: Cat, key: CKeyIn<'c>) -> SpanIn<'c> {
         self.depth[cat as usize] += 1;
         *self.active.entry((cat, key)).or_insert(0) += 1;
         let start = self.now();
         self.stack.push(Frame { start, child_ns: 0, child_frames: 0, overhead_ns: 0 });
-        Span { cat, key }
+        SpanIn { cat, key }
     }
 
     #[inline]
-    fn end(&mut self, span: Span) -> Timing {
+    fn end(&mut self, span: SpanIn<'c>) -> Timing {
         let now = self.now();
         self.pending_end = now;
         let f = self.stack.pop().unwrap();
@@ -273,7 +277,7 @@ impl Census {
         Timing { incl_ns: incl, self_ns, outer, key_outer }
     }
 
-    pub(crate) fn record(&mut self, cat: Cat, key: CKey, t: Timing, a: u64, b: u64, c: u64) {
+    pub(crate) fn record(&mut self, cat: Cat, key: CKeyIn<'c>, t: Timing, a: u64, b: u64, c: u64) {
         let s = self.stats.entry((cat, key)).or_default();
         s.count += 1;
         if t.outer {
@@ -316,7 +320,7 @@ impl Census {
     }
 }
 
-pub(crate) fn rel_kind(c: &Checker, rel: P<crate::relater_types::Relation>) -> u8 {
+pub(crate) fn rel_kind<'c>(c: &CheckerIn<'c>, rel: Ptr<'c, crate::relater_types::Relation>) -> u8 {
     if rel == c.assignable_relation {
         0
     } else if rel == c.comparable_relation {
@@ -350,7 +354,7 @@ const KIND_LABELS: [&str; 12] = [
     "other",
 ];
 
-pub(crate) fn type_identity(t: P<Type>) -> (Option<P<Symbol>>, u8) {
+pub(crate) fn type_identity<'c>(t: Ptr<'c, TypeIn<'c>>) -> (Option<P<Symbol>>, u8) {
     use crate::types::TypeFlags;
 
     if let Some(alias) = t.alias()
@@ -449,25 +453,25 @@ fn node_label(node: P<Node>) -> String {
     format!("{} @ {}", enclosing_declaration_name(node), file_and_line(node))
 }
 
-impl CKey {
+impl CKeyIn<'_> {
     fn label(self) -> String {
         match self {
-            CKey::None => "-".to_string(),
-            CKey::Root(root) => {
+            CKeyIn::None => "-".to_string(),
+            CKeyIn::Root(root) => {
                 let node_part = root.node.get().map_or_default(node_label);
                 match root.alias.get().and_then(|a| a.symbol()) {
                     Some(s) => format!("alias {} | {node_part}", s.name()),
                     None => format!("(no alias) {node_part}"),
                 }
             }
-            CKey::Node(n) => node_label(n),
-            CKey::OptNode(n) => n.map_or_else(|| "(no declaration)".to_string(), node_label),
-            CKey::Rel(r, s, k) => match s {
+            CKeyIn::Node(n) => node_label(n),
+            CKeyIn::OptNode(n) => n.map_or_else(|| "(no declaration)".to_string(), node_label),
+            CKeyIn::Rel(r, s, k) => match s {
                 Some(s) => format!("{} -> {}", REL_NAMES[r as usize], symbol_label(s)),
                 None => format!("{} -> <{}>", REL_NAMES[r as usize], KIND_LABELS[k as usize]),
             },
-            CKey::Bucket(b) => format!("size {}", bucket_label(b)),
-            CKey::Mapped(n, b) => format!(
+            CKeyIn::Bucket(b) => format!("size {}", bucket_label(b)),
+            CKeyIn::Mapped(n, b) => format!(
                 "{} | keys {}",
                 n.map_or_else(|| "?".to_string(), node_label),
                 bucket_label(b)
@@ -506,7 +510,7 @@ struct Global {
 
 static GLOBAL: Mutex<Option<Global>> = Mutex::new(None);
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     pub fn census_enabled() -> bool {
         census_path().is_some()
     }
@@ -523,17 +527,21 @@ impl Checker {
     }
 
     #[inline]
-    pub(crate) fn census_mut(&mut self) -> Option<&mut Census> {
+    pub(crate) fn census_mut(&mut self) -> Option<&mut CensusIn<'c>> {
         if cfg!(feature = "work-census") { self.census.as_deref_mut() } else { None }
     }
 
     #[inline]
-    pub(crate) fn census_begin(&mut self, cat: Cat, key: impl FnOnce() -> CKey) -> Option<Span> {
+    pub(crate) fn census_begin(
+        &mut self,
+        cat: Cat,
+        key: impl FnOnce() -> CKeyIn<'c>,
+    ) -> Option<SpanIn<'c>> {
         self.census_mut().map(|c| c.begin(cat, key()))
     }
 
     #[inline]
-    pub(crate) fn census_end(&mut self, span: Option<Span>) -> Option<Timing> {
+    pub(crate) fn census_end(&mut self, span: Option<SpanIn<'c>>) -> Option<Timing> {
         match (span, self.census_mut()) {
             (Some(span), Some(c)) => Some(c.end(span)),
             _ => None,
@@ -548,7 +556,8 @@ impl Checker {
         g.total_wall_ns += c.file_wall_ns;
         g.frames += c.frames;
         g.pair_ns = c.pair_ns;
-        let mut rows: Vec<((Cat, CKey), Stat)> = c.stats.iter().map(|(k, v)| (*k, *v)).collect();
+        let mut rows: Vec<((Cat, CKeyIn<'c>), Stat)> =
+            c.stats.iter().map(|(k, v)| (*k, *v)).collect();
         rows.sort_by_key(|((cat, _), s)| {
             (*cat, std::cmp::Reverse(s.incl_ns), std::cmp::Reverse(s.count))
         });
@@ -556,11 +565,11 @@ impl Checker {
             let e = g.stats.entry((cat, key.label())).or_default();
             add_stat(e, &s);
         }
-        let mut fan: Vec<((P<ConditionalRoot>, u32), Stat)> =
+        let mut fan: Vec<((Ptr<'c, ConditionalRootIn<'c>>, u32), Stat)> =
             c.fanout.iter().map(|(k, v)| (*k, *v)).collect();
         fan.sort_by_key(|(_, s)| std::cmp::Reverse(s.incl_ns));
         for ((root, b), s) in fan {
-            let e = g.fanout.entry((CKey::Root(root).label(), b)).or_default();
+            let e = g.fanout.entry((CKeyIn::Root(root).label(), b)).or_default();
             add_stat(e, &s);
         }
         g.rel_pairs_total += c.rel_pairs.len() as u64;
@@ -596,7 +605,10 @@ impl Checker {
         let mut rows: Vec<(Option<P<Node>>, Stat)> = by_callee.into_iter().collect();
         rows.sort_by_key(|(_, s)| std::cmp::Reverse(s.incl_ns));
         for (decl, s) in rows.into_iter().take(200) {
-            add_stat(g.infer_repeat_by_callee.entry(CKey::OptNode(decl).label()).or_default(), &s);
+            add_stat(
+                g.infer_repeat_by_callee.entry(CKeyIn::OptNode(decl).label()).or_default(),
+                &s,
+            );
         }
         for (i, s) in c.flow_hist.iter().enumerate() {
             add_stat(&mut g.flow_hist[i], s);

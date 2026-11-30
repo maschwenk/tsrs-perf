@@ -10,11 +10,11 @@ use tsrs_core::*;
     clippy::redundant_pub_crate,
     reason = "Only the public API is re-exported; implementation helpers remain crate-private."
 )]
-pub(crate) fn is_expanding(ctx: P<NodeBuilderContext>) -> bool {
+pub(crate) fn is_expanding<'c>(ctx: Ptr<'c, NodeBuilderContextIn<'c>>) -> bool {
     ctx.max_expansion_depth.get().is_some()
 }
 
-impl NodeBuilderImpl {
+impl<'c> NodeBuilderImplIn<'c> {
     // nodebuilder_hover.go:25
     // expandSymbolForHover produces declaration nodes (class, interface, enum, module) for a symbol
     // for expandable hover. This is a focused alternative to the full symbolTableToDeclarationStatements
@@ -23,7 +23,7 @@ impl NodeBuilderImpl {
     // modifier computation, alias resolution, visited symbols tracking).
     pub(crate) fn expand_symbol_for_hover(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
     ) -> Vec<P<Node>> {
         let mut results: Vec<P<Node>> = Vec::new();
@@ -51,7 +51,7 @@ impl NodeBuilderImpl {
 
     // nodebuilder_hover.go:52
     // expandEnumDecl produces an EnumDeclaration node with all members.
-    fn expand_enum_decl(&self, c: &mut Checker, symbol: P<Symbol>) -> P<Node> {
+    fn expand_enum_decl(&self, c: &mut CheckerIn<'c>, symbol: P<Symbol>) -> P<Node> {
         let name = symbol_name(symbol);
         let ctx = self.ctx();
         ctx.approximate_length.set(ctx.approximate_length.get() + 9 + name.len());
@@ -114,7 +114,7 @@ impl NodeBuilderImpl {
     }
 
     // nodebuilder_hover.go:92
-    fn enum_member_initializer(&self, c: &mut Checker, p: P<Symbol>) -> Option<P<Node>> {
+    fn enum_member_initializer(&self, c: &mut CheckerIn<'c>, p: P<Symbol>) -> Option<P<Node>> {
         let member_decl = p.declarations().iter().copied().find(|d| is_enum_member(*d));
         let member_decl = member_decl?;
         let val = c.get_constant_value(member_decl);
@@ -130,7 +130,7 @@ impl NodeBuilderImpl {
 
     // nodebuilder_hover.go:111
     // expandClassDecl produces a ClassDeclaration node with heritage clauses and members.
-    fn expand_class_decl(&self, c: &mut Checker, symbol: P<Symbol>) -> P<Node> {
+    fn expand_class_decl(&self, c: &mut CheckerIn<'c>, symbol: P<Symbol>) -> P<Node> {
         let name = symbol_name(symbol);
         let ctx = self.ctx();
         ctx.approximate_length.set(ctx.approximate_length.get() + 9 + name.len());
@@ -149,7 +149,7 @@ impl NodeBuilderImpl {
 
         let declared_type = c.get_declared_type_of_class_or_interface(symbol);
         let class_type = c.get_type_with_this_argument(declared_type, None, false);
-        let target_type = checker::Checker::get_target_type(class_type).unwrap();
+        let target_type = checker::CheckerIn::get_target_type(class_type).unwrap();
         let base_types = c.get_base_types(target_type);
         let static_type = c.get_type_of_symbol(symbol);
         let is_class =
@@ -230,7 +230,7 @@ impl NodeBuilderImpl {
     // (private, protected, public, abstract, static) based on the original symbol declarations.
     fn add_class_modifiers(
         &self,
-        _c: &mut Checker,
+        _c: &mut CheckerIn<'c>,
         members: &mut [P<Node>],
         is_static: bool,
     ) -> Vec<P<Node>> {
@@ -307,12 +307,12 @@ fn type_elements_to_class_elements(f: &NodeFactory, members: &mut [P<Node>]) -> 
     members.to_vec()
 }
 
-impl NodeBuilderImpl {
+impl<'c> NodeBuilderImplIn<'c> {
     // nodebuilder_hover.go:234
     // expandInterfaceDecl produces an InterfaceDeclaration with members.
     // Reuses addPropertyToElementList for property serialization and
     // signatureToSignatureDeclarationHelper for signatures.
-    fn expand_interface_decl(&self, c: &mut Checker, symbol: P<Symbol>) -> P<Node> {
+    fn expand_interface_decl(&self, c: &mut CheckerIn<'c>, symbol: P<Symbol>) -> P<Node> {
         let name = symbol_name(symbol);
         let ctx = self.ctx();
         ctx.approximate_length.set(ctx.approximate_length.get() + 14 + name.len());
@@ -328,7 +328,7 @@ impl NodeBuilderImpl {
         let type_param_decls: Vec<P<Node>> =
             local_params.iter().map(|&p| self.type_parameter_to_declaration(c, p)).collect();
         let base_types = c.get_base_types(interface_type);
-        let mut base_type: Option<P<Type>> = None;
+        let mut base_type: Option<Ptr<'c, TypeIn<'c>>> = None;
         if !base_types.is_empty() {
             base_type = Some(c.get_intersection_type(base_types));
         }
@@ -373,7 +373,11 @@ impl NodeBuilderImpl {
     }
 
     // nodebuilder_hover.go:275
-    fn hover_heritage_clauses(&self, _c: &mut Checker, declarations: &[P<Node>]) -> Vec<P<Node>> {
+    fn hover_heritage_clauses(
+        &self,
+        _c: &mut CheckerIn<'c>,
+        declarations: &[P<Node>],
+    ) -> Vec<P<Node>> {
         let mut extends_types: Vec<P<Node>> = Vec::new();
         let mut implements_types: Vec<P<Node>> = Vec::new();
         for &declaration in declarations {
@@ -410,7 +414,7 @@ impl NodeBuilderImpl {
     // with truncation checks matching Strada's createTypeNodesFromResolvedType behavior.
     fn serialize_properties_with_truncation(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         properties: &[P<Symbol>],
         elements: &[P<Node>],
     ) -> Vec<P<Node>> {
@@ -447,9 +451,9 @@ impl NodeBuilderImpl {
     // serializeConstructors builds constructor signature(s) for a class, with base type filtering.
     fn serialize_constructors(
         &self,
-        c: &mut Checker,
-        static_type: P<Type>,
-        static_base_type: Option<P<Type>>,
+        c: &mut CheckerIn<'c>,
+        static_type: Ptr<'c, TypeIn<'c>>,
+        static_base_type: Option<Ptr<'c, TypeIn<'c>>>,
         is_class: bool,
         symbol: P<Symbol>,
     ) -> Vec<P<Node>> {
@@ -487,7 +491,7 @@ impl NodeBuilderImpl {
                         false,
                         false,
                         true,
-                        super::checker::Checker::compare_types_identical,
+                        super::checker::CheckerIn::compare_types_identical,
                     ) != Ternary::TRUE
                     {
                         all_match = false;
@@ -537,9 +541,9 @@ impl NodeBuilderImpl {
     // serializeIndexSignaturesOfType builds index signature declarations, filtering those identical to baseType.
     fn serialize_index_signatures_of_type(
         &self,
-        c: &mut Checker,
-        input: P<Type>,
-        base_type: Option<P<Type>>,
+        c: &mut CheckerIn<'c>,
+        input: Ptr<'c, TypeIn<'c>>,
+        base_type: Option<Ptr<'c, TypeIn<'c>>>,
     ) -> Vec<P<Node>> {
         let mut result: Vec<P<Node>> = Vec::new();
         result.extend(c.get_index_infos_of_type(input).iter().copied().filter_map(|info| {
@@ -564,7 +568,7 @@ impl NodeBuilderImpl {
     // based on its symbol flags (type alias, enum, class, interface, nested namespace, or variable).
     fn serialize_namespace_member(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         resolved: P<Symbol>,
         name: &str,
     ) -> P<Node> {
@@ -604,7 +608,7 @@ impl NodeBuilderImpl {
 
     // nodebuilder_hover.go:413
     // expandModuleDecl produces a ModuleDeclaration with exported members.
-    fn expand_module_decl(&self, c: &mut Checker, symbol: P<Symbol>) -> P<Node> {
+    fn expand_module_decl(&self, c: &mut CheckerIn<'c>, symbol: P<Symbol>) -> P<Node> {
         struct HoverStatement {
             node: P<Node>,
             is_local: bool, // local declarations (e.g. alias targets) should not get export modifier
@@ -658,7 +662,7 @@ impl NodeBuilderImpl {
 
             // Handle alias/re-export symbols
             if m.flags().intersects(SymbolFlags::Alias) {
-                let alias_decl = checker::Checker::get_declaration_of_alias_symbol(m);
+                let alias_decl = checker::CheckerIn::get_declaration_of_alias_symbol(m);
                 let target =
                     c.get_target_of_alias_declaration(alias_decl).map(|t| c.get_merged_symbol(t));
                 if let Some(target) = target {
@@ -730,7 +734,7 @@ impl NodeBuilderImpl {
                 body_stmts.extend(sigs.iter().map(|&sig| {
                     let ctx = self.ctx();
                     ctx.approximate_length.set(ctx.approximate_length.get() + 1);
-                    let options = P::new(SignatureToSignatureDeclarationOptions {
+                    let options = Ptr::new_current(SignatureToSignatureDeclarationOptionsIn {
                         modifiers: &[],
                         name: Some(self.f.new_identifier(m.name())),
                         question_token: None,
@@ -836,7 +840,7 @@ impl NodeBuilderImpl {
     // serializeTypeAliasForNamespace produces a TypeAliasDeclaration for a type alias inside a namespace body.
     fn serialize_type_alias_for_namespace(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         name: &str,
     ) -> P<Node> {
@@ -861,9 +865,9 @@ impl NodeBuilderImpl {
     // nodebuilder_hover.go:571
     // filterInheritedProperties removes properties already present in base types.
     fn filter_inherited_properties(
-        c: &mut Checker,
-        t: P<Type>,
-        base_types: &[P<Type>],
+        c: &mut CheckerIn<'c>,
+        t: Ptr<'c, TypeIn<'c>>,
+        base_types: &[Ptr<'c, TypeIn<'c>>],
         properties: &[P<Symbol>],
     ) -> Vec<P<Symbol>> {
         if base_types.is_empty() {
@@ -876,7 +880,7 @@ impl NodeBuilderImpl {
         let mut inherited: Set<&'static str> = Set::new();
         for &base in base_types {
             let this_type =
-                checker::Checker::get_target_type(t).unwrap().as_interface_type().this_type.get();
+                checker::CheckerIn::get_target_type(t).unwrap().as_interface_type().this_type.get();
             let base_with_this = c.get_type_with_this_argument(base, this_type, false);
             inherited.m.extend(c.get_properties_of_type(base_with_this).iter().filter_map(
                 |prop| {
@@ -895,7 +899,7 @@ impl NodeBuilderImpl {
     }
 
     // nodebuilder_hover.go:598
-    fn is_namespace_member(_c: &mut Checker, p: P<Symbol>) -> bool {
+    fn is_namespace_member(_c: &mut CheckerIn<'c>, p: P<Symbol>) -> bool {
         p.flags().intersects(SymbolFlags::Type | SymbolFlags::Namespace | SymbolFlags::Alias)
             || !(p.flags().intersects(SymbolFlags::Prototype)
                 || p.name() == "prototype"

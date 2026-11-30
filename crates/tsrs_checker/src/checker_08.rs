@@ -12,7 +12,7 @@ use tsrs_diagnostics::Message;
 //   type ExportCollision (checker.go:16464)
 //   type ExportCollisionTable (checker.go:16469)
 
-impl Checker {
+impl CheckerIn<'_> {
     // checker.go:15239
     pub(crate) fn get_target_of_alias_like_expression(
         &mut self,
@@ -98,7 +98,7 @@ pub(crate) fn get_module_specifier_from_node(node: P<Node>) -> Option<P<Node>> {
     }
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     /**
      * Marks a symbol as type-only if its declaration is syntactically type-only.
      * If it is not itself marked type-only, but resolves to a type-only alias
@@ -122,7 +122,7 @@ impl Checker {
         };
         // If the declaration itself is type-only, mark it and return. No need to check what it resolves to.
         let source_symbol = self.get_symbol_of_declaration(alias_declaration).unwrap();
-        let links = self.alias_symbol_links.get(source_symbol);
+        let links = self.alias_symbol_links.get_in(&self.cx, source_symbol);
         if links.type_only_declaration.get().is_none()
             && ast::is_type_only_import_or_export_declaration(alias_declaration)
         {
@@ -142,7 +142,7 @@ impl Checker {
         location: P<Node>,
         module_reference_expression: P<Node>,
         ignore_errors: bool,
-        import_attributes_type: Option<P<Type>>,
+        import_attributes_type: Option<Ptr<'c, TypeIn<'c>>>,
     ) -> Option<P<Symbol>> {
         let error_message = self
             .get_cannot_resolve_module_name_error_for_specific_module(module_reference_expression)
@@ -180,7 +180,7 @@ impl Checker {
         module_not_found_error: Option<&'static Message>,
         ignore_errors: bool,
         is_for_augmentation: bool,
-        import_attributes_type: Option<P<Type>>,
+        import_attributes_type: Option<Ptr<'c, TypeIn<'c>>>,
     ) -> Option<P<Symbol>> {
         let module_reference = external_module_reference_text(module_reference_expression?)?;
         self.resolve_external_module(
@@ -225,7 +225,7 @@ impl Checker {
         } else {
             specifier = ast::get_external_module_name(declaration);
         }
-        let mut import_attributes_type: Option<P<Type>> = None;
+        let mut import_attributes_type: Option<Ptr<'c, TypeIn<'c>>> = None;
         if ast::has_import_attributes(declaration) {
             import_attributes_type =
                 self.get_type_from_import_attributes(ast::get_import_attributes(declaration));
@@ -324,7 +324,7 @@ impl Checker {
         module_not_found_error: Option<&'static Message>,
         error_node: Option<P<Node>>,
         is_for_augmentation: bool,
-        import_attributes_type: Option<P<Type>>,
+        import_attributes_type: Option<Ptr<'c, TypeIn<'c>>>,
     ) -> Option<P<Symbol>> {
         self.resolve_external_module_with_context(
             location,
@@ -344,7 +344,7 @@ impl Checker {
         module_not_found_error: Option<&'static Message>,
         error_node: Option<P<Node>>,
         is_for_augmentation: bool,
-        import_attributes_type: Option<P<Type>>,
+        import_attributes_type: Option<Ptr<'c, TypeIn<'c>>>,
         location_mode: Option<&OnceCell<(P<SourceFile>, ResolutionMode)>>,
     ) -> Option<P<Symbol>> {
         if error_node.is_some() && module_reference.starts_with("@types/") {
@@ -770,7 +770,7 @@ impl Checker {
         &mut self,
         resolved_symbol: Option<P<Symbol>>,
         module_reference: &str,
-        import_attributes_type: P<Type>,
+        import_attributes_type: Ptr<'c, TypeIn<'c>>,
     ) -> Option<P<Symbol>> {
         if self.is_empty_object_type(import_attributes_type) && resolved_symbol.is_some() {
             return resolved_symbol;
@@ -861,7 +861,7 @@ fn resolution_extension_is_ts_or_json(ext: &str) -> bool {
     tspath::extension_is_ts(ext) || ext == tspath::EXTENSION_JSON
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:15752
     fn get_suggested_import_source(
         &self,
@@ -899,7 +899,7 @@ impl Checker {
 
     // checker.go:15775
     fn get_suggested_import_extension(&self, extensionless_import_path: &str) -> String {
-        let exists = |c: &Checker, ext: &str| {
+        let exists = |c: &CheckerIn<'c>, ext: &str| {
             c.program.file_exists(&format!("{extensionless_import_path}{ext}"))
         };
         let result = if exists(self, ".mts") {
@@ -1192,7 +1192,7 @@ impl Checker {
     }
 
     // checker.go:15947
-    fn has_signatures(&mut self, t: P<Type>) -> bool {
+    fn has_signatures(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         !self.get_signatures_of_structured_type(t, SignatureKind::Call).is_empty()
             || !self.get_signatures_of_structured_type(t, SignatureKind::Construct).is_empty()
     }
@@ -1206,16 +1206,16 @@ fn is_esm_format_import_importing_commonjs_format_file(
     usage_mode == ModuleKind::ES_NEXT && target_mode == ModuleKind::COMMON_JS
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:15955
     pub(crate) fn get_type_with_synthetic_default_only(
         &mut self,
-        t: Option<P<Type>>,
+        t: Option<Ptr<'c, TypeIn<'c>>>,
         symbol: P<Symbol>,
         original_symbol: P<Symbol>,
         module_specifier: P<Node>,
-        import_attributes_type: Option<P<Type>>,
-    ) -> Option<P<Type>> {
+        import_attributes_type: Option<Ptr<'c, TypeIn<'c>>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let has_default_only =
             self.is_only_importable_as_default(module_specifier, None, import_attributes_type);
         if has_default_only
@@ -1240,11 +1240,11 @@ impl Checker {
     // checker.go:15969
     pub(crate) fn get_type_with_synthetic_default_import_type(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         symbol: P<Symbol>,
         original_symbol: P<Symbol>,
         module_specifier: P<Node>,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         if !self.is_error_type(t) {
             let key = CachedTypeKey { kind: CachedTypeKind::SyntheticType, type_id: t.id };
             if let Some(cached) = self.cached_types.get(&key) {
@@ -1269,7 +1269,7 @@ impl Checker {
                     Some(anonymous_symbol),
                 );
                 self.value_symbol_links
-                    .get(anonymous_symbol)
+                    .get_in(&self.cx, anonymous_symbol)
                     .resolved_type
                     .set(Some(default_containing_object));
                 if self.is_valid_spread_type(t) {
@@ -1339,14 +1339,14 @@ impl Checker {
         symbol: P<Symbol>,
         original_symbol: Option<P<Symbol>>,
         anonymous_symbol: Option<P<Symbol>>,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let member_table = SymbolTable::new();
         let new_symbol = self.new_symbol(SymbolFlags::Alias, INTERNAL_SYMBOL_NAME_DEFAULT);
         new_symbol.set_parent(original_symbol);
         let name_type = self.get_string_literal_type("default");
-        self.value_symbol_links.get(new_symbol).set_name_type(Some(name_type));
+        self.value_symbol_links.get_in(&self.cx, new_symbol).set_name_type(Some(name_type));
         let alias_target = self.resolve_symbol(symbol);
-        self.alias_symbol_links.get(new_symbol).alias_target.set(Some(alias_target));
+        self.alias_symbol_links.get_in(&self.cx, new_symbol).alias_target.set(Some(alias_target));
         member_table.set(INTERNAL_SYMBOL_NAME_DEFAULT, new_symbol);
         let mut anonymous_symbol = anonymous_symbol;
         if anonymous_symbol.is_none()
@@ -1363,7 +1363,7 @@ impl Checker {
     fn clone_type_as_module_type(
         &mut self,
         symbol: P<Symbol>,
-        module_type: P<Type>,
+        module_type: Ptr<'c, TypeIn<'c>>,
         reference_parent: P<Node>,
     ) -> P<Symbol> {
         let result = self.new_symbol(symbol.flags(), symbol.name());
@@ -1372,7 +1372,7 @@ impl Checker {
         result.set_members(symbol.members().map(|m| m.clone_table()));
         result.set_exports(symbol.exports().map(|e| e.clone_table()));
         result.set_parent(symbol.parent());
-        let links = self.export_type_links.get(result);
+        let links = self.export_type_links.get_in(&self.cx, result);
         links.target.set(Some(symbol));
         links.originating_import.set(Some(reference_parent));
         let resolved_module_type = self.resolve_structured_type_members(module_type);
@@ -1383,7 +1383,7 @@ impl Checker {
             &[],
             resolved_module_type.index_infos(),
         );
-        self.value_symbol_links.get(result).resolved_type.set(Some(t));
+        self.value_symbol_links.get_in(&self.cx, result).resolved_type.set(Some(t));
         result
     }
 
@@ -1739,7 +1739,7 @@ impl Checker {
         symbol: P<Symbol>,
         resolution_kind: MembersOrExportsResolutionKind,
     ) -> Option<P<SymbolTable>> {
-        let links = self.members_and_exports_links.get(symbol);
+        let links = self.members_and_exports_links.get_in(&self.cx, symbol);
         let kind = resolution_kind as usize;
         if links[kind].get().is_none() {
             let is_static = resolution_kind == MembersOrExportsResolutionKind::ResolvedExports;
@@ -1821,7 +1821,7 @@ impl Checker {
     ) -> Option<P<Symbol>> {
         assert!(decl.symbol().is_some(), "The member is expected to have a symbol.");
         let decl_symbol = decl.symbol().unwrap();
-        let links = self.symbol_node_links.get(decl);
+        let links = self.symbol_node_links.get_in(&self.cx, decl);
         if links.resolved_symbol.get().is_none() {
             // In the event we attempt to resolve the late-bound name of this member recursively,
             // fall back to the early-bound name of this member.
@@ -1889,7 +1889,7 @@ impl Checker {
                         CheckFlags::Late,
                     );
                 }
-                self.value_symbol_links.get(late_symbol).set_name_type(Some(t));
+                self.value_symbol_links.get_in(&self.cx, late_symbol).set_name_type(Some(t));
                 self.add_declaration_to_late_bound_symbol(late_symbol, decl, symbol_flags);
                 if late_symbol.parent().is_none() {
                     late_symbol.set_parent(Some(parent));
@@ -1945,7 +1945,7 @@ fn is_not_replacable_by_method(decl: P<Node>) -> bool {
     !decl.symbol().unwrap().flags().intersects(SymbolFlags::ReplaceableByMethod)
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // Adds a declaration to a late-bound dynamic member. This performs the same function for
     // late-bound members that `addDeclarationToSymbol` in binder.ts performs for early-bound
     // members.
@@ -1958,7 +1958,7 @@ impl Checker {
     ) {
         assert!(symbol.check_flags().intersects(CheckFlags::Late), "Expected a late-bound symbol.");
         let member_symbol = member.symbol().unwrap();
-        self.late_bound_links.get(member_symbol).late_symbol.set(Some(symbol));
+        self.late_bound_links.get_in(&self.cx, member_symbol).late_symbol.set(Some(symbol));
         if symbol.declarations().is_empty()
             || !member_symbol.flags().intersects(SymbolFlags::ReplaceableByMethod)
         {
@@ -2009,7 +2009,7 @@ impl Checker {
 
     // checker.go:16454
     pub(crate) fn get_exports_of_module(&mut self, module_symbol: P<Symbol>) -> P<SymbolTable> {
-        let links = self.module_symbol_links.get(module_symbol);
+        let links = self.module_symbol_links.get_in(&self.cx, module_symbol);
         if links.resolved_exports.get().is_none() {
             // A nested computation of the same table (export * cycles) caches its result, which this one then replaces.
             self.alias_cache_blockers += 1;
@@ -2037,7 +2037,7 @@ impl Checker {
         // Only the outermost table escapes this traversal. Own temporary tables so their buffers are dropped
         // after merging, instead of retaining them in the arena.
         fn visit(
-            c: &mut Checker,
+            c: &mut CheckerIn<'_>,
             st: &mut VisitState,
             symbol: Option<P<Symbol>>,
             export_star: Option<P<Node>>,
@@ -2233,7 +2233,7 @@ impl Checker {
     // checker.go:16589
     pub(crate) fn resolve_alias(&mut self, symbol: P<Symbol>) -> P<Symbol> {
         assert!(symbol.flags().intersects(SymbolFlags::Alias), "Should only get alias here");
-        let links = self.alias_symbol_links.get(symbol);
+        let links = self.alias_symbol_links.get_in(&self.cx, symbol);
         if links.alias_target.get().is_none() {
             // Counted until the target is final (the circularity report below prints with the provisional target).
             self.alias_cache_blockers += 1;
@@ -2274,9 +2274,9 @@ impl Checker {
     fn resolve_indirection_alias(&mut self, source: P<Symbol>, target: P<Symbol>) -> P<Symbol> {
         let resolved = self.resolve_alias(target);
         let result = self.get_merged_symbol(resolved);
-        let target_links = self.alias_symbol_links.get(target);
+        let target_links = self.alias_symbol_links.get_in(&self.cx, target);
         if let Some(type_only_declaration) = target_links.type_only_declaration.get() {
-            let source_links = self.alias_symbol_links.get(source);
+            let source_links = self.alias_symbol_links.get_in(&self.cx, source);
             if source_links.type_only_declaration.get().is_none() {
                 source_links.type_only_declaration.set(Some(type_only_declaration));
             }
@@ -2286,7 +2286,7 @@ impl Checker {
 
     // checker.go:16626
     pub(crate) fn try_resolve_alias(&mut self, symbol: P<Symbol>) -> Option<P<Symbol>> {
-        let links = self.alias_symbol_links.get(symbol);
+        let links = self.alias_symbol_links.get_in(&self.cx, symbol);
         if links.alias_target.get().is_some()
             || self
                 .find_resolution_cycle_start_index(
@@ -2415,10 +2415,10 @@ impl Checker {
     }
 
     // checker.go:16724
-    fn get_type_of_symbol_with_deferred_type(&mut self, symbol: P<Symbol>) -> P<Type> {
-        let links = self.value_symbol_links.get(symbol);
+    fn get_type_of_symbol_with_deferred_type(&mut self, symbol: P<Symbol>) -> Ptr<'c, TypeIn<'c>> {
+        let links = self.value_symbol_links.get_in(&self.cx, symbol);
         if links.resolved_type.get().is_none() {
-            let deferred = self.deferred_symbol_links.get(symbol);
+            let deferred = self.deferred_symbol_links.get_in(&self.cx, symbol);
             let t = if deferred.parent.get().unwrap().flags().intersects(TypeFlags::Union) {
                 self.get_union_type(deferred.constituents.get())
             } else {
@@ -2430,10 +2430,13 @@ impl Checker {
     }
 
     // checker.go:16737
-    fn get_write_type_of_symbol_with_deferred_type(&mut self, symbol: P<Symbol>) -> P<Type> {
-        let links = self.value_symbol_links.get(symbol);
+    fn get_write_type_of_symbol_with_deferred_type(
+        &mut self,
+        symbol: P<Symbol>,
+    ) -> Ptr<'c, TypeIn<'c>> {
+        let links = self.value_symbol_links.get_in(&self.cx, symbol);
         if links.write_type().is_none() {
-            let deferred = self.deferred_symbol_links.get(symbol);
+            let deferred = self.deferred_symbol_links.get_in(&self.cx, symbol);
             let t = if deferred.write_constituents.get().is_empty() {
                 self.get_type_of_symbol_with_deferred_type(symbol)
             } else if deferred.parent.get().unwrap().flags().intersects(TypeFlags::Union) {
@@ -2450,13 +2453,16 @@ impl Checker {
     // properties deriving from set accessors will either pre-compute or defer the union or
     // intersection of the writeTypes of their constituents.
     // checker.go:16757
-    pub(crate) fn get_write_type_of_symbol(&mut self, symbol: P<Symbol>) -> Option<P<Type>> {
+    pub(crate) fn get_write_type_of_symbol(
+        &mut self,
+        symbol: P<Symbol>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let check_flags = symbol.check_flags();
         if check_flags.intersects(CheckFlags::SyntheticProperty) {
             if check_flags.intersects(CheckFlags::DeferredType) {
                 return Some(self.get_write_type_of_symbol_with_deferred_type(symbol));
             }
-            let links = self.value_symbol_links.get(symbol);
+            let links = self.value_symbol_links.get_in(&self.cx, symbol);
             return links.write_type().or(links.resolved_type.get());
         }
         if symbol.flags().intersects(SymbolFlags::Property) {
@@ -2479,7 +2485,7 @@ impl Checker {
         &mut self,
         symbol: P<Symbol>,
         location: Option<P<Node>>,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let symbol = self.get_export_symbol_of_value_symbol_if_exported(Some(symbol)).unwrap();
         if let Some(mut location) = location {
             // If we have an identifier or a property access at the given location, if the location is
@@ -2509,7 +2515,7 @@ impl Checker {
                         self.get_type_of_expression(location)
                     };
                     let resolved_symbol =
-                        self.symbol_node_links.get(location).resolved_symbol.get();
+                        self.symbol_node_links.get_in(&self.cx, location).resolved_symbol.get();
                     if self.get_export_symbol_of_value_symbol_if_exported(resolved_symbol)
                         == Some(symbol)
                     {
@@ -2540,7 +2546,7 @@ impl Checker {
     }
 
     // checker.go:16816
-    pub fn get_type_of_symbol(&mut self, symbol: P<Symbol>) -> P<Type> {
+    pub fn get_type_of_symbol(&mut self, symbol: P<Symbol>) -> Ptr<'c, TypeIn<'c>> {
         let check_flags = symbol.check_flags();
         // The cached type of an instantiated symbol or a variable / parameter / property (the two branches below that
         // return `resolved_type` when it is set), read here so that this hit returns without a frame.
@@ -2590,7 +2596,10 @@ impl Checker {
     }
 
     // checker.go:16847
-    pub(crate) fn get_non_missing_type_of_symbol(&mut self, symbol: P<Symbol>) -> P<Type> {
+    pub(crate) fn get_non_missing_type_of_symbol(
+        &mut self,
+        symbol: P<Symbol>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let t = self.get_type_of_symbol(symbol);
         self.remove_missing_type(t, symbol.flags().intersects(SymbolFlags::Optional))
     }
@@ -2599,13 +2608,16 @@ impl Checker {
     /// without creating links or assigning an id, so that `get_type_of_symbol` returns it without a frame (the
     /// functions that compute it are out of line).
     #[inline]
-    fn resolved_type_of_value_symbol(&self, symbol: P<Symbol>) -> Option<P<Type>> {
+    fn resolved_type_of_value_symbol(&self, symbol: P<Symbol>) -> Option<Ptr<'c, TypeIn<'c>>> {
         self.value_symbol_links.try_get_if_id_assigned(symbol)?.resolved_type.get()
     }
 
     /// What `get_type_of_symbol(symbol)` returns, without side effects, when that is a type it already resolved
     /// for a value symbol (the fast path at its top); None otherwise.
-    pub(crate) fn cached_type_of_value_symbol(&self, symbol: P<Symbol>) -> Option<P<Type>> {
+    pub(crate) fn cached_type_of_value_symbol(
+        &self,
+        symbol: P<Symbol>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let check_flags = symbol.check_flags();
         let value_symbol = !check_flags.intersects(CheckFlags::DeferredType)
             && (check_flags.intersects(CheckFlags::Instantiated)
@@ -2617,8 +2629,8 @@ impl Checker {
 
     // checker.go:16851
     #[inline(never)]
-    fn get_type_of_instantiated_symbol(&mut self, symbol: P<Symbol>) -> P<Type> {
-        let links = self.value_symbol_links.get(symbol);
+    fn get_type_of_instantiated_symbol(&mut self, symbol: P<Symbol>) -> Ptr<'c, TypeIn<'c>> {
+        let links = self.value_symbol_links.get_in(&self.cx, symbol);
         if links.resolved_type.get().is_none() {
             #[cfg(feature = "site-counts")]
             if let Some(loc) = self.inst_symbol_sites.remove(&symbol) {
@@ -2632,8 +2644,8 @@ impl Checker {
     }
 
     // checker.go:16859
-    fn get_write_type_of_instantiated_symbol(&mut self, symbol: P<Symbol>) -> P<Type> {
-        let links = self.value_symbol_links.get(symbol);
+    fn get_write_type_of_instantiated_symbol(&mut self, symbol: P<Symbol>) -> Ptr<'c, TypeIn<'c>> {
+        let links = self.value_symbol_links.get_in(&self.cx, symbol);
         if links.write_type().is_none() {
             let target_type = self.get_write_type_of_symbol(links.target().unwrap()).unwrap();
             let t = self.instantiate_type(target_type, links.mapper());
@@ -2644,8 +2656,11 @@ impl Checker {
 
     // checker.go:16867
     #[inline(never)]
-    fn get_type_of_variable_or_parameter_or_property(&mut self, symbol: P<Symbol>) -> P<Type> {
-        let links = self.value_symbol_links.get(symbol);
+    fn get_type_of_variable_or_parameter_or_property(
+        &mut self,
+        symbol: P<Symbol>,
+    ) -> Ptr<'c, TypeIn<'c>> {
+        let links = self.value_symbol_links.get_in(&self.cx, symbol);
         if links.resolved_type.get().is_none() {
             let t = self.get_type_of_variable_or_parameter_or_property_worker(symbol);
             // For a contextually typed parameter it is possible that a type has already
@@ -2682,7 +2697,7 @@ impl Checker {
     fn get_type_of_variable_or_parameter_or_property_worker(
         &mut self,
         symbol: P<Symbol>,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         // Handle prototype property
         if symbol.flags().intersects(SymbolFlags::Prototype) {
             return self.get_type_of_prototype_property(symbol);
@@ -2757,7 +2772,7 @@ impl Checker {
                     self.get_type_from_type_node(type_node)
                 } else {
                     let span = self.census_begin(crate::workcensus::Cat::ExportAssign, || {
-                        crate::workcensus::CKey::Node(declaration)
+                        crate::workcensus::CKeyIn::Node(declaration)
                     });
                     let t = self.check_expression_cached(declaration.expression().unwrap());
                     if let Some(timing) = self.census_end(span) {
@@ -2765,7 +2780,7 @@ impl Checker {
                             ast::skip_parentheses(declaration.expression().unwrap()).kind() as u64;
                         self.census.as_mut().unwrap().record(
                             crate::workcensus::Cat::ExportAssign,
-                            crate::workcensus::CKey::Node(declaration),
+                            crate::workcensus::CKeyIn::Node(declaration),
                             timing,
                             expr_kind,
                             0,
@@ -2798,7 +2813,10 @@ impl Checker {
     /// A concrete class with a public constructor always constructs its instance type. Only
     /// read type arguments that refer to bare type parameters. Checking the
     /// field's declaration still checks the whole initializer, including constraints and values.
-    fn explicit_constructor_instance_for_variance(&mut self, init: P<Node>) -> Option<P<Type>> {
+    fn explicit_constructor_instance_for_variance(
+        &mut self,
+        init: P<Node>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let name = init.expression().filter(|&n| is_identifier(n))?;
         let class = self.resolve_entity_name(name, SymbolFlags::Value, true, false, None)?;
         let decl = class.value_declaration()?;
@@ -2848,7 +2866,7 @@ impl Checker {
         &mut self,
         declaration: P<Node>,
         report_errors: bool,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let t = self.get_type_for_variable_like_declaration(
             declaration,
             true, /*includeOptionality*/
@@ -2864,7 +2882,7 @@ impl Checker {
         declaration: P<Node>,
         include_optionality: bool,
         check_mode: CheckMode,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         // A variable declared in a for..in statement is of type string, or of type keyof T when the
         // right hand expression is of a type parameter type.
         if ast::is_variable_declaration(declaration) {
@@ -3047,11 +3065,11 @@ impl Checker {
         &mut self,
         declaration: P<Node>,
         check_mode: CheckMode,
-        contextual_type: Option<P<Type>>,
-    ) -> P<Type> {
+        contextual_type: Option<Ptr<'c, TypeIn<'c>>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let initializer = declaration.initializer().unwrap();
         let census_span =
-            self.census_begin(crate::workcensus::Cat::VarInit, || crate::workcensus::CKey::None);
+            self.census_begin(crate::workcensus::Cat::VarInit, || crate::workcensus::CKeyIn::None);
         let quick = self.get_quick_type_of_expression(initializer);
         let quick_used = quick.is_some() as u64;
         let t = match quick {
@@ -3072,7 +3090,7 @@ impl Checker {
         if let Some(timing) = self.census_end(census_span) {
             self.census.as_mut().unwrap().record(
                 crate::workcensus::Cat::VarInit,
-                crate::workcensus::CKey::None,
+                crate::workcensus::CKeyIn::None,
                 timing,
                 quick_used,
                 0,
@@ -3097,7 +3115,11 @@ impl Checker {
     }
 
     // checker.go:17146
-    fn pad_object_literal_type(&mut self, t: P<Type>, pattern: P<Node>) -> P<Type> {
+    fn pad_object_literal_type(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        pattern: P<Node>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let mut missing_elements: Vec<P<Node>> = Vec::new();
         missing_elements.extend(pattern.elements().iter().filter_map(|&e| {
             if has_dot_dot_dot_token(e) {
@@ -3126,7 +3148,7 @@ impl Checker {
                 e, false, /*includePatternInType*/
                 true,  /*reportErrors*/
             );
-            self.value_symbol_links.get(symbol).resolved_type.set(Some(resolved_type));
+            self.value_symbol_links.get_in(&self.cx, symbol).resolved_type.set(Some(resolved_type));
             members.set(symbol.name(), symbol);
         }
         let index_infos = self.get_index_infos_of_type(t);
@@ -3146,7 +3168,7 @@ impl Checker {
     }
 
     // checker.go:17182
-    fn pad_tuple_type(&mut self, t: P<Type>, pattern: P<Node>) -> P<Type> {
+    fn pad_tuple_type(&mut self, t: Ptr<'c, TypeIn<'c>>, pattern: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         let pattern_elements = pattern.elements();
         if t.target_tuple_type().combined_flags.get().intersects(ElementFlags::Variable)
             || Self::get_type_reference_arity(t) >= pattern_elements.len()
@@ -3189,8 +3211,8 @@ impl Checker {
     pub(crate) fn widen_type_inferred_from_initializer(
         &mut self,
         declaration: P<Node>,
-        t: P<Type>,
-    ) -> P<Type> {
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let widened = self.get_widened_literal_type_for_initializer(declaration, t);
         if ast::is_in_js_file(declaration) {
             if self.is_empty_literal_type(widened) {
@@ -3211,8 +3233,8 @@ impl Checker {
     pub(crate) fn get_widened_literal_type_for_initializer(
         &mut self,
         declaration: P<Node>,
-        t: P<Type>,
-    ) -> P<Type> {
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if self.get_combined_node_flags_cached(declaration).intersects(NodeFlags::Constant)
             || is_declaration_readonly(declaration)
         {
@@ -3222,8 +3244,8 @@ impl Checker {
     }
 
     // checker.go:17228
-    fn get_type_of_func_class_enum_module(&mut self, symbol: P<Symbol>) -> P<Type> {
-        let links = self.value_symbol_links.get(symbol);
+    fn get_type_of_func_class_enum_module(&mut self, symbol: P<Symbol>) -> Ptr<'c, TypeIn<'c>> {
+        let links = self.value_symbol_links.get_in(&self.cx, symbol);
         if links.resolved_type.get().is_none() {
             let t = self.get_type_of_func_class_enum_module_worker(symbol);
             links.resolved_type.set(Some(t));
@@ -3232,7 +3254,10 @@ impl Checker {
     }
 
     // checker.go:17236
-    fn get_type_of_func_class_enum_module_worker(&mut self, symbol: P<Symbol>) -> P<Type> {
+    fn get_type_of_func_class_enum_module_worker(
+        &mut self,
+        symbol: P<Symbol>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if symbol.flags().intersects(SymbolFlags::Module)
             && is_shorthand_ambient_module_symbol(symbol)
         {
@@ -3263,7 +3288,10 @@ impl Checker {
     }
 
     // checker.go:17260
-    pub(crate) fn get_base_type_variable_of_class(&mut self, symbol: P<Symbol>) -> Option<P<Type>> {
+    pub(crate) fn get_base_type_variable_of_class(
+        &mut self,
+        symbol: P<Symbol>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let declared_type = self.get_declared_type_of_class_or_interface(symbol);
         let base_constructor_type = self.get_base_constructor_type_of_class(declared_type);
         if base_constructor_type.flags().intersects(TypeFlags::TypeVariable) {
@@ -3287,7 +3315,10 @@ impl Checker {
      * * an object type with at least one construct signature.
      */
     // checker.go:17281
-    pub(crate) fn get_base_constructor_type_of_class(&mut self, t: P<Type>) -> P<Type> {
+    pub(crate) fn get_base_constructor_type_of_class(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let data = t.as_interface_type();
         if let Some(resolved) = data.resolved_base_constructor_type.get() {
             return resolved;
@@ -3359,13 +3390,13 @@ impl Checker {
     }
 
     // checker.go:17333
-    pub(crate) fn is_function_type(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_function_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         t.flags().intersects(TypeFlags::Object)
             && !self.get_signatures_of_type(t, SignatureKind::Call).is_empty()
     }
 
     // checker.go:17337
-    pub(crate) fn is_constructor_type(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_constructor_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         if !self.get_signatures_of_type(t, SignatureKind::Construct).is_empty() {
             return true;
         }
@@ -3379,7 +3410,7 @@ impl Checker {
     // A type is a mixin constructor if it has a single construct signature taking no type parameters and a single
     // rest parameter of type any[].
     // checker.go:17350
-    pub(crate) fn is_mixin_constructor_type(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_mixin_constructor_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         let signatures = self.get_signatures_of_type(t, SignatureKind::Construct);
         if signatures.len() == 1 {
             let s = signatures[0];
@@ -3397,13 +3428,13 @@ impl Checker {
 }
 
 // checker.go:17362
-pub(crate) fn signature_has_rest_parameter(sig: P<Signature>) -> bool {
+pub(crate) fn signature_has_rest_parameter<'c>(sig: Ptr<'c, SignatureIn<'c>>) -> bool {
     sig.flags().intersects(SignatureFlags::HasRestParameter)
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:17366
-    pub(crate) fn get_type_of_parameter(&mut self, symbol: P<Symbol>) -> P<Type> {
+    pub(crate) fn get_type_of_parameter(&mut self, symbol: P<Symbol>) -> Ptr<'c, TypeIn<'c>> {
         let declaration = symbol.value_declaration();
         let t = self.get_type_of_symbol(symbol);
         self.add_optionality_ex(
@@ -3414,7 +3445,10 @@ impl Checker {
     }
 
     // checker.go:17371
-    pub(crate) fn get_constraint_of_type(&mut self, t: P<Type>) -> Option<P<Type>> {
+    pub(crate) fn get_constraint_of_type(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let flags = t.flags();
         if flags.intersects(TypeFlags::TypeParameter) {
             return self.get_constraint_of_type_parameter(t);
@@ -3427,7 +3461,10 @@ impl Checker {
     }
 
     // checker.go:17383
-    pub fn get_constraint_of_type_parameter(&mut self, type_parameter: P<Type>) -> Option<P<Type>> {
+    pub fn get_constraint_of_type_parameter(
+        &mut self,
+        type_parameter: Ptr<'c, TypeIn<'c>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if self.has_non_circular_base_constraint(type_parameter) {
             return self.get_constraint_from_type_parameter(type_parameter);
         }
@@ -3435,21 +3472,24 @@ impl Checker {
     }
 
     // checker.go:17390
-    pub(crate) fn has_non_circular_base_constraint(&mut self, t: P<Type>) -> bool {
-        self.get_resolved_base_constraint(t, crate::checker_13::BaseConstraintStack::default())
+    pub(crate) fn has_non_circular_base_constraint(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
+        self.get_resolved_base_constraint(t, crate::checker_13::BaseConstraintStackIn::default())
             != self.circular_constraint_type
     }
 
     // This is a worker function. Use getConstraintOfTypeParameter which guards against circular constraints
     // checker.go:17395
-    pub(crate) fn get_constraint_from_type_parameter(&mut self, t: P<Type>) -> Option<P<Type>> {
+    pub(crate) fn get_constraint_from_type_parameter(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if !t.flags().intersects(TypeFlags::TypeParameter) {
             return None;
         }
 
         let tp = t.as_type_parameter();
         if tp.constraint.get().is_none() {
-            let mut constraint: Option<P<Type>>;
+            let mut constraint: Option<Ptr<'c, TypeIn<'c>>>;
             if let Some(target) = tp.target.get() {
                 let target_constraint = self.get_constraint_of_type_parameter(target);
                 constraint = target_constraint.map(|tc| self.instantiate_type(tc, tp.mapper.get()));

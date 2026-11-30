@@ -3,7 +3,7 @@ use tsrs_ast as ast;
 use tsrs_ast::*;
 use tsrs_core::*;
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // services.go:17
     pub fn get_symbols_in_scope_exported(
         &mut self,
@@ -199,7 +199,7 @@ impl Checker {
         node: P<Node>,
         is_super: bool,
         property_name: &str,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
     ) -> bool {
         // Short-circuiting for improved performance.
         if is_type_any(Some(t)) {
@@ -227,7 +227,7 @@ impl Checker {
     pub fn is_valid_property_access_for_completions_exported(
         &mut self,
         node: P<Node>,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         property: P<Symbol>,
     ) -> bool {
         self.is_property_accessible(
@@ -242,7 +242,10 @@ impl Checker {
     }
 
     // services.go:210
-    pub fn get_all_possible_properties_of_types(&mut self, types: &[P<Type>]) -> Vec<P<Symbol>> {
+    pub fn get_all_possible_properties_of_types(
+        &mut self,
+        types: &[Ptr<'c, TypeIn<'c>>],
+    ) -> Vec<P<Symbol>> {
         let union_type = self.get_union_type(types);
         if !union_type.flags().intersects(TypeFlags::Union) {
             return self.get_augmented_properties_of_type(union_type);
@@ -285,37 +288,43 @@ impl Checker {
 
     // services.go:245
     // Originally from services.ts
-    pub fn get_non_optional_type(&mut self, t: P<Type>) -> P<Type> {
+    pub fn get_non_optional_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>> {
         self.remove_optional_type_marker(t)
     }
 
     // services.go:249
-    pub fn get_string_index_type(&mut self, t: P<Type>) -> Option<P<Type>> {
+    pub fn get_string_index_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Option<Ptr<'c, TypeIn<'c>>> {
         self.get_index_type_of_type(t, self.string_type)
     }
 
     // services.go:253
-    pub fn get_number_index_type(&mut self, t: P<Type>) -> Option<P<Type>> {
+    pub fn get_number_index_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Option<Ptr<'c, TypeIn<'c>>> {
         self.get_index_type_of_type(t, self.number_type)
     }
 
     // services.go:257
-    pub fn get_element_type_of_array_type_exported(&mut self, t: P<Type>) -> Option<P<Type>> {
+    pub fn get_element_type_of_array_type_exported(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         self.get_element_type_of_array_type(t)
     }
 
     // services.go:261
-    pub fn get_call_signatures(&mut self, t: P<Type>) -> &'static [P<Signature>] {
+    pub fn get_call_signatures(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> &'c [Ptr<'c, SignatureIn<'c>>] {
         self.get_signatures_of_type(t, SignatureKind::Call)
     }
 
     // services.go:269
-    pub fn get_apparent_properties(&mut self, t: P<Type>) -> Vec<P<Symbol>> {
+    pub fn get_apparent_properties(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Vec<P<Symbol>> {
         self.get_augmented_properties_of_type(t)
     }
 
     // services.go:273
-    fn get_augmented_properties_of_type(&mut self, t: P<Type>) -> Vec<P<Symbol>> {
+    fn get_augmented_properties_of_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Vec<P<Symbol>> {
         let t = self.get_apparent_type(t);
         let props = self.get_properties_of_type(t);
         let props_by_name = create_symbol_table(props);
@@ -374,7 +383,7 @@ impl Checker {
     // services.go:319
     fn should_treat_properties_of_external_module_as_exports(
         &self,
-        resolved_external_module_type: P<Type>,
+        resolved_external_module_type: Ptr<'c, TypeIn<'c>>,
     ) -> bool {
         !resolved_external_module_type.flags().intersects(TypeFlags::Primitive)
             || resolved_external_module_type.object_flags().intersects(ObjectFlags::Class)
@@ -388,7 +397,7 @@ impl Checker {
         &mut self,
         node: P<Node>,
         context_flags: ContextFlags,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if context_flags.intersects(ContextFlags::IgnoreNodeInferences) {
             return self.run_with_inference_blocked_from_source_node(node, |c| {
                 c.get_contextual_type(node, context_flags)
@@ -401,7 +410,7 @@ impl Checker {
     fn run_with_inference_blocked_from_source_node<T>(
         &mut self,
         node: P<Node>,
-        f: impl FnOnce(&mut Checker) -> T,
+        f: impl FnOnce(&mut CheckerIn<'c>) -> T,
     ) -> T {
         let containing_call = ast::find_ancestor(node, ast::is_call_like_expression);
         if containing_call.is_some() {
@@ -425,37 +434,42 @@ impl Checker {
 }
 
 // services.go:355
-pub fn get_resolved_signature_for_signature_help(
+pub fn get_resolved_signature_for_signature_help<'c>(
     node: P<Node>,
     argument_count: usize,
-    c: &mut Checker,
-) -> (Option<P<Signature>>, Vec<P<Signature>>) {
+    c: &mut CheckerIn<'c>,
+) -> (Option<Ptr<'c, SignatureIn<'c>>>, Vec<Ptr<'c, SignatureIn<'c>>>) {
     c.run_without_resolved_signature_caching(node, |c| {
         c.get_resolved_signature_worker(node, CheckMode::IsForSignatureHelp, argument_count)
     })
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // services.go:367
     fn run_without_resolved_signature_caching<T>(
         &mut self,
         node: P<Node>,
-        f: impl FnOnce(&mut Checker) -> T,
+        f: impl FnOnce(&mut CheckerIn<'c>) -> T,
     ) -> T {
         let mut ancestor_node =
             ast::find_ancestor(node, ast::is_call_like_or_function_like_expression);
         if ancestor_node.is_some() {
-            let mut cached_resolved_signatures: Vec<(P<SignatureLinks>, Option<P<Signature>>)> =
-                Vec::new();
-            let mut cached_types: Vec<(P<ValueSymbolLinks>, Option<P<Type>>)> = Vec::new();
+            let mut cached_resolved_signatures: Vec<(
+                Ptr<'c, SignatureLinksIn<'c>>,
+                Option<Ptr<'c, SignatureIn<'c>>>,
+            )> = Vec::new();
+            let mut cached_types: Vec<(
+                Ptr<'c, ValueSymbolLinksIn<'c>>,
+                Option<Ptr<'c, TypeIn<'c>>>,
+            )> = Vec::new();
             while let Some(an) = ancestor_node {
-                let signature_links = self.signature_links.get(an);
+                let signature_links = self.signature_links.get_in(&self.cx, an);
                 cached_resolved_signatures
                     .push((signature_links, signature_links.resolved_signature.get()));
                 signature_links.resolved_signature.set(None);
                 if ast::is_function_expression_or_arrow_function(an) {
                     let symbol = self.get_symbol_of_declaration(an).unwrap();
-                    let symbol_links = self.value_symbol_links.get(symbol);
+                    let symbol_links = self.value_symbol_links.get_in(&self.cx, symbol);
                     let resolved_type = symbol_links.resolved_type.get();
                     cached_types.push((symbol_links, resolved_type));
                     symbol_links.resolved_type.set(None);
@@ -505,8 +519,13 @@ impl Checker {
     // services.go:422
     fn get_immediate_root_symbols(&mut self, symbol: P<Symbol>) -> Vec<P<Symbol>> {
         if symbol.check_flags().intersects(CheckFlags::Synthetic) {
-            let types =
-                self.value_symbol_links.get(symbol).containing_type().unwrap().types().to_vec();
+            let types = self
+                .value_symbol_links
+                .get_in(&self.cx, symbol)
+                .containing_type()
+                .unwrap()
+                .types()
+                .to_vec();
             let mut result = Vec::new();
             result.extend(
                 types.into_iter().filter_map(|t| self.get_property_of_type(t, symbol.name())),
@@ -515,14 +534,15 @@ impl Checker {
         }
         if symbol.flags().intersects(SymbolFlags::Transient) {
             if self.spread_links.has(symbol) {
-                let left_spread = self.spread_links.get(symbol).left_spread.get();
-                let right_spread = self.spread_links.get(symbol).right_spread.get();
+                let left_spread = self.spread_links.get_in(&self.cx, symbol).left_spread.get();
+                let right_spread = self.spread_links.get_in(&self.cx, symbol).right_spread.get();
                 if let Some(left_spread) = left_spread {
                     return vec![left_spread, right_spread.unwrap()];
                 }
             }
             if self.mapped_symbol_links.has(symbol) {
-                let synthetic_origin = self.mapped_symbol_links.get(symbol).synthetic_origin.get();
+                let synthetic_origin =
+                    self.mapped_symbol_links.get_in(&self.cx, symbol).synthetic_origin.get();
                 if let Some(synthetic_origin) = synthetic_origin {
                     return vec![synthetic_origin];
                 }
@@ -542,9 +562,9 @@ impl Checker {
         loop {
             let n = next.unwrap();
             if self.value_symbol_links.has(n) {
-                next = self.value_symbol_links.get(n).target();
+                next = self.value_symbol_links.get_in(&self.cx, n).target();
             } else if self.export_type_links.has(n) {
-                next = self.export_type_links.get(n).target.get();
+                next = self.export_type_links.get_in(&self.cx, n).target.get();
             } else {
                 next = None;
             }
@@ -898,9 +918,12 @@ pub fn get_possible_symbol_reference_positions(
 }
 
 // Go strings.Index; Go slices strings at byte offsets that need not be character boundaries.
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // services.go:700
-    pub fn get_type_argument_constraint_exported(&mut self, node: P<Node>) -> Option<P<Type>> {
+    pub fn get_type_argument_constraint_exported(
+        &mut self,
+        node: P<Node>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if !ast::is_type_node(node) {
             return None;
         }
@@ -909,7 +932,7 @@ impl Checker {
 
     // services.go:708
     // getUninstantiatedSignatures gets generic signatures from the function's/constructor's type.
-    fn get_uninstantiated_signatures(&mut self, node: P<Node>) -> &'static [P<Signature>] {
+    fn get_uninstantiated_signatures(&mut self, node: P<Node>) -> &'c [Ptr<'c, SignatureIn<'c>>] {
         match node.kind() {
             Kind::CallExpression | Kind::Decorator => {
                 let t = self.get_type_of_expression(node.expression().unwrap());
@@ -937,9 +960,9 @@ impl Checker {
     // services.go:727
     fn get_type_parameter_constraint_for_position_across_signatures(
         &mut self,
-        signatures: &[P<Signature>],
+        signatures: &[Ptr<'c, SignatureIn<'c>>],
         position: usize,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let mut relevant_constraints = Vec::new();
         relevant_constraints.extend(signatures.iter().filter_map(|signature| {
             if position >= signature.type_parameters().len() {
@@ -953,7 +976,7 @@ impl Checker {
     }
 
     // services.go:742
-    fn get_type_argument_constraint(&mut self, node: P<Node>) -> Option<P<Type>> {
+    fn get_type_argument_constraint(&mut self, node: P<Node>) -> Option<Ptr<'c, TypeIn<'c>>> {
         let mut type_argument_position = None;
         let parent = node.parent().unwrap();
         if ast::has_type_arguments(parent) {
@@ -1047,7 +1070,7 @@ impl Checker {
     // services.go:816
     pub fn is_type_invalid_due_to_union_discriminant(
         &mut self,
-        contextual_type: P<Type>,
+        contextual_type: Ptr<'c, TypeIn<'c>>,
         obj: P<Node>,
     ) -> bool {
         let properties = obj.properties();
@@ -1109,7 +1132,7 @@ impl Checker {
 
     // services.go:858
     // Returns all the properties of the Jsx.IntrinsicElements interface.
-    pub fn get_jsx_intrinsic_tag_names_at(&mut self, location: P<Node>) -> &'static [P<Symbol>] {
+    pub fn get_jsx_intrinsic_tag_names_at(&mut self, location: P<Node>) -> &'c [P<Symbol>] {
         let intrinsics = self.get_jsx_type(JSX_NAMES.intrinsic_elements, location);
         self.get_properties_of_type_exported(intrinsics)
     }
@@ -1118,7 +1141,7 @@ impl Checker {
     pub fn get_contextual_type_for_jsx_attribute_exported(
         &mut self,
         attribute: P<Node>,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         self.get_contextual_type_for_jsx_attribute(attribute, ContextFlags::None)
     }
 
@@ -1128,10 +1151,10 @@ impl Checker {
             return self.get_enum_member_value(node).value;
         }
 
-        if self.symbol_node_links.get(node).resolved_symbol.get().is_none() {
+        if self.symbol_node_links.get_in(&self.cx, node).resolved_symbol.get().is_none() {
             self.check_expression_cached(node); // ensure cached resolved symbol is set
         }
-        let mut symbol = self.symbol_node_links.get(node).resolved_symbol.get();
+        let mut symbol = self.symbol_node_links.get_in(&self.cx, node).resolved_symbol.get();
         if symbol.is_none() && ast::is_entity_name_expression(node) {
             symbol = self.resolve_entity_name(
                 node,
@@ -1160,7 +1183,7 @@ impl Checker {
         node: P<Node>,
         check_mode: CheckMode,
         argument_count: usize,
-    ) -> (Option<P<Signature>>, Vec<P<Signature>>) {
+    ) -> (Option<Ptr<'c, SignatureIn<'c>>>, Vec<Ptr<'c, SignatureIn<'c>>>) {
         // Go: printer.NewEmitContext().ParseNode(node). A fresh EmitContext has no original-node links, so ParseNode
         // returns the node itself when it is a parse tree node and nil otherwise.
         let parsed_node = if ast::is_parse_tree_node(node) { Some(node) } else { None };
@@ -1183,7 +1206,7 @@ impl Checker {
         &mut self,
         call: P<Node>,
         editing_argument: P<Node>,
-    ) -> Vec<P<Signature>> {
+    ) -> Vec<Ptr<'c, SignatureIn<'c>>> {
         // first, get candidates when inference is blocked from the source node.
         let mut candidates =
             self.run_with_inference_blocked_from_source_node(editing_argument, |c| {
@@ -1191,7 +1214,8 @@ impl Checker {
                     c.get_resolved_signature_worker(call, CheckMode::Normal, 0);
                 blocked_inference_candidates
             });
-        let candidates_set: FxHashSet<P<Signature>> = candidates.iter().copied().collect();
+        let candidates_set: FxHashSet<Ptr<'c, SignatureIn<'c>>> =
+            candidates.iter().copied().collect();
 
         // next, get candidates where the source node is considered for inference.
         let other_candidates = self.run_without_resolved_signature_caching(editing_argument, |c| {
@@ -1209,12 +1233,20 @@ impl Checker {
 
     // services.go:936
     // GetTypeAtPosition returns the type of a parameter at a given index in a signature.
-    pub fn get_type_at_position_exported(&mut self, s: P<Signature>, pos: usize) -> P<Type> {
+    pub fn get_type_at_position_exported(
+        &mut self,
+        s: Ptr<'c, SignatureIn<'c>>,
+        pos: usize,
+    ) -> Ptr<'c, TypeIn<'c>> {
         self.get_type_at_position(s, pos)
     }
 
     // services.go:940
-    pub fn get_type_parameter_at_position(&mut self, s: P<Signature>, pos: usize) -> P<Type> {
+    pub fn get_type_parameter_at_position(
+        &mut self,
+        s: Ptr<'c, SignatureIn<'c>>,
+        pos: usize,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let t = self.get_type_at_position(s, pos);
         if t.is_index() && is_this_type_parameter(t.as_index_type().target().unwrap()) {
             let constraint = self.get_base_constraint_of_type(t.as_index_type().target().unwrap());
@@ -1230,10 +1262,10 @@ impl Checker {
     // in an array with the given contextual type.
     pub fn get_contextual_type_for_array_literal_at_position(
         &mut self,
-        contextual_array_type: Option<P<Type>>,
+        contextual_array_type: Option<Ptr<'c, TypeIn<'c>>>,
         array_literal: P<Node>,
         position: u32,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         contextual_array_type?;
         let (mut first_spread_index, mut last_spread_index) = (None, None);
         let mut element_index = 0;
@@ -1289,9 +1321,12 @@ pub fn is_known_generic_type_name(name: &str) -> bool {
     KNOWN_GENERIC_TYPE_NAMES.contains(&name)
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // services.go:1009
-    pub fn get_first_type_argument_from_known_type(&mut self, t: P<Type>) -> Option<P<Type>> {
+    pub fn get_first_type_argument_from_known_type(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if t.object_flags().intersects(ObjectFlags::Reference)
             && let Some(t_symbol) = t.symbol()
             && is_known_generic_type_name(t_symbol.name())
@@ -1318,7 +1353,7 @@ impl Checker {
     pub fn get_property_symbols_from_contextual_type(
         &mut self,
         node: P<Node>,
-        contextual_type: P<Type>,
+        contextual_type: Ptr<'c, TypeIn<'c>>,
         union_symbol_ok: bool,
     ) -> Vec<P<Symbol>> {
         let name = ast::get_text_of_property_name(node.name().unwrap());
@@ -1394,7 +1429,7 @@ impl Checker {
     // [ a ] from
     //
     //	[a] = [ some array ...]
-    fn get_type_of_assignment_pattern(&mut self, expr: P<Node>) -> Option<P<Type>> {
+    fn get_type_of_assignment_pattern(&mut self, expr: P<Node>) -> Option<Ptr<'c, TypeIn<'c>>> {
         let parent = expr.parent().unwrap();
         // If this is from "for of"
         //     for ( { a } of elems) {
@@ -1457,7 +1492,10 @@ impl Checker {
     }
 
     // services.go:1120
-    pub fn get_signature_from_declaration_exported(&mut self, node: P<Node>) -> P<Signature> {
+    pub fn get_signature_from_declaration_exported(
+        &mut self,
+        node: P<Node>,
+    ) -> Ptr<'c, SignatureIn<'c>> {
         self.get_signature_from_declaration(node)
     }
 
@@ -1483,7 +1521,7 @@ impl Checker {
     // services.go:1140
     // IsLibTypeForHoverVerbosity returns true if a type is declared in a lib file.
     // Don't expand types like Array or Promise, instead treating them as opaque.
-    pub fn is_lib_type_for_hover_verbosity(&self, t: P<Type>) -> bool {
+    pub fn is_lib_type_for_hover_verbosity(&self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         let symbol = if t.object_flags().intersects(ObjectFlags::Reference) {
             t.target().unwrap().symbol()
         } else {

@@ -41,10 +41,12 @@ type MapperWord = u64;
 const _: () = assert!(std::mem::size_of::<TypeMapper>() == 16);
 // The payload pointers leave the tag bits free.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::align_of::<Type>() >= 8 && std::mem::align_of::<TypeMapper>() >= 8);
+const _: () =
+    assert!(std::mem::align_of::<TypeIn>() >= 8 && std::mem::align_of::<TypeMapper>() >= 8);
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(
-    std::mem::align_of::<InferenceContext>() >= 8 && std::mem::align_of::<RareTypeMapper>() >= 8
+    std::mem::align_of::<InferenceContextIn>() >= 8
+        && std::mem::align_of::<RareTypeMapperIn>() >= 8
 );
 #[cfg(target_pointer_width = "32")]
 const _: () = {
@@ -111,37 +113,41 @@ const ADDR_MASK: u64 = (1 << 33) - 1;
 
 /// A decoded mapper (the Go mapper data structs).
 #[derive(Clone, Copy)]
-pub enum TypeMapperData {
-    Simple { source: P<Type>, target: P<Type> },
-    Array { sources: &'static [P<Type>], targets: &'static [P<Type>] },
-    ArrayToSingle { sources: &'static [P<Type>], target: P<Type> },
-    Deferred { data: &'static DeferredTypeMapper },
-    Function { f: fn(&mut Checker, P<Type>) -> P<Type> },
-    Merged { m1: P<TypeMapper>, m2: P<TypeMapper> },
-    Composite { m1: P<TypeMapper>, m2: P<TypeMapper> },
-    Inference { n: P<InferenceContext>, fixing: bool },
+pub enum TypeMapperDataIn<'c> {
+    Simple { source: Ptr<'c, TypeIn<'c>>, target: Ptr<'c, TypeIn<'c>> },
+    Array { sources: &'c [Ptr<'c, TypeIn<'c>>], targets: &'c [Ptr<'c, TypeIn<'c>>] },
+    ArrayToSingle { sources: &'c [Ptr<'c, TypeIn<'c>>], target: Ptr<'c, TypeIn<'c>> },
+    Deferred { data: &'c DeferredTypeMapperIn<'c> },
+    Function { f: fn(&mut CheckerIn<'c>, Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>> },
+    Merged { m1: Ptr<'c, TypeMapper>, m2: Ptr<'c, TypeMapper> },
+    Composite { m1: Ptr<'c, TypeMapper>, m2: Ptr<'c, TypeMapper> },
+    Inference { n: Ptr<'c, InferenceContextIn<'c>>, fixing: bool },
 }
+pub type TypeMapperData = TypeMapperDataIn<'static>;
 
 /// The mapper kinds that are rare enough to live out of line.
-enum RareTypeMapper {
-    Array { sources: &'static [P<Type>], targets: &'static [P<Type>] },
-    OrderedArray { sources: &'static [P<Type>], targets: &'static [P<Type>] },
-    ArrayToSingle { sources: &'static [P<Type>], target: P<Type> },
-    Deferred(DeferredTypeMapper),
-    Function(fn(&mut Checker, P<Type>) -> P<Type>),
+enum RareTypeMapperIn<'c> {
+    Array { sources: &'c [Ptr<'c, TypeIn<'c>>], targets: &'c [Ptr<'c, TypeIn<'c>>] },
+    OrderedArray { sources: &'c [Ptr<'c, TypeIn<'c>>], targets: &'c [Ptr<'c, TypeIn<'c>>] },
+    ArrayToSingle { sources: &'c [Ptr<'c, TypeIn<'c>>], target: Ptr<'c, TypeIn<'c>> },
+    Deferred(DeferredTypeMapperIn<'c>),
+    Function(fn(&mut CheckerIn<'c>, Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>>),
 }
 
-pub struct DeferredTypeMapper {
-    sources: &'static [P<Type>],
-    targets: Vec<Box<dyn Fn(&mut Checker) -> P<Type>>>,
+pub struct DeferredTypeMapperIn<'c> {
+    sources: &'c [Ptr<'c, TypeIn<'c>>],
+    targets: Vec<Box<dyn Fn(&mut CheckerIn<'c>) -> Ptr<'c, TypeIn<'c>> + 'c>>,
 }
+pub type DeferredTypeMapper = DeferredTypeMapperIn<'static>;
 
-impl TypeMapperData {
+impl<'c> TypeMapperDataIn<'c> {
     /// The sources and targets of an array mapper (Go `ArrayMapper`).
     #[inline]
-    pub(crate) fn array_sources_targets(&self) -> Option<(&'static [P<Type>], &'static [P<Type>])> {
+    pub(crate) fn array_sources_targets(
+        &self,
+    ) -> Option<(&'c [Ptr<'c, TypeIn<'c>>], &'c [Ptr<'c, TypeIn<'c>>])> {
         match *self {
-            TypeMapperData::Array { sources, targets } => Some((sources, targets)),
+            TypeMapperDataIn::Array { sources, targets } => Some((sources, targets)),
             _ => None,
         }
     }
@@ -154,7 +160,7 @@ impl TypeMapperData {
     clippy::verbose_bit_mask,
     reason = "the mask directly documents the two tag bits reserved in the packed address"
 )]
-fn pack_slice(s: &'static [P<Type>]) -> Option<usize> {
+fn pack_slice<'c>(s: &'c [Ptr<'c, TypeIn<'c>>]) -> Option<usize> {
     let a = s.as_ptr().expose_provenance();
     (a & 3 == 0 && a >> (LEN_SHIFT - 1) == 0 && u16::try_from(s.len()).is_ok())
         .then_some((a << 1) | (s.len() << LEN_SHIFT))
@@ -164,12 +170,12 @@ fn pack_slice(s: &'static [P<Type>]) -> Option<usize> {
 /// `w` must come from `pack_slice` (tag bits may have been added).
 #[cfg(target_pointer_width = "64")]
 #[inline]
-unsafe fn unpack_slice(w: usize) -> &'static [P<Type>] {
+unsafe fn unpack_slice<'c>(w: usize) -> &'c [Ptr<'c, TypeIn<'c>>] {
     // SAFETY: `w` came from `pack_slice` of a `&'static [P<Type>]` (this function's contract): the exposed data
     // address and the length, which tag bits do not overlap.
     unsafe {
         std::slice::from_raw_parts(
-            std::ptr::with_exposed_provenance::<P<Type>>((w & ADDR_MASK) >> 1),
+            std::ptr::with_exposed_provenance::<Ptr<'c, TypeIn<'c>>>((w & ADDR_MASK) >> 1),
             w >> LEN_SHIFT,
         )
     }
@@ -177,7 +183,7 @@ unsafe fn unpack_slice(w: usize) -> &'static [P<Type>] {
 
 #[cfg(target_pointer_width = "64")]
 #[inline]
-fn tagged<T>(p: P<T>, tag: usize) -> usize {
+fn tagged<T>(p: Ptr<'_, T>, tag: usize) -> usize {
     p.to_bits() | tag
 }
 
@@ -185,9 +191,9 @@ fn tagged<T>(p: P<T>, tag: usize) -> usize {
 /// `w` must hold a `P<T>`'s bits (plus tag bits).
 #[cfg(target_pointer_width = "64")]
 #[inline]
-unsafe fn untagged<T>(w: usize) -> P<T> {
+unsafe fn untagged<'c, T>(w: usize) -> Ptr<'c, T> {
     // SAFETY: `w` holds a `P<T>`'s bits plus tag bits (this function's contract); the tags are masked off.
-    unsafe { P::from_bits(w & !TAG_MASK) }
+    unsafe { Ptr::from_bits(w & !TAG_MASK) }
 }
 
 /// 32-bit twin of `pack_slice`: every 4-aligned address fits (see `MapperWord`).
@@ -197,7 +203,7 @@ unsafe fn untagged<T>(w: usize) -> P<T> {
     clippy::verbose_bit_mask,
     reason = "the mask directly documents the two tag bits reserved in the packed address"
 )]
-fn pack_slice(s: &'static [P<Type>]) -> Option<u64> {
+fn pack_slice<'c>(s: &'c [Ptr<'c, TypeIn<'c>>]) -> Option<u64> {
     let a = s.as_ptr().expose_provenance();
     (a & 3 == 0 && u16::try_from(s.len()).is_ok())
         .then(|| (u64::from(a as u32) << 1) | ((s.len() as u64) << LEN_SHIFT))
@@ -207,17 +213,22 @@ fn pack_slice(s: &'static [P<Type>]) -> Option<u64> {
 /// `w` must come from `pack_slice` (tag bits may have been added).
 #[cfg(target_pointer_width = "32")]
 #[inline]
-unsafe fn unpack_slice(w: u64) -> &'static [P<Type>] {
+unsafe fn unpack_slice<'c>(w: u64) -> &'c [Ptr<'c, TypeIn<'c>>] {
     let addr = ((w & ADDR_MASK) >> 1) as usize;
     let len = (w >> LEN_SHIFT) as usize;
     // SAFETY: `w` came from `pack_slice` of a `&'static [P<Type>]` (this function's contract): the exposed data
     // address and the length, which tag bits do not overlap.
-    unsafe { std::slice::from_raw_parts(std::ptr::with_exposed_provenance::<P<Type>>(addr), len) }
+    unsafe {
+        std::slice::from_raw_parts(
+            std::ptr::with_exposed_provenance::<Ptr<'c, TypeIn<'c>>>(addr),
+            len,
+        )
+    }
 }
 
 #[cfg(target_pointer_width = "32")]
 #[inline]
-fn tagged<T>(p: P<T>, tag: u64) -> u64 {
+fn tagged<T>(p: Ptr<'_, T>, tag: u64) -> u64 {
     p.to_bits() as u64 | tag
 }
 
@@ -225,66 +236,66 @@ fn tagged<T>(p: P<T>, tag: u64) -> u64 {
 /// `w` must hold a `P<T>`'s bits (plus tag bits).
 #[cfg(target_pointer_width = "32")]
 #[inline]
-unsafe fn untagged<T>(w: u64) -> P<T> {
+unsafe fn untagged<'c, T>(w: u64) -> Ptr<'c, T> {
     // SAFETY: `w` holds a `P<T>`'s bits (a 32-bit address) plus tag bits (this function's contract); the tags are
     // masked off.
-    unsafe { P::from_bits((w & !TAG_MASK) as usize) }
+    unsafe { Ptr::from_bits((w & !TAG_MASK) as usize) }
 }
 
 impl TypeMapper {
-    fn alloc_rare(rare: RareTypeMapper) -> P<TypeMapper> {
-        P::new_recycled(TypeMapper {
-            first: tagged(P::new(rare), TAG_RARE),
+    fn alloc_rare(rare: RareTypeMapperIn<'_>) -> Ptr<'_, TypeMapper> {
+        Ptr::new_recycled(TypeMapper {
+            first: tagged(Ptr::new_current(rare), TAG_RARE),
             second: std::cell::Cell::new(0),
         })
     }
 
     /// The mapper's kind and payload.
     #[inline]
-    pub fn data(&self) -> TypeMapperData {
+    pub fn data<'c>(&self) -> TypeMapperDataIn<'c> {
         self.data_with_array_order(&mut false)
     }
 
     #[inline]
-    fn data_with_array_order(&self, ordered: &mut bool) -> TypeMapperData {
+    fn data_with_array_order<'c>(&self, ordered: &mut bool) -> TypeMapperDataIn<'c> {
         let second = self.second.get();
         // SAFETY: the words were encoded for this tag by the constructors below.
         unsafe {
             match self.first & TAG_MASK {
-                TAG_SIMPLE => TypeMapperData::Simple {
+                TAG_SIMPLE => TypeMapperDataIn::Simple {
                     source: untagged(self.first),
                     target: untagged(second),
                 },
                 TAG_MERGED => {
-                    TypeMapperData::Merged { m1: untagged(self.first), m2: untagged(second) }
+                    TypeMapperDataIn::Merged { m1: untagged(self.first), m2: untagged(second) }
                 }
                 TAG_COMPOSITE => {
-                    TypeMapperData::Composite { m1: untagged(self.first), m2: untagged(second) }
+                    TypeMapperDataIn::Composite { m1: untagged(self.first), m2: untagged(second) }
                 }
                 TAG_INFERENCE => {
-                    TypeMapperData::Inference { n: untagged(self.first), fixing: second & 1 != 0 }
+                    TypeMapperDataIn::Inference { n: untagged(self.first), fixing: second & 1 != 0 }
                 }
-                TAG_ARRAY => TypeMapperData::Array {
+                TAG_ARRAY => TypeMapperDataIn::Array {
                     sources: unpack_slice(self.first),
                     targets: unpack_slice(second),
                 },
-                TAG_ARRAY_TO_SINGLE => TypeMapperData::ArrayToSingle {
+                TAG_ARRAY_TO_SINGLE => TypeMapperDataIn::ArrayToSingle {
                     sources: unpack_slice(self.first),
                     target: untagged(second),
                 },
-                _ => match untagged::<RareTypeMapper>(self.first).get() {
-                    RareTypeMapper::Array { sources, targets } => {
-                        TypeMapperData::Array { sources, targets }
+                _ => match untagged::<RareTypeMapperIn>(self.first).get() {
+                    RareTypeMapperIn::Array { sources, targets } => {
+                        TypeMapperDataIn::Array { sources, targets }
                     }
-                    RareTypeMapper::OrderedArray { sources, targets } => {
+                    RareTypeMapperIn::OrderedArray { sources, targets } => {
                         *ordered = true;
-                        TypeMapperData::Array { sources, targets }
+                        TypeMapperDataIn::Array { sources, targets }
                     }
-                    RareTypeMapper::ArrayToSingle { sources, target } => {
-                        TypeMapperData::ArrayToSingle { sources, target: *target }
+                    RareTypeMapperIn::ArrayToSingle { sources, target } => {
+                        TypeMapperDataIn::ArrayToSingle { sources, target: *target }
                     }
-                    RareTypeMapper::Deferred(data) => TypeMapperData::Deferred { data },
-                    RareTypeMapper::Function(f) => TypeMapperData::Function { f: *f },
+                    RareTypeMapperIn::Deferred(data) => TypeMapperDataIn::Deferred { data },
+                    RareTypeMapperIn::Function(f) => TypeMapperDataIn::Function { f: *f },
                 },
             }
         }
@@ -302,17 +313,21 @@ impl TypeMapper {
         self.second.set(self.second.get() | ESCAPED);
     }
 
-    pub(crate) fn map(&self, c: &mut Checker, t: P<Type>) -> P<Type> {
+    pub(crate) fn map<'c>(
+        &self,
+        c: &mut CheckerIn<'c>,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let mut ordered = false;
         match self.data_with_array_order(&mut ordered) {
-            TypeMapperData::Simple { source, target } => {
+            TypeMapperDataIn::Simple { source, target } => {
                 if t == source {
                     target
                 } else {
                     t
                 }
             }
-            TypeMapperData::Array { sources, targets } => {
+            TypeMapperDataIn::Array { sources, targets } => {
                 if ordered {
                     return match sources.binary_search_by_key(&t.id, |source| source.id) {
                         Ok(i) if sources[i] == t => targets[i],
@@ -328,14 +343,14 @@ impl TypeMapper {
                 }
                 t
             }
-            TypeMapperData::ArrayToSingle { sources, target } => {
+            TypeMapperDataIn::ArrayToSingle { sources, target } => {
                 if sources.contains(&t) {
                     target
                 } else {
                     t
                 }
             }
-            TypeMapperData::Deferred { data } => {
+            TypeMapperDataIn::Deferred { data } => {
                 if let Some(result) = data
                     .sources
                     .iter()
@@ -346,19 +361,19 @@ impl TypeMapper {
                 }
                 t
             }
-            TypeMapperData::Function { f } => f(c, t),
-            TypeMapperData::Merged { m1, m2 } => {
+            TypeMapperDataIn::Function { f } => f(c, t),
+            TypeMapperDataIn::Merged { m1, m2 } => {
                 let t1 = m1.map(c, t);
                 m2.map(c, t1)
             }
-            TypeMapperData::Composite { m1, m2 } => {
+            TypeMapperDataIn::Composite { m1, m2 } => {
                 let t1 = m1.map(c, t);
                 if t1 != t {
                     return c.instantiate_type(t1, Some(m2));
                 }
                 m2.map(c, t)
             }
-            TypeMapperData::Inference { n, fixing } => {
+            TypeMapperDataIn::Inference { n, fixing } => {
                 let inferences = n.inferences.get();
                 if let Some((i, inference)) = inferences
                     .iter()
@@ -380,21 +395,21 @@ impl TypeMapper {
 
     pub fn kind(&self) -> TypeMapperKind {
         match self.data() {
-            TypeMapperData::Simple { .. } => TypeMapperKind::Simple,
-            TypeMapperData::Array { .. } => TypeMapperKind::Array,
-            TypeMapperData::Merged { .. } => TypeMapperKind::Merged,
+            TypeMapperDataIn::Simple { .. } => TypeMapperKind::Simple,
+            TypeMapperDataIn::Array { .. } => TypeMapperKind::Array,
+            TypeMapperDataIn::Merged { .. } => TypeMapperKind::Merged,
             _ => TypeMapperKind::Unknown,
         }
     }
 
     pub fn maps_this_only(&self) -> bool {
         match self.data() {
-            TypeMapperData::Simple { source, .. } => is_this_type_parameter(source),
-            TypeMapperData::Array { sources, .. }
-            | TypeMapperData::ArrayToSingle { sources, .. } => {
+            TypeMapperDataIn::Simple { source, .. } => is_this_type_parameter(source),
+            TypeMapperDataIn::Array { sources, .. }
+            | TypeMapperDataIn::ArrayToSingle { sources, .. } => {
                 sources.len() == 1 && is_this_type_parameter(sources[0])
             }
-            TypeMapperData::Deferred { data: DeferredTypeMapper { sources, .. } } => {
+            TypeMapperDataIn::Deferred { data: DeferredTypeMapperIn { sources, .. } } => {
                 sources.len() == 1 && is_this_type_parameter(sources[0])
             }
             _ => false,
@@ -404,7 +419,7 @@ impl TypeMapper {
 
 /// Marks `m` escaped, with everything it references that could be recycled (see `ESCAPED`). Invariant: an escaped
 /// mapper's children are escaped, so the walk stops at the first escaped mapper.
-pub fn escape_mapper(m: P<TypeMapper>) {
+pub fn escape_mapper(m: Ptr<'_, TypeMapper>) {
     // A mapper of the frozen shared-graph seed is never recycled by a fork (it is not the fork's to free), so it counts
     // as escaped; its escape bit cannot be written.
     if m.escaped() || tsrs_core::sharedgraph::frozen(&*m) {
@@ -412,11 +427,11 @@ pub fn escape_mapper(m: P<TypeMapper>) {
     }
     m.set_escaped();
     match m.data() {
-        TypeMapperData::Merged { m1, m2 } | TypeMapperData::Composite { m1, m2 } => {
+        TypeMapperDataIn::Merged { m1, m2 } | TypeMapperDataIn::Composite { m1, m2 } => {
             escape_mapper(m1);
             escape_mapper(m2);
         }
-        TypeMapperData::Inference { n, .. } => n.escape(),
+        TypeMapperDataIn::Inference { n, .. } => n.escape(),
         _ => {}
     }
 }
@@ -426,7 +441,7 @@ pub fn escape_mapper(m: P<TypeMapper>) {
 /// # Safety
 /// The caller created `m` and is done with it; mappers that did not escape are referenced only by locals of finished
 /// calls, the active-mapper stack (popped by then) and other mappers that did not escape.
-pub(crate) unsafe fn recycle_mapper(m: P<TypeMapper>) {
+pub(crate) unsafe fn recycle_mapper(m: Ptr<'_, TypeMapper>) {
     if !m.escaped() && !tsrs_core::sharedgraph::frozen(&*m) {
         tsrs_core::free!(m);
     }
@@ -437,11 +452,11 @@ pub(crate) unsafe fn recycle_mapper(m: P<TypeMapper>) {
 ///
 /// # Safety
 /// As for `recycle_mapper`: the caller made `m` with that function and is done with it.
-pub(crate) unsafe fn recycle_mapping(m: P<TypeMapper>, appended: bool) {
+pub(crate) unsafe fn recycle_mapping(m: Ptr<'_, TypeMapper>, appended: bool) {
     if m.escaped() {
         return; // its children are escaped too
     }
-    if let TypeMapperData::Merged { m1, m2 } = m.data() {
+    if let TypeMapperDataIn::Merged { m1, m2 } = m.data() {
         let simple = if appended { m2 } else { m1 };
         tsrs_core::free!(m);
         // SAFETY: the caller made the simple mapper too (this function's contract), and the merged mapper that held
@@ -461,7 +476,10 @@ pub(crate) unsafe fn recycle_mapping(m: P<TypeMapper>, appended: bool) {
 ///
 /// # Safety
 /// As for `recycle_mapper`; `targets` is the list the caller made for `m`.
-pub(crate) unsafe fn recycle_mapper_with_targets(m: P<TypeMapper>, targets: *const [P<Type>]) {
+pub(crate) unsafe fn recycle_mapper_with_targets<'c>(
+    m: Ptr<'c, TypeMapper>,
+    targets: *const [Ptr<'c, TypeIn<'c>>],
+) {
     if !m.escaped() {
         tsrs_core::free!(m);
         // SAFETY: the list the caller made for `m` (this function's contract); `m`, its only holder, is gone.
@@ -475,22 +493,23 @@ pub(crate) unsafe fn recycle_mapper_with_targets(m: P<TypeMapper>, targets: *con
 /// A stored mapper: `Cell<Option<P<TypeMapper>>>` whose `new` / `set` mark the mapper escaped (`escape_mapper`).
 #[derive(Default)]
 #[repr(transparent)]
-pub struct MapperCell(Cell<Option<P<TypeMapper>>>);
+pub struct MapperCellIn<'c>(Cell<Option<Ptr<'c, TypeMapper>>>);
+pub type MapperCell = MapperCellIn<'static>;
 
-impl MapperCell {
+impl<'c> MapperCellIn<'c> {
     #[inline]
-    pub(crate) fn new(m: Option<P<TypeMapper>>) -> MapperCell {
+    pub(crate) fn new(m: Option<Ptr<'c, TypeMapper>>) -> MapperCellIn<'c> {
         if let Some(m) = m {
             escape_mapper(m);
         }
-        MapperCell(Cell::new(m))
+        MapperCellIn(Cell::new(m))
     }
     #[inline]
-    pub(crate) fn get(&self) -> Option<P<TypeMapper>> {
+    pub(crate) fn get(&self) -> Option<Ptr<'c, TypeMapper>> {
         self.0.get()
     }
     #[inline]
-    pub(crate) fn set(&self, m: Option<P<TypeMapper>>) {
+    pub(crate) fn set(&self, m: Option<Ptr<'c, TypeMapper>>) {
         if let Some(m) = m {
             escape_mapper(m);
         }
@@ -500,17 +519,21 @@ impl MapperCell {
 
 // Factory functions
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     /// Go free function `getMappedType(t, mapper)`; a method because mapping may need the checker.
-    pub(crate) fn get_mapped_type(&mut self, t: P<Type>, mapper: P<TypeMapper>) -> P<Type> {
+    pub(crate) fn get_mapped_type(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        mapper: Ptr<'c, TypeMapper>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         mapper.map(self, get_non_distributed_type_parameter(t).unwrap())
     }
 
     #[cfg_attr(feature = "site-counts", track_caller)]
     pub(crate) fn combine_type_mappers(
-        m1: Option<P<TypeMapper>>,
-        m2: P<TypeMapper>,
-    ) -> P<TypeMapper> {
+        m1: Option<Ptr<'c, TypeMapper>>,
+        m2: Ptr<'c, TypeMapper>,
+    ) -> Ptr<'c, TypeMapper> {
         if let Some(m1) = m1 {
             return new_composite_type_mapper(m1, m2);
         }
@@ -519,10 +542,10 @@ impl Checker {
 
     pub(crate) fn map_type_with_composite_mapper(
         &mut self,
-        t: P<Type>,
-        m1: Option<P<TypeMapper>>,
-        m2: P<TypeMapper>,
-    ) -> P<Type> {
+        t: Ptr<'c, TypeIn<'c>>,
+        m1: Option<Ptr<'c, TypeMapper>>,
+        m2: Ptr<'c, TypeMapper>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let Some(m1) = m1 else {
             return self.get_mapped_type(t, m2);
         };
@@ -538,11 +561,11 @@ impl Checker {
     #[cfg_attr(feature = "site-counts", track_caller)]
     pub(crate) fn new_backreference_mapper(
         &self,
-        context: P<InferenceContext>,
+        context: Ptr<'c, InferenceContextIn<'c>>,
         index: usize,
-    ) -> P<TypeMapper> {
+    ) -> Ptr<'c, TypeMapper> {
         let forward_inferences = &context.inferences.get()[index..];
-        let type_parameters: Vec<P<Type>> =
+        let type_parameters: Vec<Ptr<'c, TypeIn<'c>>> =
             forward_inferences.iter().map(|i| i.type_parameter.get().unwrap()).collect();
         new_array_to_single_type_mapper(
             tsrs_core::alloc_slice_recycled(&type_parameters),
@@ -552,19 +575,22 @@ impl Checker {
 }
 
 #[cfg_attr(feature = "site-counts", track_caller)]
-pub(crate) fn new_inference_type_mapper(n: P<InferenceContext>, fixing: bool) -> P<TypeMapper> {
+pub(crate) fn new_inference_type_mapper<'c>(
+    n: Ptr<'c, InferenceContextIn<'c>>,
+    fixing: bool,
+) -> Ptr<'c, TypeMapper> {
     crate::sitecount::hit("mapper", "inference");
-    P::new_recycled(TypeMapper {
+    Ptr::new_recycled(TypeMapper {
         first: tagged(n, TAG_INFERENCE),
         second: std::cell::Cell::new(MapperWord::from(fixing)),
     })
 }
 
 #[cfg_attr(feature = "site-counts", track_caller)]
-pub(crate) fn new_type_mapper(
-    sources: &'static [P<Type>],
-    targets: &'static [P<Type>],
-) -> P<TypeMapper> {
+pub(crate) fn new_type_mapper<'c>(
+    sources: &'c [Ptr<'c, TypeIn<'c>>],
+    targets: &'c [Ptr<'c, TypeIn<'c>>],
+) -> Ptr<'c, TypeMapper> {
     if sources.len() == 1 {
         return new_simple_type_mapper(sources[0], targets[0]);
     }
@@ -572,7 +598,10 @@ pub(crate) fn new_type_mapper(
 }
 
 #[cfg_attr(feature = "site-counts", track_caller)]
-pub(crate) fn merge_type_mappers(m1: Option<P<TypeMapper>>, m2: P<TypeMapper>) -> P<TypeMapper> {
+pub(crate) fn merge_type_mappers<'c>(
+    m1: Option<Ptr<'c, TypeMapper>>,
+    m2: Ptr<'c, TypeMapper>,
+) -> Ptr<'c, TypeMapper> {
     if let Some(m1) = m1 {
         return new_merged_type_mapper(m1, m2);
     }
@@ -580,11 +609,11 @@ pub(crate) fn merge_type_mappers(m1: Option<P<TypeMapper>>, m2: P<TypeMapper>) -
 }
 
 #[cfg_attr(feature = "site-counts", track_caller)]
-pub(crate) fn prepend_type_mapping(
-    source: P<Type>,
-    target: P<Type>,
-    mapper: Option<P<TypeMapper>>,
-) -> P<TypeMapper> {
+pub(crate) fn prepend_type_mapping<'c>(
+    source: Ptr<'c, TypeIn<'c>>,
+    target: Ptr<'c, TypeIn<'c>>,
+    mapper: Option<Ptr<'c, TypeMapper>>,
+) -> Ptr<'c, TypeMapper> {
     let Some(mapper) = mapper else {
         return new_simple_type_mapper(get_non_distributed_type_parameter(source).unwrap(), target);
     };
@@ -595,11 +624,11 @@ pub(crate) fn prepend_type_mapping(
 }
 
 #[cfg_attr(feature = "site-counts", track_caller)]
-pub(crate) fn append_type_mapping(
-    mapper: Option<P<TypeMapper>>,
-    source: P<Type>,
-    target: P<Type>,
-) -> P<TypeMapper> {
+pub(crate) fn append_type_mapping<'c>(
+    mapper: Option<Ptr<'c, TypeMapper>>,
+    source: Ptr<'c, TypeIn<'c>>,
+    target: Ptr<'c, TypeIn<'c>>,
+) -> Ptr<'c, TypeMapper> {
     let Some(mapper) = mapper else {
         return new_simple_type_mapper(get_non_distributed_type_parameter(source).unwrap(), target);
     };
@@ -610,75 +639,86 @@ pub(crate) fn append_type_mapping(
 }
 
 #[cfg_attr(feature = "site-counts", track_caller)]
-pub fn new_simple_type_mapper(source: P<Type>, target: P<Type>) -> P<TypeMapper> {
+pub fn new_simple_type_mapper<'c>(
+    source: Ptr<'c, TypeIn<'c>>,
+    target: Ptr<'c, TypeIn<'c>>,
+) -> Ptr<'c, TypeMapper> {
     crate::sitecount::hit("mapper", "simple");
-    P::new_recycled(TypeMapper {
+    Ptr::new_recycled(TypeMapper {
         first: tagged(source, TAG_SIMPLE),
         second: std::cell::Cell::new(tagged(target, 0)),
     })
 }
 
 #[cfg_attr(feature = "site-counts", track_caller)]
-pub fn new_array_type_mapper(
-    sources: &'static [P<Type>],
-    targets: &'static [P<Type>],
-) -> P<TypeMapper> {
+pub fn new_array_type_mapper<'c>(
+    sources: &'c [Ptr<'c, TypeIn<'c>>],
+    targets: &'c [Ptr<'c, TypeIn<'c>>],
+) -> Ptr<'c, TypeMapper> {
     crate::sitecount::hit("mapper", "array");
     if sources.len() >= 32 && sources.windows(2).all(|pair| pair[0].id < pair[1].id) {
-        return TypeMapper::alloc_rare(RareTypeMapper::OrderedArray { sources, targets });
+        return TypeMapper::alloc_rare(RareTypeMapperIn::OrderedArray { sources, targets });
     }
     match (pack_slice(sources), pack_slice(targets)) {
-        (Some(first), Some(second)) => P::new_recycled(TypeMapper {
+        (Some(first), Some(second)) => Ptr::new_recycled(TypeMapper {
             first: first | TAG_ARRAY,
             second: std::cell::Cell::new(second),
         }),
-        _ => TypeMapper::alloc_rare(RareTypeMapper::Array { sources, targets }),
+        _ => TypeMapper::alloc_rare(RareTypeMapperIn::Array { sources, targets }),
     }
 }
 
 #[cfg_attr(feature = "site-counts", track_caller)]
-pub fn new_array_to_single_type_mapper(
-    sources: &'static [P<Type>],
-    target: P<Type>,
-) -> P<TypeMapper> {
+pub fn new_array_to_single_type_mapper<'c>(
+    sources: &'c [Ptr<'c, TypeIn<'c>>],
+    target: Ptr<'c, TypeIn<'c>>,
+) -> Ptr<'c, TypeMapper> {
     crate::sitecount::hit("mapper", "array_to_single");
     match pack_slice(sources) {
-        Some(first) => P::new_recycled(TypeMapper {
+        Some(first) => Ptr::new_recycled(TypeMapper {
             first: first | TAG_ARRAY_TO_SINGLE,
             second: std::cell::Cell::new(tagged(target, 0)),
         }),
-        None => TypeMapper::alloc_rare(RareTypeMapper::ArrayToSingle { sources, target }),
+        None => TypeMapper::alloc_rare(RareTypeMapperIn::ArrayToSingle { sources, target }),
     }
 }
 
 #[cfg_attr(feature = "site-counts", track_caller)]
-pub fn new_deferred_type_mapper(
-    sources: &'static [P<Type>],
-    targets: Vec<Box<dyn Fn(&mut Checker) -> P<Type>>>,
-) -> P<TypeMapper> {
+pub fn new_deferred_type_mapper<'c>(
+    sources: &'c [Ptr<'c, TypeIn<'c>>],
+    targets: Vec<Box<dyn Fn(&mut CheckerIn<'c>) -> Ptr<'c, TypeIn<'c>> + 'c>>,
+) -> Ptr<'c, TypeMapper> {
     crate::sitecount::hit("mapper", "deferred");
-    TypeMapper::alloc_rare(RareTypeMapper::Deferred(DeferredTypeMapper { sources, targets }))
+    TypeMapper::alloc_rare(RareTypeMapperIn::Deferred(DeferredTypeMapperIn { sources, targets }))
 }
 
 #[cfg_attr(feature = "site-counts", track_caller)]
-pub fn new_function_type_mapper(f: fn(&mut Checker, P<Type>) -> P<Type>) -> P<TypeMapper> {
+pub fn new_function_type_mapper<'c>(
+    f: fn(&mut CheckerIn<'c>, Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>>,
+) -> Ptr<'c, TypeMapper> {
     crate::sitecount::hit("mapper", "function");
-    TypeMapper::alloc_rare(RareTypeMapper::Function(f))
+    TypeMapper::alloc_rare(RareTypeMapperIn::Function(f))
 }
 
 #[cfg_attr(feature = "site-counts", track_caller)]
-pub fn new_merged_type_mapper(m1: P<TypeMapper>, m2: P<TypeMapper>) -> P<TypeMapper> {
+pub fn new_merged_type_mapper<'c>(
+    m1: Ptr<'c, TypeMapper>,
+    m2: Ptr<'c, TypeMapper>,
+) -> Ptr<'c, TypeMapper> {
     crate::sitecount::hit("mapper", "merged");
-    P::new_recycled(TypeMapper {
+    Ptr::new_recycled(TypeMapper {
         first: tagged(m1, TAG_MERGED),
         second: std::cell::Cell::new(tagged(m2, 0)),
     })
 }
 
 #[cfg_attr(feature = "site-counts", track_caller)]
-pub fn new_composite_type_mapper(m1: P<TypeMapper>, m2: P<TypeMapper>) -> P<TypeMapper> {
+pub fn new_composite_type_mapper<'c>(
+    m1: Ptr<'c, TypeMapper>,
+    m2: Ptr<'c, TypeMapper>,
+) -> Ptr<'c, TypeMapper> {
     crate::sitecount::hit("mapper", "composite");
-    P::new_recycled(TypeMapper {
+    Ptr::new_recycled(TypeMapper {
         first: tagged(m1, TAG_COMPOSITE),
         second: std::cell::Cell::new(tagged(m2, 0)),
     })

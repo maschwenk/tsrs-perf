@@ -9,14 +9,14 @@ use tsrs_diagnostics::Message;
 // Non-function declarations in checker.go:30510-end (hand-ported by checker-foundation):
 //   type ObjectLiteralDiscriminator (checker.go:31202)
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // In a contextually typed conditional expression, the true/false expressions are contextually typed by the same type.
     // checker.go:30511
     pub(crate) fn get_contextual_type_for_conditional_operand(
         &mut self,
         node: P<Node>,
         context_flags: ContextFlags,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let parent = node.parent().unwrap();
         let conditional = parent.as_conditional_expression();
         if node == conditional.when_true || node == conditional.when_false {
@@ -30,7 +30,7 @@ impl Checker {
         &mut self,
         template: P<Node>,
         substitution_expression: P<Node>,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let parent = template.parent().unwrap();
         if ast::is_tagged_template_expression(parent) {
             return self.get_contextual_type_for_argument(parent, substitution_expression);
@@ -42,7 +42,7 @@ impl Checker {
     pub(crate) fn get_contextual_import_attribute_type(
         &mut self,
         node: P<Node>,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let t = self.get_global_import_attributes_type();
         self.get_type_of_property_of_contextual_type(t, node.name().unwrap().text())
     }
@@ -53,11 +53,11 @@ impl Checker {
         if ast::is_jsx_opening_fragment(node) {
             // This attributes Type does not include a children property yet, the same way a fragment created with <React.Fragment> does not at this stage
             let t = self.empty_fresh_jsx_object_type;
-            return vec![Self::create_synthetic_expression(node, t, false, None)];
+            return vec![self.create_synthetic_expression(node, t, false, None)];
         } else if ast::is_tagged_template_expression(node) {
             let template = node.as_tagged_template_expression().template;
             let t = self.get_global_template_strings_array_type();
-            let first_arg = Self::create_synthetic_expression(template, t, false, None);
+            let first_arg = self.create_synthetic_expression(template, t, false, None);
             if !ast::is_template_expression(template) {
                 return vec![first_arg];
             }
@@ -107,7 +107,7 @@ impl Checker {
                                     synthetic_type = self.create_array_type(t);
                                 }
 
-                                Self::create_synthetic_expression(
+                                self.create_synthetic_expression(
                                     arg,
                                     synthetic_type,
                                     flags.intersects(ElementFlags::Variable),
@@ -139,24 +139,32 @@ pub(crate) fn is_spread_argument(arg: P<Node>) -> bool {
 
 // Go `node.AsSyntheticExpression().Type.(*Type)`. The Go `any` field holds the checker type as a `&'static P<Type>`;
 // `create_synthetic_expression` is the only writer.
-pub(crate) fn synthetic_expression_type(node: P<Node>) -> P<Type> {
-    *node
-        .as_synthetic_expression()
-        .type_
-        .downcast_ref::<P<Type>>()
-        .expect("SyntheticExpression.Type must hold a checker *Type")
-}
+struct SyntheticTypeId(usize);
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
+    pub(crate) fn synthetic_expression_type(&self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
+        let id = node
+            .as_synthetic_expression()
+            .type_
+            .downcast_ref::<SyntheticTypeId>()
+            .expect("SyntheticExpression.Type must hold a checker *Type");
+        self.synthetic_expression_types.borrow()[id.0]
+    }
+
     // checker.go:30605
     pub(crate) fn create_synthetic_expression(
+        &self,
         parent: P<Node>,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         is_spread: bool,
         tuple_name_source: Option<P<Node>>,
     ) -> P<Node> {
+        let mut types = self.synthetic_expression_types.borrow_mut();
+        let id = SyntheticTypeId(types.len());
+        types.push(t);
+        drop(types);
         let result = tsrs_ast::NodeFactory::default().new_synthetic_expression(
-            alloc(t),
+            alloc(id),
             is_spread,
             tuple_name_source,
         );
@@ -167,7 +175,7 @@ impl Checker {
 
     // checker.go:30612
     pub(crate) fn get_spread_indices(&mut self, node: P<Node>) -> (Option<usize>, Option<usize>) {
-        let links = self.array_literal_links.get(node);
+        let links = self.array_literal_links.get_in(&self.cx, node);
         if !links.indices_computed.get() {
             let (mut first, mut last) = (None, None);
             for (i, &element) in node.elements().iter().enumerate() {
@@ -195,7 +203,7 @@ impl Checker {
             let mut args = Vec::with_capacity(params.len());
             args.extend(params.iter().map(|&param| {
                 let t = self.get_type_of_symbol(param);
-                Self::create_synthetic_expression(expr, t, false, None)
+                self.create_synthetic_expression(expr, t, false, None)
             }));
             return args;
         }
@@ -206,7 +214,7 @@ impl Checker {
     pub(crate) fn get_decorator_call_signature(
         &mut self,
         decorator: P<Node>,
-    ) -> Option<P<Signature>> {
+    ) -> Option<Ptr<'c, SignatureIn<'c>>> {
         if self.legacy_decorators {
             return self.get_legacy_decorator_call_signature(decorator);
         }
@@ -214,9 +222,12 @@ impl Checker {
     }
 
     // checker.go:30651
-    fn get_legacy_decorator_call_signature(&mut self, decorator: P<Node>) -> Option<P<Signature>> {
+    fn get_legacy_decorator_call_signature(
+        &mut self,
+        decorator: P<Node>,
+    ) -> Option<Ptr<'c, SignatureIn<'c>>> {
         let node = decorator.parent().unwrap();
-        let links = self.signature_links.get(node);
+        let links = self.signature_links.get_in(&self.cx, node);
         let decorator_signature = links.decorator_signature(node);
         if decorator_signature.get().is_none() {
             decorator_signature.set(Some(self.any_signature));
@@ -326,7 +337,10 @@ impl Checker {
     }
 
     // checker.go:30718
-    fn get_es_decorator_call_signature(&mut self, decorator: P<Node>) -> Option<P<Signature>> {
+    fn get_es_decorator_call_signature(
+        &mut self,
+        decorator: P<Node>,
+    ) -> Option<Ptr<'c, SignatureIn<'c>>> {
         // We are considering a future change that would allow the type of a decorator to affect the type of the
         // class and its members, such as a `@Stringify` decorator changing the type of a `number` field to `string`, or
         // a `@Callable` decorator adding a call signature to a `class`. The type arguments for the various context
@@ -408,7 +422,7 @@ impl Checker {
         // return value similarly corresponds to the "output type" (though if the "output type" is `void` or
         // `undefined` then the "output type" is the "input type").
         let node = decorator.parent().unwrap();
-        let links = self.signature_links.get(node);
+        let links = self.signature_links.get_in(&self.cx, node);
         let decorator_signature = links.decorator_signature(node);
         if decorator_signature.get().is_none() {
             decorator_signature.set(Some(self.any_signature));
@@ -533,7 +547,10 @@ impl Checker {
     }
 
     // checker.go:30896
-    fn new_class_decorator_context_type(&mut self, class_type: P<Type>) -> P<Type> {
+    fn new_class_decorator_context_type(
+        &mut self,
+        class_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let target = self.get_global_class_decorator_context_type();
         self.try_create_type_reference(target, &[class_type])
     }
@@ -541,9 +558,9 @@ impl Checker {
     // checker.go:30900
     fn new_class_method_decorator_context_type(
         &mut self,
-        class_type: P<Type>,
-        value_type: P<Type>,
-    ) -> P<Type> {
+        class_type: Ptr<'c, TypeIn<'c>>,
+        value_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let target = self.get_global_class_method_decorator_context_type();
         self.try_create_type_reference(target, &[class_type, value_type])
     }
@@ -551,9 +568,9 @@ impl Checker {
     // checker.go:30904
     fn new_class_getter_decorator_context_type(
         &mut self,
-        class_type: P<Type>,
-        value_type: P<Type>,
-    ) -> P<Type> {
+        class_type: Ptr<'c, TypeIn<'c>>,
+        value_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let target = self.get_global_class_getter_decorator_context_type();
         self.try_create_type_reference(target, &[class_type, value_type])
     }
@@ -561,9 +578,9 @@ impl Checker {
     // checker.go:30908
     fn new_class_setter_decorator_context_type(
         &mut self,
-        class_type: P<Type>,
-        value_type: P<Type>,
-    ) -> P<Type> {
+        class_type: Ptr<'c, TypeIn<'c>>,
+        value_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let target = self.get_global_class_setter_decorator_context_type();
         self.try_create_type_reference(target, &[class_type, value_type])
     }
@@ -571,9 +588,9 @@ impl Checker {
     // checker.go:30912
     fn new_class_accessor_decorator_context_type(
         &mut self,
-        this_type: P<Type>,
-        value_type: P<Type>,
-    ) -> P<Type> {
+        this_type: Ptr<'c, TypeIn<'c>>,
+        value_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let target = self.get_global_class_accessor_decorator_context_type();
         self.try_create_type_reference(target, &[this_type, value_type])
     }
@@ -581,9 +598,9 @@ impl Checker {
     // checker.go:30916
     fn new_class_field_decorator_context_type(
         &mut self,
-        this_type: P<Type>,
-        value_type: P<Type>,
-    ) -> P<Type> {
+        this_type: Ptr<'c, TypeIn<'c>>,
+        value_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let target = self.get_global_class_field_decorator_context_type();
         self.try_create_type_reference(target, &[this_type, value_type])
     }
@@ -593,10 +610,10 @@ impl Checker {
     // checker.go:30922
     fn get_class_member_decorator_context_override_type(
         &mut self,
-        name_type: P<Type>,
+        name_type: Ptr<'c, TypeIn<'c>>,
         is_private: bool,
         is_static: bool,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let kind = if is_private {
             if is_static {
                 CachedTypeKind::DecoratorContextPrivateStatic
@@ -630,9 +647,9 @@ impl Checker {
     fn new_class_member_decorator_context_type_for_node(
         &mut self,
         node: P<Node>,
-        this_type: P<Type>,
-        value_type: P<Type>,
-    ) -> P<Type> {
+        this_type: Ptr<'c, TypeIn<'c>>,
+        value_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let is_static = ast::has_static_modifier(node);
         let name = node.name().unwrap();
         let is_private = ast::is_private_identifier(name);
@@ -662,9 +679,9 @@ impl Checker {
     // checker.go:30969
     fn new_class_accessor_decorator_target_type(
         &mut self,
-        this_type: P<Type>,
-        value_type: P<Type>,
-    ) -> P<Type> {
+        this_type: Ptr<'c, TypeIn<'c>>,
+        value_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let target = self.get_global_class_accessor_decorator_target_type();
         self.try_create_type_reference(target, &[this_type, value_type])
     }
@@ -672,9 +689,9 @@ impl Checker {
     // checker.go:30973
     fn new_class_accessor_decorator_result_type(
         &mut self,
-        this_type: P<Type>,
-        value_type: P<Type>,
-    ) -> P<Type> {
+        this_type: Ptr<'c, TypeIn<'c>>,
+        value_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let target = self.get_global_class_accessor_decorator_result_type();
         self.try_create_type_reference(target, &[this_type, value_type])
     }
@@ -682,9 +699,9 @@ impl Checker {
     // checker.go:30977
     fn new_class_field_decorator_initializer_mutator_type(
         &mut self,
-        this_type: P<Type>,
-        value_type: P<Type>,
-    ) -> P<Type> {
+        this_type: Ptr<'c, TypeIn<'c>>,
+        value_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let this_param = self.new_parameter("this", this_type);
         let value_param = self.new_parameter("value", value_type);
         self.new_function_type(&[], Some(this_param), &[value_param], value_type)
@@ -695,10 +712,10 @@ impl Checker {
     // checker.go:30985
     fn new_es_decorator_call_signature(
         &mut self,
-        target_type: P<Type>,
-        context_type: P<Type>,
-        non_optional_return_type: P<Type>,
-    ) -> P<Signature> {
+        target_type: Ptr<'c, TypeIn<'c>>,
+        context_type: Ptr<'c, TypeIn<'c>>,
+        non_optional_return_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, SignatureIn<'c>> {
         let target_param = self.new_parameter("target", target_type);
         let context_param = self.new_parameter("context", context_type);
         let void_type = self.void_type;
@@ -715,23 +732,23 @@ impl Checker {
     // checker.go:30993
     fn new_function_type(
         &mut self,
-        type_parameters: &[P<Type>],
+        type_parameters: &[Ptr<'c, TypeIn<'c>>],
         this_parameter: Option<P<Symbol>>,
         parameters: &[P<Symbol>],
-        return_type: P<Type>,
-    ) -> P<Type> {
+        return_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let signature =
             self.new_call_signature(type_parameters, this_parameter, parameters, return_type);
         self.get_or_create_type_from_signature(signature)
     }
 
     // checker.go:30998
-    fn new_getter_function_type(&mut self, t: P<Type>) -> P<Type> {
+    fn new_getter_function_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>> {
         self.new_function_type(&[], None /*thisParameter*/, &[], t)
     }
 
     // checker.go:31002
-    fn new_setter_function_type(&mut self, t: P<Type>) -> P<Type> {
+    fn new_setter_function_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>> {
         let value_param = self.new_parameter("value", t);
         let void_type = self.void_type;
         self.new_function_type(&[], None /*thisParameter*/, &[value_param], void_type)
@@ -741,11 +758,11 @@ impl Checker {
     // checker.go:31008
     fn new_call_signature(
         &mut self,
-        type_parameters: &[P<Type>],
+        type_parameters: &[Ptr<'c, TypeIn<'c>>],
         this_parameter: Option<P<Symbol>>,
         parameters: &[P<Symbol>],
-        return_type: P<Type>,
-    ) -> P<Signature> {
+        return_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, SignatureIn<'c>> {
         let factory = tsrs_ast::NodeFactory::default();
         let any_keyword = factory.new_keyword_type_node(Kind::AnyKeyword);
         let decl = factory.new_function_type_node(None, None, Some(any_keyword));
@@ -762,13 +779,16 @@ impl Checker {
     }
 
     // checker.go:31013
-    fn new_typed_property_descriptor_type(&mut self, property_type: P<Type>) -> P<Type> {
+    fn new_typed_property_descriptor_type(
+        &mut self,
+        property_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let global = self.get_global_typed_property_descriptor_type();
         self.create_type_from_generic_global_type(global, &[property_type])
     }
 
     // checker.go:31017
-    fn get_parent_type_of_class_element(&mut self, node: P<Node>) -> P<Type> {
+    fn get_parent_type_of_class_element(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         let class_symbol = self.get_symbol_of_node(node.parent().unwrap()).unwrap();
         if ast::is_static(node) {
             return self.get_type_of_symbol(class_symbol);
@@ -777,7 +797,7 @@ impl Checker {
     }
 
     // checker.go:31025
-    fn get_class_element_property_key_type(&mut self, element: P<Node>) -> P<Type> {
+    fn get_class_element_property_key_type(&mut self, element: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         let name = element.name().unwrap();
         match name.kind() {
             Kind::Identifier | Kind::NumericLiteral | Kind::StringLiteral => {
@@ -798,19 +818,19 @@ impl Checker {
     // checker.go:31040
     pub(crate) fn get_type_of_property_of_contextual_type(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         name: &str,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         self.get_type_of_property_of_contextual_type_ex(t, name, None)
     }
 
     // checker.go:31044
     pub(crate) fn get_type_of_property_of_contextual_type_ex(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         name: &str,
-        name_type: Option<P<Type>>,
-    ) -> Option<P<Type>> {
+        name_type: Option<Ptr<'c, TypeIn<'c>>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if t.flags().intersects(TypeFlags::Union)
             && let Some(result) = self.contextual_property_type_of_large_union(t, name, name_type)
         {
@@ -826,12 +846,12 @@ impl Checker {
     /// The `mapType` callback of `getTypeOfPropertyOfContextualType`.
     fn contextual_property_type_of_constituent(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         name: &str,
-        name_type: Option<P<Type>>,
-    ) -> Option<P<Type>> {
+        name_type: Option<Ptr<'c, TypeIn<'c>>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if t.flags().intersects(TypeFlags::Intersection) {
-            let mut types: Vec<P<Type>> = Vec::new();
+            let mut types: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
             let mut ignore_index_infos = false;
             for &constituent_type in t.types() {
                 if !constituent_type.flags().intersects(TypeFlags::Object) {
@@ -914,10 +934,10 @@ impl Checker {
     )]
     fn contextual_property_type_of_large_union(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         name: &str,
-        name_type: Option<P<Type>>,
-    ) -> Option<Option<P<Type>>> {
+        name_type: Option<Ptr<'c, TypeIn<'c>>>,
+    ) -> Option<Option<Ptr<'c, TypeIn<'c>>>> {
         let u = t.as_union_type();
         let types = match u.origin() {
             Some(origin) if origin.flags().intersects(TypeFlags::Union) => origin.types(),
@@ -968,14 +988,23 @@ impl Checker {
         let result = if mapped_types.is_empty() {
             None
         } else {
-            Some(self.get_union_type_ex(&mapped_types, UnionReduction::None, AliasArg::None, None))
+            Some(self.get_union_type_ex(
+                &mapped_types,
+                UnionReduction::None,
+                AliasArgIn::None,
+                None,
+            ))
         };
         self.free_type_list(mapped_types);
         Some(result)
     }
 
     /// See `contextual_property_type_of_large_union`.
-    fn is_skippable_contextual_constituent(&mut self, t: P<Type>, key: HashedName<'_>) -> bool {
+    fn is_skippable_contextual_constituent(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        key: HashedName<'_>,
+    ) -> bool {
         t.flags() == TypeFlags::Object
             && t.object_flags_lazy() & (ObjectFlags::MembersResolved | ObjectFlags::Mapped)
                 == ObjectFlags::MembersResolved
@@ -988,10 +1017,10 @@ impl Checker {
     // checker.go:31096
     fn get_indexed_mapped_type_substituted_type_of_contextual_type(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         name: &str,
-        name_type: Option<P<Type>>,
-    ) -> Option<P<Type>> {
+        name_type: Option<Ptr<'c, TypeIn<'c>>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let property_name_type = match name_type {
             Some(name_type) => name_type,
             None => self.get_string_literal_type(name),
@@ -1015,8 +1044,8 @@ impl Checker {
     // checker.go:31113
     fn is_excluded_mapped_property_name(
         &mut self,
-        t: P<Type>,
-        property_name_type: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
+        property_name_type: Ptr<'c, TypeIn<'c>>,
     ) -> bool {
         if t.flags().intersects(TypeFlags::Conditional) {
             let true_type = self.get_true_type_from_conditional_type(t);
@@ -1045,9 +1074,9 @@ impl Checker {
     // checker.go:31127
     fn get_type_of_concrete_property_of_contextual_type(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         name: &str,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let prop = self.get_property_of_type(t, name);
         let prop = prop?;
         if self.is_circular_mapped_property(prop) {
@@ -1060,10 +1089,10 @@ impl Checker {
     // checker.go:31135
     fn get_type_from_index_infos_of_contextual_type(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         name: &str,
-        name_type: Option<P<Type>>,
-    ) -> Option<P<Type>> {
+        name_type: Option<Ptr<'c, TypeIn<'c>>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if is_tuple_type(t) && is_numeric_literal_name(name) && jsnum::from_string(name).0 >= 0.0 {
             let rest_type = self.get_element_type_of_slice_of_tuple_type(
                 t,
@@ -1092,11 +1121,11 @@ impl Checker {
     // checker.go:31152
     fn is_circular_mapped_property(&mut self, symbol: P<Symbol>) -> bool {
         if symbol.check_flags().intersects(CheckFlags::Mapped) {
-            let links = self.value_symbol_links.get(symbol);
+            let links = self.value_symbol_links.get_in(&self.cx, symbol);
             return links.resolved_type.get().is_none()
                 && self
                     .find_resolution_cycle_start_index(
-                        TypeSystemEntity::Symbol(symbol),
+                        TypeSystemEntityIn::Symbol(symbol),
                         TypeSystemPropertyName::Type,
                     )
                     .is_some();
@@ -1108,8 +1137,8 @@ impl Checker {
     /// tsrs: appends to `types` in place (Go returns the appended slice).
     fn append_contextual_property_type_constituent(
         &self,
-        types: &mut Vec<P<Type>>,
-        t: Option<P<Type>>,
+        types: &mut Vec<Ptr<'c, TypeIn<'c>>>,
+        t: Option<Ptr<'c, TypeIn<'c>>>,
     ) {
         // any doesn't provide any contextual information but could spoil the overall result by nullifying contextual information
         // provided by other intersection constituents so it gets replaced with `unknown` as `T & unknown` is just `T` and all
@@ -1127,7 +1156,7 @@ impl Checker {
         &mut self,
         node: P<Node>,
         context_flags: ContextFlags,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let contextual_type = if ast::is_object_literal_method(node) {
             self.get_contextual_type_for_object_literal_method(node, context_flags)
         } else {
@@ -1172,12 +1201,12 @@ impl Checker {
 
 impl ObjectLiteralDiscriminator {
     // checker.go:31208
-    pub(crate) fn len(&self, _c: &mut Checker) -> usize {
+    pub(crate) fn len(&self, _c: &mut CheckerIn<'_>) -> usize {
         self.props.len() + self.members.len()
     }
 
     // checker.go:31212
-    pub(crate) fn name(&self, _c: &mut Checker, index: usize) -> &'static str {
+    pub(crate) fn name(&self, _c: &mut CheckerIn<'_>, index: usize) -> &'static str {
         if index < self.props.len() {
             return self.props[index].symbol().unwrap().name();
         }
@@ -1185,7 +1214,12 @@ impl ObjectLiteralDiscriminator {
     }
 
     // checker.go:31219
-    pub(crate) fn matches(&self, c: &mut Checker, index: usize, t: P<Type>) -> bool {
+    pub(crate) fn matches<'c>(
+        &self,
+        c: &mut CheckerIn<'c>,
+        index: usize,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> bool {
         let prop_type;
         if index < self.props.len() {
             let prop = self.props[index];
@@ -1206,13 +1240,13 @@ impl ObjectLiteralDiscriminator {
     }
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:31244
     fn discriminate_contextual_type_by_object_members(
         &mut self,
         node: P<Node>,
-        contextual_type: P<Type>,
-    ) -> P<Type> {
+        contextual_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let key = DiscriminatedContextualTypeKey {
             node_id: get_node_id(node),
             type_id: contextual_type.id,
@@ -1265,9 +1299,9 @@ impl Checker {
     // checker.go:31274
     fn get_matching_union_constituent_for_object_literal(
         &mut self,
-        union_type: P<Type>,
+        union_type: Ptr<'c, TypeIn<'c>>,
         node: P<Node>,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let key_property_name = self.get_key_property_name(union_type);
         if !key_property_name.is_empty() {
             let mut prop_node = None;
@@ -1329,10 +1363,10 @@ impl Checker {
     // checker.go:31306
     pub(crate) fn instantiate_contextual_type(
         &mut self,
-        contextual_type: Option<P<Type>>,
+        contextual_type: Option<Ptr<'c, TypeIn<'c>>>,
         node: P<Node>,
         context_flags: ContextFlags,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if let Some(contextual_type) = contextual_type
             && self.maybe_type_of_kind(contextual_type, TypeFlags::Instantiable)
         {
@@ -1385,17 +1419,21 @@ impl Checker {
     // are classified as instantiable (i.e. it doesn't instantiate object types), and (b) it performs
     // no reductions on instantiated union types.
     // checker.go:31344
-    fn instantiate_instantiable_types(&mut self, t: P<Type>, mapper: P<TypeMapper>) -> P<Type> {
+    fn instantiate_instantiable_types(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        mapper: Ptr<'c, TypeMapper>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if t.flags().intersects(TypeFlags::Instantiable) {
             return self.instantiate_type(t, Some(mapper));
         }
         if t.flags().intersects(TypeFlags::Union) {
-            let types: Vec<P<Type>> =
+            let types: Vec<Ptr<'c, TypeIn<'c>>> =
                 t.types().iter().map(|&t| self.instantiate_instantiable_types(t, mapper)).collect();
-            return self.get_union_type_ex(&types, UnionReduction::None, AliasArg::None, None);
+            return self.get_union_type_ex(&types, UnionReduction::None, AliasArgIn::None, None);
         }
         if t.flags().intersects(TypeFlags::Intersection) {
-            let types: Vec<P<Type>> =
+            let types: Vec<Ptr<'c, TypeIn<'c>>> =
                 t.types().iter().map(|&t| self.instantiate_instantiable_types(t, mapper)).collect();
             return self.get_intersection_type(&types);
         }
@@ -1412,10 +1450,10 @@ impl Checker {
     pub(crate) fn push_contextual_type(
         &mut self,
         node: P<Node>,
-        t: Option<P<Type>>,
+        t: Option<Ptr<'c, TypeIn<'c>>>,
         is_cache: bool,
     ) {
-        self.contextual_infos.push(ContextualInfo { node, t, is_cache });
+        self.contextual_infos.push(ContextualInfoIn { node, t, is_cache });
     }
 
     // checker.go:31369
@@ -1540,9 +1578,9 @@ impl Checker {
     pub(crate) fn push_inference_context(
         &mut self,
         node: P<Node>,
-        context: Option<P<InferenceContext>>,
+        context: Option<Ptr<'c, InferenceContextIn<'c>>>,
     ) {
-        self.inference_context_infos.push(InferenceContextInfo { node, context });
+        self.inference_context_infos.push(InferenceContextInfoIn { node, context });
     }
 
     // checker.go:31448
@@ -1551,7 +1589,10 @@ impl Checker {
     }
 
     // checker.go:31454
-    pub(crate) fn get_inference_context(&self, node: P<Node>) -> Option<P<InferenceContext>> {
+    pub(crate) fn get_inference_context(
+        &self,
+        node: P<Node>,
+    ) -> Option<Ptr<'c, InferenceContextIn<'c>>> {
         if let Some(result) = self.inference_context_infos.iter().rev().into_iter().find_map(|v| {
             if crate::is_node_descendant_of(Some(node), v.node) { Some(v.context) } else { None }
         }) {
@@ -1561,17 +1602,21 @@ impl Checker {
     }
 
     // checker.go:31463
-    pub(crate) fn get_type_facts(&mut self, t: P<Type>, mask: TypeFacts) -> TypeFacts {
+    pub(crate) fn get_type_facts(&mut self, t: Ptr<'c, TypeIn<'c>>, mask: TypeFacts) -> TypeFacts {
         self.get_type_facts_worker(t, mask) & mask
     }
 
     // checker.go:31467
-    pub fn has_type_facts(&mut self, t: P<Type>, mask: TypeFacts) -> bool {
+    pub fn has_type_facts(&mut self, t: Ptr<'c, TypeIn<'c>>, mask: TypeFacts) -> bool {
         self.get_type_facts(t, mask) != TypeFacts::None
     }
 
     // checker.go:31471
-    fn get_type_facts_worker(&mut self, t: P<Type>, caller_only_needs: TypeFacts) -> TypeFacts {
+    fn get_type_facts_worker(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        caller_only_needs: TypeFacts,
+    ) -> TypeFacts {
         let mut t = t;
         if t.flags().intersects(TypeFlags::Intersection | TypeFlags::Instantiable) {
             t = match self.get_base_constraint_of_type(t) {
@@ -1724,7 +1769,11 @@ impl Checker {
     }
 
     /// The union case of `getTypeFactsWorker`: the facts of the constituents, or-ed.
-    fn get_union_type_facts(&mut self, t: P<Type>, caller_only_needs: TypeFacts) -> TypeFacts {
+    fn get_union_type_facts(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        caller_only_needs: TypeFacts,
+    ) -> TypeFacts {
         t.types().iter().fold(TypeFacts::None, |facts, &t| {
             facts | self.get_type_facts_worker(t, caller_only_needs)
         })
@@ -1733,7 +1782,7 @@ impl Checker {
     // checker.go:31607
     fn get_intersection_type_facts(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         caller_only_needs: TypeFacts,
     ) -> TypeFacts {
         // When an intersection contains a primitive type we ignore object type constituents as they are
@@ -1755,13 +1804,13 @@ impl Checker {
 }
 
 // checker.go:31625
-pub(crate) fn is_zero_big_int(t: P<Type>) -> bool {
+pub(crate) fn is_zero_big_int<'c>(t: Ptr<'c, TypeIn<'c>>) -> bool {
     get_big_int_literal_value(t) == jsnum::PseudoBigInt::default()
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:31629
-    pub(crate) fn is_function_object_type(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_function_object_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         if t.object_flags().intersects(ObjectFlags::EvolvingArray) {
             return false;
         }
@@ -1777,7 +1826,11 @@ impl Checker {
     }
 
     // checker.go:31639
-    pub(crate) fn get_type_with_facts(&mut self, t: P<Type>, include: TypeFacts) -> P<Type> {
+    pub(crate) fn get_type_with_facts(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        include: TypeFacts,
+    ) -> Ptr<'c, TypeIn<'c>> {
         self.filter_type(t, |c, t| c.has_type_facts(t, include))
     }
 
@@ -1785,7 +1838,11 @@ impl Checker {
     // unknown with the union {} | null | undefined (and reduces that accordingly), and it intersects remaining
     // instantiable types with {}, {} | null, or {} | undefined in order to remove null and/or undefined.
     // checker.go:31648
-    pub(crate) fn get_adjusted_type_with_facts(&mut self, t: P<Type>, facts: TypeFacts) -> P<Type> {
+    pub(crate) fn get_adjusted_type_with_facts(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        facts: TypeFacts,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let source = if self.strict_null_checks && t.flags().intersects(TypeFlags::Unknown) {
             self.unknown_union_type
         } else {
@@ -1829,12 +1886,12 @@ impl Checker {
     // checker.go:31668
     fn remove_nullable_by_intersection(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         target_facts: TypeFacts,
         other_facts: TypeFacts,
         other_includes_facts: TypeFacts,
-        other_type: P<Type>,
-    ) -> P<Type> {
+        other_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let facts = self.get_type_facts(
             t,
             TypeFacts::EQUndefined | TypeFacts::EQNull | TypeFacts::IsUndefined | TypeFacts::IsNull,
@@ -1863,7 +1920,7 @@ impl Checker {
     }
 
     // checker.go:31690
-    pub(crate) fn recombine_unknown_type(&self, t: P<Type>) -> P<Type> {
+    pub(crate) fn recombine_unknown_type(&self, t: Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>> {
         if t == self.unknown_union_type {
             return self.unknown_type;
         }
@@ -1871,7 +1928,10 @@ impl Checker {
     }
 
     // checker.go:31697
-    fn get_global_non_nullable_type_instantiation(&mut self, t: P<Type>) -> P<Type> {
+    fn get_global_non_nullable_type_instantiation(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let alias = self.get_global_non_nullable_type_alias_or_nil();
         if let Some(alias) = alias {
             return self.get_type_alias_instantiation(alias, &[t], None);
@@ -1881,7 +1941,7 @@ impl Checker {
     }
 
     // checker.go:31705
-    pub(crate) fn convert_auto_to_any(&self, t: P<Type>) -> P<Type> {
+    pub(crate) fn convert_auto_to_any(&self, t: Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>> {
         if t == self.auto_type {
             return self.any_type;
         } else if t == self.auto_array_type {
@@ -1899,11 +1959,11 @@ impl Checker {
     // checker.go:31721
     pub(crate) fn check_awaited_type(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         with_alias: bool,
         error_node: P<Node>,
         diagnostic_message: &'static Message,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let awaited_type = if with_alias {
             self.get_awaited_type_ex(t, Some(error_node), Some(diagnostic_message), &[])
         } else {
@@ -1924,18 +1984,18 @@ impl Checker {
     //
     // This is used to reflect the runtime behavior of the `await` keyword.
     // checker.go:31742
-    pub fn get_awaited_type(&mut self, t: P<Type>) -> Option<P<Type>> {
+    pub fn get_awaited_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Option<Ptr<'c, TypeIn<'c>>> {
         self.get_awaited_type_ex(t, None, None, &[])
     }
 
     // checker.go:31746
     pub(crate) fn get_awaited_type_ex(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         error_node: Option<P<Node>>,
         diagnostic_message: Option<&'static Message>,
         args: &[&dyn Display],
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let awaited_type =
             self.get_awaited_type_no_alias_ex(t, error_node, diagnostic_message, args);
         if let Some(awaited_type) = awaited_type {
@@ -1946,18 +2006,21 @@ impl Checker {
 
     // Gets the "awaited type" of a type without introducing an `Awaited<T>` wrapper.
     // checker.go:31755
-    pub(crate) fn get_awaited_type_no_alias(&mut self, t: P<Type>) -> Option<P<Type>> {
+    pub(crate) fn get_awaited_type_no_alias(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         self.get_awaited_type_no_alias_ex(t, None, None, &[])
     }
 
     // checker.go:31759
     fn get_awaited_type_no_alias_ex(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         error_node: Option<P<Node>>,
         diagnostic_message: Option<&'static Message>,
         args: &[&dyn Display],
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if is_type_any(Some(t)) {
             return Some(t);
         }
@@ -1999,7 +2062,7 @@ impl Checker {
             self.cached_types.insert(key, t);
             return Some(t);
         }
-        let mut this_type_for_error: Option<P<Type>> = None;
+        let mut this_type_for_error: Option<Ptr<'c, TypeIn<'c>>> = None;
         let promised_type = self.get_promised_type_of_promise_ex(
             t,
             None, /*errorNode*/
@@ -2096,7 +2159,7 @@ impl Checker {
     }
 
     // checker.go:31873
-    fn is_awaited_type_instantiation(&mut self, t: P<Type>) -> bool {
+    fn is_awaited_type_instantiation(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         if t.flags().intersects(TypeFlags::Conditional) {
             let awaited_symbol = self.get_global_awaited_symbol_or_nil();
             return awaited_symbol.is_some()
@@ -2108,7 +2171,7 @@ impl Checker {
     }
 
     // checker.go:31881
-    fn is_awaited_type_needed(&mut self, t: P<Type>) -> bool {
+    fn is_awaited_type_needed(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         // If this is already an `Awaited<T>`, we shouldn't wrap it. This helps to avoid `Awaited<Awaited<T>>` in higher-order.
         if is_type_any(Some(t)) || self.is_awaited_type_instantiation(t) {
             return false;
@@ -2121,7 +2184,11 @@ impl Checker {
             if let Some(base_constraint) = base_constraint {
                 return base_constraint.flags().intersects(TypeFlags::AnyOrUnknown)
                     || self.is_empty_object_type(base_constraint)
-                    || some_type(self, base_constraint, super::checker::Checker::is_thenable_type);
+                    || some_type(
+                        self,
+                        base_constraint,
+                        super::checker::CheckerIn::is_thenable_type,
+                    );
             }
             return self.maybe_type_of_kind(t, TypeFlags::TypeVariable);
         }
@@ -2129,7 +2196,7 @@ impl Checker {
     }
 
     // checker.go:31899
-    fn create_awaited_type_if_needed(&mut self, t: P<Type>) -> P<Type> {
+    fn create_awaited_type_if_needed(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>> {
         // We wrap type `T` in `Awaited<T>` based on the following conditions:
         // - `T` is not already an `Awaited<U>`, and
         // - `T` is generic, and
@@ -2147,7 +2214,7 @@ impl Checker {
     }
 
     // checker.go:31916
-    fn try_create_awaited_type(&mut self, t: P<Type>) -> Option<P<Type>> {
+    fn try_create_awaited_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Option<Ptr<'c, TypeIn<'c>>> {
         // Nothing to do if `Awaited<T>` doesn't exist
         let awaited_symbol = self.get_global_awaited_symbol();
         if let Some(awaited_symbol) = awaited_symbol {
@@ -2161,7 +2228,7 @@ impl Checker {
 
     // For a generic `Awaited<T>`, gets `T`.
     // checker.go:31928
-    pub(crate) fn unwrap_awaited_type(&mut self, t: P<Type>) -> P<Type> {
+    pub(crate) fn unwrap_awaited_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>> {
         if t.flags().intersects(TypeFlags::Union) {
             return self.map_type(t, |c, t| Some(c.unwrap_awaited_type(t))).unwrap();
         } else if self.is_awaited_type_instantiation(t) {
@@ -2171,7 +2238,7 @@ impl Checker {
     }
 
     // checker.go:31938
-    fn is_thenable_type(&mut self, t: P<Type>) -> bool {
+    fn is_thenable_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         let constraint = self.get_base_constraint_or_type(t);
         if self.all_types_assignable_to_kind(constraint, TypeFlags::Primitive | TypeFlags::Never) {
             // primitive types cannot be considered "thenable" since they are not objects.
@@ -2186,18 +2253,21 @@ impl Checker {
     }
 
     // checker.go:31947
-    pub(crate) fn get_awaited_type_of_promise(&mut self, t: P<Type>) -> Option<P<Type>> {
+    pub(crate) fn get_awaited_type_of_promise(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         self.get_awaited_type_of_promise_ex(t, None, None, &[])
     }
 
     // checker.go:31951
     fn get_awaited_type_of_promise_ex(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         error_node: Option<P<Node>>,
         diagnostic_message: Option<&'static Message>,
         args: &[&dyn Display],
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let promised_type = self.get_promised_type_of_promise_ex(t, error_node, None);
         if let Some(promised_type) = promised_type {
             return self.get_awaited_type_ex(promised_type, error_node, diagnostic_message, args);
@@ -2223,7 +2293,7 @@ impl Checker {
     }
 
     // checker.go:31973
-    pub(crate) fn get_target_type(t: P<Type>) -> Option<P<Type>> {
+    pub(crate) fn get_target_type(t: Ptr<'c, TypeIn<'c>>) -> Option<Ptr<'c, TypeIn<'c>>> {
         if t.object_flags().intersects(ObjectFlags::Reference) {
             return t.as_type_reference().target.get();
         }
@@ -2233,10 +2303,10 @@ impl Checker {
     // checker.go:31980
     pub(crate) fn get_narrowable_type_for_reference(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         reference: P<Node>,
         check_mode: CheckMode,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let mut t = t;
         if Self::is_no_infer_type(t) {
             t = t.as_substitution_type().base_type.get().unwrap();
@@ -2249,7 +2319,7 @@ impl Checker {
         // parameter type 'T extends string | undefined' with a contextual type 'string', we substitute
         // 'string | undefined' to give control flow analysis the opportunity to narrow to type 'string'.
         let substitute_constraints = !check_mode.intersects(CheckMode::Inferential)
-            && some_type(self, t, super::checker::Checker::is_generic_type_with_union_constraint)
+            && some_type(self, t, super::checker::CheckerIn::is_generic_type_with_union_constraint)
             && (self.is_constraint_position(t, reference)
                 || self.has_contextual_type_with_no_generic_types(reference, check_mode));
         if substitute_constraints {
@@ -2262,15 +2332,15 @@ impl Checker {
     /// answer read the reference's position, which the flow memo's key does not have.
     pub(crate) fn get_narrowable_type_for_flow_reference(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         reference: P<Node>,
-    ) -> (P<Type>, bool) {
+    ) -> (Ptr<'c, TypeIn<'c>>, bool) {
         let mut t = t;
         if Self::is_no_infer_type(t) {
             t = t.as_substitution_type().base_type.get().unwrap();
         }
         let position_read =
-            some_type(self, t, super::checker::Checker::is_generic_type_with_union_constraint);
+            some_type(self, t, super::checker::CheckerIn::is_generic_type_with_union_constraint);
         let substitute_constraints = position_read
             && (self.is_constraint_position(t, reference)
                 || self.has_contextual_type_with_no_generic_types(reference, CheckMode::Normal));
@@ -2284,7 +2354,7 @@ impl Checker {
     }
 
     // checker.go:31998
-    fn is_constraint_position(&mut self, t: P<Type>, node: P<Node>) -> bool {
+    fn is_constraint_position(&mut self, t: Ptr<'c, TypeIn<'c>>, node: P<Node>) -> bool {
         let parent = node.parent().unwrap();
         // In an element access obj[x], we consider obj to be in a constraint position, except when obj is of
         // a generic type without a nullable constraint and x is a generic type. This is because when both obj
@@ -2298,7 +2368,7 @@ impl Checker {
                 && !(some_type(
                     self,
                     t,
-                    super::checker::Checker::is_generic_type_without_nullable_constraint,
+                    super::checker::CheckerIn::is_generic_type_without_nullable_constraint,
                 ) && {
                     let index_type = self.get_type_of_expression(
                         parent.as_element_access_expression().argument_expression,
@@ -2308,7 +2378,7 @@ impl Checker {
     }
 
     // checker.go:32008
-    fn is_generic_type_with_union_constraint(&mut self, t: P<Type>) -> bool {
+    fn is_generic_type_with_union_constraint(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         if t.flags().intersects(TypeFlags::Intersection) {
             return t.types().iter().any(|&t| self.is_generic_type_with_union_constraint(t));
         }
@@ -2320,7 +2390,7 @@ impl Checker {
     }
 
     // checker.go:32015
-    fn is_generic_type_without_nullable_constraint(&mut self, t: P<Type>) -> bool {
+    fn is_generic_type_without_nullable_constraint(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         if t.flags().intersects(TypeFlags::Intersection) {
             return t.types().iter().any(|&t| self.is_generic_type_without_nullable_constraint(t));
         }
@@ -2361,9 +2431,10 @@ impl Checker {
     }
 
     // checker.go:32037
-    pub(crate) fn get_non_undefined_type(&mut self, t: P<Type>) -> P<Type> {
+    pub(crate) fn get_non_undefined_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>> {
         let mut type_or_constraint = t;
-        if some_type(self, t, super::checker::Checker::is_generic_type_with_undefined_constraint) {
+        if some_type(self, t, super::checker::CheckerIn::is_generic_type_with_undefined_constraint)
+        {
             type_or_constraint = self
                 .map_type(t, |c, t| {
                     if t.flags().intersects(TypeFlags::Instantiable) {
@@ -2377,7 +2448,7 @@ impl Checker {
     }
 
     // checker.go:32050
-    fn is_generic_type_with_undefined_constraint(&mut self, t: P<Type>) -> bool {
+    fn is_generic_type_with_undefined_constraint(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         if t.flags().intersects(TypeFlags::Instantiable) {
             let constraint = self.get_base_constraint_of_type(t);
             if let Some(constraint) = constraint {
@@ -2388,7 +2459,10 @@ impl Checker {
     }
 
     // checker.go:32060
-    pub(crate) fn get_actual_type_variable(&mut self, t: P<Type>) -> Option<P<Type>> {
+    pub(crate) fn get_actual_type_variable(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if t.flags().intersects(TypeFlags::Substitution) {
             return self
                 .get_actual_type_variable(t.as_substitution_type().base_type.get().unwrap());
@@ -2821,7 +2895,7 @@ impl Checker {
             } else if ast::is_private_identifier(name) {
                 return self.get_symbol_for_private_identifier_expression(name);
             } else if ast::is_property_access_expression(name) || ast::is_qualified_name(name) {
-                let links = self.symbol_node_links.get(name);
+                let links = self.symbol_node_links.get_in(&self.cx, name);
                 if links.resolved_symbol.get().is_some() {
                     return links.resolved_symbol.get();
                 }
@@ -2883,7 +2957,7 @@ impl Checker {
     }
 
     // checker.go:32423
-    pub(crate) fn get_type_of_node(&mut self, node: P<Node>) -> P<Type> {
+    pub(crate) fn get_type_of_node(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         if ast::is_source_file(node)
             && !ast::is_external_or_common_js_module(node.as_source_file_p())
         {
@@ -3019,8 +3093,8 @@ impl Checker {
     pub(crate) fn get_this_type_of_object_literal_from_contextual_type(
         &mut self,
         containing_literal: P<Node>,
-        contextual_type: Option<P<Type>>,
-    ) -> Option<P<Type>> {
+        contextual_type: Option<Ptr<'c, TypeIn<'c>>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let mut literal = containing_literal;
         let mut t = contextual_type;
         while let Some(current) = t {
@@ -3038,7 +3112,10 @@ impl Checker {
     }
 
     // checker.go:32552
-    fn get_this_type_from_contextual_type(&mut self, t: P<Type>) -> Option<P<Type>> {
+    fn get_this_type_from_contextual_type(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         self.map_type(t, |c, t| {
             if t.flags().intersects(TypeFlags::Intersection) {
                 if let Some(result) = t.types().iter().find_map(|&t| {
@@ -3059,7 +3136,7 @@ impl Checker {
     }
 
     // checker.go:32568
-    fn get_this_type_argument(&mut self, t: P<Type>) -> Option<P<Type>> {
+    fn get_this_type_argument(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Option<Ptr<'c, TypeIn<'c>>> {
         if t.object_flags().intersects(ObjectFlags::Reference)
             && t.as_type_reference().target.get() == Some(self.global_this_type)
         {
@@ -3071,9 +3148,9 @@ impl Checker {
     // checker.go:32575
     pub(crate) fn get_applicable_index_infos(
         &mut self,
-        t: P<Type>,
-        key_type: P<Type>,
-    ) -> Vec<P<IndexInfo>> {
+        t: Ptr<'c, TypeIn<'c>>,
+        key_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Vec<Ptr<'c, IndexInfoIn<'c>>> {
         let index_infos = self.get_index_infos_of_type(t);
         let mut result = Vec::new();
         result.extend(index_infos.iter().filter_map(|&info| {
@@ -3089,8 +3166,8 @@ impl Checker {
     // checker.go:32579
     pub(crate) fn get_applicable_index_symbol(
         &mut self,
-        t: P<Type>,
-        key_type: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
+        key_type: Ptr<'c, TypeIn<'c>>,
     ) -> Option<P<Symbol>> {
         if let Some(info) = self.get_applicable_index_info(t, key_type)
             && info != self.any_base_type_index_info
@@ -3117,7 +3194,7 @@ impl Checker {
                     symbol.set_value_declaration(Some(declarations[0]));
                     symbol.set_declarations(&declarations);
                     symbol.set_parent(t.symbol());
-                    let links = self.value_symbol_links.get(symbol);
+                    let links = self.value_symbol_links.get_in(&self.cx, symbol);
                     links.resolved_type.set(info.value_type.get());
                     info.index_symbol.set(Some(symbol));
                 }
@@ -3128,7 +3205,7 @@ impl Checker {
     }
 
     // checker.go:32608
-    pub(crate) fn get_regular_type_of_expression(&mut self, expr: P<Node>) -> P<Type> {
+    pub(crate) fn get_regular_type_of_expression(&mut self, expr: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         let mut expr = expr;
         if ast::is_right_side_of_qualified_name_or_property_access(expr) {
             expr = expr.parent().unwrap();
@@ -3139,7 +3216,7 @@ impl Checker {
 
     // checker.go:32615
     pub(crate) fn contains_arguments_reference(&mut self, node: P<Node>) -> bool {
-        fn visit(c: &mut Checker, node: Option<P<Node>>) -> bool {
+        fn visit(c: &mut CheckerIn<'_>, node: Option<P<Node>>) -> bool {
             let Some(node) = node else {
                 return false;
             };
@@ -3185,12 +3262,12 @@ impl Checker {
     }
 
     // checker.go:32652
-    pub fn get_type_at_location(&mut self, node: P<Node>) -> P<Type> {
+    pub fn get_type_at_location(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
         self.get_type_of_node(ast::get_reparsed_node_for_node(node).unwrap())
     }
 
     // checker.go:32656
-    pub(crate) fn get_emit_resolver(&mut self) -> P<EmitResolver> {
+    pub(crate) fn get_emit_resolver(&mut self) -> Ptr<'c, EmitResolverIn<'c>> {
         if self.emit_resolver.is_none() {
             self.emit_resolver = Some(new_emit_resolver(self, tsrs_printer::new_emit_context()));
         }
@@ -3198,7 +3275,7 @@ impl Checker {
     }
 
     // checker.go:32710 (source 41). The caller owns the emit context and this resolver's lifetime.
-    pub fn new_emit_resolver(&self, emit_context: P<EmitContext>) -> P<EmitResolver> {
+    pub fn new_emit_resolver(&self, emit_context: P<EmitContext>) -> Ptr<'c, EmitResolverIn<'c>> {
         new_emit_resolver(self, emit_context)
     }
 
@@ -3210,7 +3287,7 @@ impl Checker {
     pub fn forget_scratch_keyed_caches(&mut self) {
         self.emit_resolver_links.jsx_links.clear();
         for (symbol, key) in std::mem::take(&mut self.scratch_keyed_chain_cache) {
-            let links = self.symbol_container_links.get(symbol);
+            let links = self.symbol_container_links.get_in(&self.cx, symbol);
             let mut cache = links.accessible_chain_cache.borrow_mut();
             cache.remove(&key);
         }

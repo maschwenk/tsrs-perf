@@ -29,7 +29,7 @@ fn literal_value_to_string(value: Option<LiteralValue>) -> String {
     }
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:26123
     #[cfg_attr(
         not(feature = "work-census"),
@@ -41,18 +41,18 @@ impl Checker {
     )]
     pub(crate) fn get_union_type_worker(
         &mut self,
-        types: &[P<Type>],
+        types: &[Ptr<'c, TypeIn<'c>>],
         union_reduction: UnionReduction,
-        alias: AliasArg<'_>,
-        origin: Option<P<Type>>,
-    ) -> P<Type> {
+        alias: AliasArgIn<'c, '_>,
+        origin: Option<Ptr<'c, TypeIn<'c>>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if self.census_on() {
             let span = self.census_begin(crate::workcensus::Cat::Union, || {
-                crate::workcensus::CKey::Bucket(crate::workcensus::bucket(types.len()))
+                crate::workcensus::CKeyIn::Bucket(crate::workcensus::bucket(types.len()))
             });
             let r = self.get_union_type_worker_inner(types, union_reduction, alias, origin);
             let timing = self.census_end(span).unwrap();
-            let key = crate::workcensus::CKey::Bucket(crate::workcensus::bucket(types.len()));
+            let key = crate::workcensus::CKeyIn::Bucket(crate::workcensus::bucket(types.len()));
             self.census.as_mut().unwrap().record(
                 crate::workcensus::Cat::Union,
                 key,
@@ -68,11 +68,11 @@ impl Checker {
 
     fn get_union_type_worker_inner(
         &mut self,
-        types: &[P<Type>],
+        types: &[Ptr<'c, TypeIn<'c>>],
         union_reduction: UnionReduction,
-        alias: AliasArg<'_>,
-        origin: Option<P<Type>>,
-    ) -> P<Type> {
+        alias: AliasArgIn<'c, '_>,
+        origin: Option<Ptr<'c, TypeIn<'c>>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let mut origin = origin;
         let (mut type_set, includes) = self.add_types_to_union(types);
         if union_reduction != UnionReduction::None {
@@ -146,14 +146,14 @@ impl Checker {
         }
         if origin.is_none() && includes.intersects(TypeFlags::Union) {
             let named_unions = Self::add_named_unions(&[], types);
-            let mut reduced_types: Vec<P<Type>> = Vec::new();
+            let mut reduced_types: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
             if (named_unions.len() > 1 || type_set.len() > 8)
                 && self.program.source_files_complete()
             {
                 // tsrs-only: under a total order `contains_type` finds exactly the identical type, so one set of the
                 // named unions' constituents answers every constituent's question; the binary searches, one per
                 // named union per constituent, were most of the `compare_types` calls on the 38k-file codebase.
-                let mut named: FxHashSet<P<Type>> = FxHashSet::default();
+                let mut named: FxHashSet<Ptr<'c, TypeIn<'c>>> = FxHashSet::default();
                 // Extend each known-length constituent slice so the set reserves before inserting.
                 for u in &named_unions {
                     named.extend(u.types().iter().copied());
@@ -203,11 +203,11 @@ impl Checker {
     // checker.go:26206
     fn get_union_type_from_sorted_list(
         &mut self,
-        types: &[P<Type>],
+        types: &[Ptr<'c, TypeIn<'c>>],
         precomputed_object_flags: ObjectFlags,
-        alias: AliasArg<'_>,
-        origin: Option<P<Type>>,
-    ) -> P<Type> {
+        alias: AliasArgIn<'c, '_>,
+        origin: Option<Ptr<'c, TypeIn<'c>>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if types.is_empty() {
             return self.never_type;
         }
@@ -247,8 +247,16 @@ impl Checker {
     /// `compare_types` ends with the type id, so distinct types never compare equal and every correct sort of the same
     /// list gives the same order. That holds only while `compare_symbols` is a total order
     /// (`Program::source_files_complete`); otherwise this sorts as Go does.
-    fn add_types_to_union(&mut self, source_types: &[P<Type>]) -> (Vec<P<Type>>, TypeFlags) {
-        fn add_type(c: &Checker, types: &mut Vec<P<Type>>, includes: &mut TypeFlags, t: P<Type>) {
+    fn add_types_to_union(
+        &mut self,
+        source_types: &[Ptr<'c, TypeIn<'c>>],
+    ) -> (Vec<Ptr<'c, TypeIn<'c>>>, TypeFlags) {
+        fn add_type<'c>(
+            c: &CheckerIn<'c>,
+            types: &mut Vec<Ptr<'c, TypeIn<'c>>>,
+            includes: &mut TypeFlags,
+            t: Ptr<'c, TypeIn<'c>>,
+        ) {
             let flags = t.flags();
             // We ignore 'never' types in unions
             if flags.intersects(TypeFlags::Never) {
@@ -292,7 +300,7 @@ impl Checker {
                 capacity /= 2;
             }
         }
-        let mut types: Vec<P<Type>> = Vec::with_capacity(capacity);
+        let mut types: Vec<Ptr<'c, TypeIn<'c>>> = Vec::with_capacity(capacity);
         let mut includes = TypeFlags::empty();
         if total_order
             && source_types.len() == 2
@@ -318,7 +326,7 @@ impl Checker {
         // The flattened list is a sequence of ascending runs: a new run starts at an input whose first constituent is
         // below the last one before it.
         let mut run_starts: SmallVec<[usize; 4]> = SmallVec::new();
-        let mut last_type: Option<P<Type>> = None;
+        let mut last_type: Option<Ptr<'c, TypeIn<'c>>> = None;
         for &t in source_types {
             if Some(t) != last_type {
                 let start = types.len();
@@ -366,7 +374,10 @@ impl Checker {
     }
 
     // checker.go:26294
-    fn add_named_unions(named_unions: &[P<Type>], types: &[P<Type>]) -> Vec<P<Type>> {
+    fn add_named_unions(
+        named_unions: &[Ptr<'c, TypeIn<'c>>],
+        types: &[Ptr<'c, TypeIn<'c>>],
+    ) -> Vec<Ptr<'c, TypeIn<'c>>> {
         let mut named_unions = named_unions.to_vec();
         for &t in types {
             if t.flags().intersects(TypeFlags::Union) {
@@ -389,10 +400,10 @@ impl Checker {
     // checker.go:26308
     fn remove_redundant_literal_types(
         &mut self,
-        types: &[P<Type>],
+        types: &[Ptr<'c, TypeIn<'c>>],
         includes: TypeFlags,
         reduce_void_undefined: bool,
-    ) -> Vec<P<Type>> {
+    ) -> Vec<Ptr<'c, TypeIn<'c>>> {
         let mut types = types.to_vec();
         let mut i = types.len();
         while i > 0 {
@@ -428,10 +439,10 @@ impl Checker {
     // checker.go:26327
     fn remove_string_literals_matched_by_template_literals(
         &mut self,
-        types: &[P<Type>],
-    ) -> Vec<P<Type>> {
+        types: &[Ptr<'c, TypeIn<'c>>],
+    ) -> Vec<Ptr<'c, TypeIn<'c>>> {
         let mut types = types.to_vec();
-        let mut templates: Vec<P<Type>> = Vec::new();
+        let mut templates: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
         // Keep this measured hot collector as a loop; see notes/perf-iterator-regressions.md.
         for &t in &types {
             if self.is_pattern_literal_type(t) {
@@ -471,8 +482,8 @@ impl Checker {
     // checker.go:26344
     fn is_type_matched_by_template_literal_or_string_mapping(
         &mut self,
-        t: P<Type>,
-        template: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
+        template: Ptr<'c, TypeIn<'c>>,
     ) -> bool {
         if template.flags().intersects(TypeFlags::TemplateLiteral) {
             let comparer = Self::compare_types_assignable_comparer();
@@ -486,9 +497,12 @@ impl Checker {
     }
 
     // checker.go:26351
-    fn remove_constrained_type_variables(&mut self, types: &[P<Type>]) -> Vec<P<Type>> {
+    fn remove_constrained_type_variables(
+        &mut self,
+        types: &[Ptr<'c, TypeIn<'c>>],
+    ) -> Vec<Ptr<'c, TypeIn<'c>>> {
         let mut types = types.to_vec();
-        let mut type_variables: Vec<P<Type>> = Vec::new();
+        let mut type_variables: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
         // First collect a list of the type variables occurring in constraining intersections.
         for &t in &types {
             if t.flags().intersects(TypeFlags::Intersection)
@@ -503,7 +517,7 @@ impl Checker {
         // cover the constraint of the type variable; if so, remove the constraining intersections and
         // substitute the type variable.
         for &type_variable in &type_variables {
-            let mut primitives: Vec<P<Type>> = Vec::new();
+            let mut primitives: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
             // First collect the primitive types from the constraining intersections.
             for &t in &types {
                 if t.flags().intersects(TypeFlags::Intersection)
@@ -554,17 +568,17 @@ impl Checker {
     )]
     fn remove_subtypes(
         &mut self,
-        types: &[P<Type>],
+        types: &[Ptr<'c, TypeIn<'c>>],
         has_object_types: bool,
-    ) -> Option<Vec<P<Type>>> {
+    ) -> Option<Vec<Ptr<'c, TypeIn<'c>>>> {
         if self.census_on() {
             let span = self.census_begin(crate::workcensus::Cat::RemoveSubtypes, || {
-                crate::workcensus::CKey::Bucket(crate::workcensus::bucket(types.len()))
+                crate::workcensus::CKeyIn::Bucket(crate::workcensus::bucket(types.len()))
             });
             let r = self.remove_subtypes_inner(types, has_object_types);
             let timing = self.census_end(span).unwrap();
             let removed = r.as_ref().map_or(0, |r| types.len() - r.len()) as u64;
-            let key = crate::workcensus::CKey::Bucket(crate::workcensus::bucket(types.len()));
+            let key = crate::workcensus::CKeyIn::Bucket(crate::workcensus::bucket(types.len()));
             self.census.as_mut().unwrap().record(
                 crate::workcensus::Cat::RemoveSubtypes,
                 key,
@@ -580,9 +594,9 @@ impl Checker {
 
     fn remove_subtypes_inner(
         &mut self,
-        types: &[P<Type>],
+        types: &[Ptr<'c, TypeIn<'c>>],
         has_object_types: bool,
-    ) -> Option<Vec<P<Type>>> {
+    ) -> Option<Vec<Ptr<'c, TypeIn<'c>>>> {
         // [] and [T] immediately reduce to [] and [T] respectively
         if types.len() < 2 {
             return Some(types.to_vec());
@@ -615,7 +629,8 @@ impl Checker {
         // tsrs: the type of the key property of each target, for the key property name of the last source that had
         // one: the sources of a discriminated union share the name, and without this each target's property is looked
         // up again for every source. Dropped when the name changes or any type's members are reset.
-        let mut key_types: FxHashMap<P<Type>, Option<P<Type>>> = FxHashMap::default();
+        let mut key_types: FxHashMap<Ptr<'c, TypeIn<'c>>, Option<Ptr<'c, TypeIn<'c>>>> =
+            FxHashMap::default();
         let mut key_types_of: Option<(&'static str, u32)> = None;
         while i > 0 {
             i -= 1;
@@ -629,7 +644,7 @@ impl Checker {
                     && self.get_base_constraint_or_type(source).flags().intersects(TypeFlags::Union)
                 {
                     let never_type = self.never_type;
-                    let mapped: Vec<P<Type>> =
+                    let mapped: Vec<Ptr<'c, TypeIn<'c>>> =
                         types.iter().map(|&t| if t == source { never_type } else { t }).collect();
                     let union = self.get_union_type(&mapped);
                     let relation = self.strict_subtype_relation;
@@ -642,7 +657,7 @@ impl Checker {
                 // but of a different unit type, we can quickly disqualify them from subtype checks. This helps subtype
                 // reduction of large discriminated union types.
                 let mut key_property: Option<P<Symbol>> = None;
-                let mut key_property_type: Option<P<Type>> = None;
+                let mut key_property_type: Option<Ptr<'c, TypeIn<'c>>> = None;
                 if source.flags().intersects(
                     TypeFlags::Object
                         | TypeFlags::Intersection
@@ -750,9 +765,9 @@ impl Checker {
     // checker.go:26494
     pub(crate) fn intersect_types(
         &mut self,
-        type1: Option<P<Type>>,
-        type2: Option<P<Type>>,
-    ) -> Option<P<Type>> {
+        type1: Option<Ptr<'c, TypeIn<'c>>>,
+        type2: Option<Ptr<'c, TypeIn<'c>>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         match (type1, type2) {
             (None, _) => type2,
             (_, None) => type1,
@@ -771,17 +786,24 @@ impl Checker {
     // Also, unlike union types, the order of the constituent types is preserved in order that overload resolution
     // for intersections of types with signatures can be deterministic.
     // checker.go:26522
-    pub(crate) fn get_intersection_type(&mut self, types: &[P<Type>]) -> P<Type> {
-        self.get_intersection_type_ex(types, IntersectionFlags::None, AliasArg::None /*alias*/)
+    pub(crate) fn get_intersection_type(
+        &mut self,
+        types: &[Ptr<'c, TypeIn<'c>>],
+    ) -> Ptr<'c, TypeIn<'c>> {
+        self.get_intersection_type_ex(
+            types,
+            IntersectionFlags::None,
+            AliasArgIn::None, /*alias*/
+        )
     }
 
     // checker.go:26526
     pub(crate) fn get_intersection_type_ex(
         &mut self,
-        types: &[P<Type>],
+        types: &[Ptr<'c, TypeIn<'c>>],
         flags: IntersectionFlags,
-        alias: AliasArg<'_>,
-    ) -> P<Type> {
+        alias: AliasArgIn<'c, '_>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let mut type_set = self.free_type_lists.pop().unwrap_or_default();
         let result = self.get_intersection_type_worker(types, flags, alias, &mut type_set);
         self.free_type_list(type_set);
@@ -791,13 +813,13 @@ impl Checker {
     /// `get_intersection_type_ex` with the type set built in `type_set` (an empty buffer).
     fn get_intersection_type_worker(
         &mut self,
-        types: &[P<Type>],
+        types: &[Ptr<'c, TypeIn<'c>>],
         flags: IntersectionFlags,
-        alias: AliasArg<'_>,
-        type_set: &mut Vec<P<Type>>,
-    ) -> P<Type> {
+        alias: AliasArgIn<'c, '_>,
+        type_set: &mut Vec<Ptr<'c, TypeIn<'c>>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         type_set.reserve(types.len());
-        let mut ordered_types: CheckerOrderedSet<P<Type>> =
+        let mut ordered_types: CheckerOrderedSet<Ptr<'c, TypeIn<'c>>> =
             CheckerOrderedSet { values_by_key: None, values: std::mem::take(type_set) };
         let includes =
             self.add_types_to_intersection(&mut ordered_types, TypeFlags::empty(), types);
@@ -910,7 +932,7 @@ impl Checker {
                     every_type(
                         self,
                         constraint,
-                        super::checker::Checker::is_primitive_or_object_or_empty_type,
+                        super::checker::CheckerIn::is_primitive_or_object_or_empty_type,
                     )
                 }) {
                     // If T's constraint is a subtype of P, simply return T. For example, given `T extends "a" | "b"`,
@@ -961,7 +983,7 @@ impl Checker {
                     let intersection = self.get_intersection_type_ex(
                         type_set,
                         flags,
-                        AliasArg::None, /*alias*/
+                        AliasArgIn::None, /*alias*/
                     );
                     r = self.get_union_type_ex(
                         &[intersection, contained_undefined_type],
@@ -974,7 +996,7 @@ impl Checker {
                     let intersection = self.get_intersection_type_ex(
                         type_set,
                         flags,
-                        AliasArg::None, /*alias*/
+                        AliasArgIn::None, /*alias*/
                     );
                     let null_type = self.null_type;
                     r = self.get_union_type_ex(
@@ -992,12 +1014,12 @@ impl Checker {
                     let left = self.get_intersection_type_ex(
                         &type_set[..middle],
                         flags,
-                        AliasArg::None, /*alias*/
+                        AliasArgIn::None, /*alias*/
                     );
                     let right = self.get_intersection_type_ex(
                         &type_set[middle..],
                         flags,
-                        AliasArg::None, /*alias*/
+                        AliasArgIn::None, /*alias*/
                     );
                     r = self.get_intersection_type_ex(&[left, right], flags, alias);
                 } else {
@@ -1047,13 +1069,14 @@ impl Checker {
 /// Go's `stack` of `getResolvedBaseConstraint`: the recursion identities of the enclosing calls, as a list through
 /// their frames (Go appends to a slice; this needs no copy per level).
 #[derive(Clone, Copy, Default)]
-pub struct BaseConstraintStack<'a> {
+pub struct BaseConstraintStackIn<'c, 'a> {
     len: usize,
-    top: Option<&'a (RecursionId, BaseConstraintStack<'a>)>,
+    top: Option<&'a (RecursionIdIn<'c>, BaseConstraintStackIn<'c, 'a>)>,
 }
+pub type BaseConstraintStack<'a> = BaseConstraintStackIn<'static, 'a>;
 
-impl BaseConstraintStack<'_> {
-    fn contains(self, identity: RecursionId) -> bool {
+impl<'c> BaseConstraintStackIn<'c, '_> {
+    fn contains(self, identity: RecursionIdIn<'c>) -> bool {
         let mut at = self.top;
         while let Some((id, rest)) = at {
             if *id == identity {
@@ -1066,46 +1089,46 @@ impl BaseConstraintStack<'_> {
 }
 
 // checker.go:26695
-fn is_union_with_undefined(t: P<Type>) -> bool {
+fn is_union_with_undefined<'c>(t: Ptr<'c, TypeIn<'c>>) -> bool {
     t.flags().intersects(TypeFlags::Union) && t.types()[0].flags().intersects(TypeFlags::Undefined)
 }
 
 // checker.go:26699
-fn is_union_with_null(t: P<Type>) -> bool {
+fn is_union_with_null<'c>(t: Ptr<'c, TypeIn<'c>>) -> bool {
     t.flags().intersects(TypeFlags::Union)
         && (t.types()[0].flags().intersects(TypeFlags::Null)
             || t.types()[1].flags().intersects(TypeFlags::Null))
 }
 
 // checker.go:26703
-fn is_intersection_type(t: P<Type>) -> bool {
+fn is_intersection_type<'c>(t: Ptr<'c, TypeIn<'c>>) -> bool {
     t.flags().intersects(TypeFlags::Intersection)
 }
 
 // checker.go:26707
-fn is_primitive_union(t: P<Type>) -> bool {
+fn is_primitive_union<'c>(t: Ptr<'c, TypeIn<'c>>) -> bool {
     t.object_flags().intersects(ObjectFlags::PrimitiveUnion)
 }
 
 // checker.go:26711
-fn is_not_undefined_type(t: P<Type>) -> bool {
+fn is_not_undefined_type<'c>(t: Ptr<'c, TypeIn<'c>>) -> bool {
     !t.flags().intersects(TypeFlags::Undefined)
 }
 
 // checker.go:26715
-fn is_not_null_type(t: P<Type>) -> bool {
+fn is_not_null_type<'c>(t: Ptr<'c, TypeIn<'c>>) -> bool {
     !t.flags().intersects(TypeFlags::Null)
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // Add the given types to the given type set. Order is preserved, freshness is removed from literal
     // types, duplicates are removed, and nested types of the given kind are flattened into the set.
     // checker.go:26721
     fn add_types_to_intersection(
         &mut self,
-        type_set: &mut CheckerOrderedSet<P<Type>>,
+        type_set: &mut CheckerOrderedSet<Ptr<'c, TypeIn<'c>>>,
         includes: TypeFlags,
-        types: &[P<Type>],
+        types: &[Ptr<'c, TypeIn<'c>>],
     ) -> TypeFlags {
         let mut includes = includes;
         for &t in types {
@@ -1118,9 +1141,9 @@ impl Checker {
     // checker.go:26728
     fn add_type_to_intersection(
         &mut self,
-        type_set: &mut CheckerOrderedSet<P<Type>>,
+        type_set: &mut CheckerOrderedSet<Ptr<'c, TypeIn<'c>>>,
         includes: TypeFlags,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
     ) -> TypeFlags {
         let mut includes = includes;
         let mut t = t;
@@ -1162,7 +1185,11 @@ impl Checker {
     }
 
     // checker.go:26765
-    fn remove_redundant_supertypes(&mut self, types: &mut Vec<P<Type>>, includes: TypeFlags) {
+    fn remove_redundant_supertypes(
+        &mut self,
+        types: &mut Vec<Ptr<'c, TypeIn<'c>>>,
+        includes: TypeFlags,
+    ) {
         let mut i = types.len();
         while i > 0 {
             i -= 1;
@@ -1192,9 +1219,12 @@ impl Checker {
     // Returns true if the intersection of the template literals and string literals is the empty set,
     // for example `get${string}` & "setX", and should reduce to never.
     // checker.go:26787
-    fn extract_redundant_template_literals(&mut self, types: &[P<Type>]) -> (Vec<P<Type>>, bool) {
+    fn extract_redundant_template_literals(
+        &mut self,
+        types: &[Ptr<'c, TypeIn<'c>>],
+    ) -> (Vec<Ptr<'c, TypeIn<'c>>>, bool) {
         let mut types = types.to_vec();
-        let literals: Vec<P<Type>> = types
+        let literals: Vec<Ptr<'c, TypeIn<'c>>> = types
             .iter()
             .copied()
             .filter(|t| t.flags().intersects(TypeFlags::StringLiteral))
@@ -1224,7 +1254,10 @@ impl Checker {
     // first with a union containing an intersection of those primitive types, then remove the
     // other unions and return true. Otherwise, do nothing and return false.
     // checker.go:26813
-    fn intersect_unions_of_primitive_types(&mut self, types: &[P<Type>]) -> (Vec<P<Type>>, bool) {
+    fn intersect_unions_of_primitive_types(
+        &mut self,
+        types: &[Ptr<'c, TypeIn<'c>>],
+    ) -> (Vec<Ptr<'c, TypeIn<'c>>>, bool) {
         let mut types = types.to_vec();
         let Some(index) = types.iter().position(|&t| is_primitive_union(t)) else {
             return (types, false);
@@ -1232,7 +1265,7 @@ impl Checker {
         // Remove all but the first union of primitive types and collect them in
         // the unionTypes array.
         let mut i = index + 1;
-        let mut union_types: Vec<P<Type>> = vec![types[index]];
+        let mut union_types: Vec<Ptr<'c, TypeIn<'c>>> = vec![types[index]];
         while i < types.len() {
             let t = types[i];
             if t.object_flags().intersects(ObjectFlags::PrimitiveUnion) {
@@ -1256,16 +1289,16 @@ impl Checker {
             types[index] = self.get_union_type_from_sorted_list(
                 &result,
                 ObjectFlags::PrimitiveUnion,
-                AliasArg::None, /*alias*/
-                None,           /*origin*/
+                AliasArgIn::None, /*alias*/
+                None,             /*origin*/
             );
             return (types, true);
         }
         // tsrs-only: `checked` is a seen-set. Under a total order (`Program::source_files_complete`) only identical types
         // compare equal, so a hash set answers as the binary search does; otherwise it stays Go's sorted list.
-        let mut checked_set: FxHashSet<P<Type>> = FxHashSet::default();
-        let mut checked: Vec<P<Type>> = Vec::new();
-        let mut result: Vec<P<Type>> = Vec::new();
+        let mut checked_set: FxHashSet<Ptr<'c, TypeIn<'c>>> = FxHashSet::default();
+        let mut checked: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
+        let mut result: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
         for &u in &union_types {
             for &t in u.types() {
                 let inserted = if total_order {
@@ -1296,8 +1329,8 @@ impl Checker {
         types[index] = self.get_union_type_from_sorted_list(
             &result,
             ObjectFlags::PrimitiveUnion,
-            AliasArg::None, /*alias*/
-            None,           /*origin*/
+            AliasArgIn::None, /*alias*/
+            None,             /*origin*/
         );
         (types, true)
     }
@@ -1312,14 +1345,14 @@ impl Checker {
     /// could sort before them.
     fn intersect_primitive_unions_by_membership(
         &mut self,
-        union_types: &[P<Type>],
-    ) -> Option<Vec<P<Type>>> {
+        union_types: &[Ptr<'c, TypeIn<'c>>],
+    ) -> Option<Vec<Ptr<'c, TypeIn<'c>>>> {
         let count = union_types.len();
         if count > 64 {
             return None;
         }
         let all = u64::MAX >> (64 - count);
-        let mut masks: FxHashMap<P<Type>, u64> = FxHashMap::default();
+        let mut masks: FxHashMap<Ptr<'c, TypeIn<'c>>, u64> = FxHashMap::default();
         for (i, &u) in union_types.iter().enumerate() {
             for &t in u.types() {
                 if t.flags().intersects(TypeFlags::AnyOrUnknown | TypeFlags::Undefined)
@@ -1331,8 +1364,8 @@ impl Checker {
                 *masks.entry(t).or_default() |= 1 << i;
             }
         }
-        let mask = |t: P<Type>| masks.get(&t).copied().unwrap_or(0);
-        let mut result: Vec<P<Type>> = Vec::new();
+        let mask = |t: Ptr<'c, TypeIn<'c>>| masks.get(&t).copied().unwrap_or(0);
+        let mut result: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
         let mut run_starts: SmallVec<[usize; 4]> = SmallVec::new();
         for (i, &u) in union_types.iter().enumerate() {
             let start = result.len();
@@ -1376,7 +1409,11 @@ impl Checker {
     // an identical type, and a literal type is additionally matched by its corresponding
     // primitive type, and missingType is matched by undefinedType (and vice versa).
     // checker.go:26866
-    fn each_union_contains(&mut self, union_types: &[P<Type>], t: P<Type>) -> bool {
+    fn each_union_contains(
+        &mut self,
+        union_types: &[Ptr<'c, TypeIn<'c>>],
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> bool {
         for &u in union_types {
             if !self.union_contains_type(u, t, true /*matchSymbol*/) {
                 return false;
@@ -1388,8 +1425,8 @@ impl Checker {
     // checker.go:26875
     pub(crate) fn union_contains_type(
         &mut self,
-        union: P<Type>,
-        t: P<Type>,
+        union: Ptr<'c, TypeIn<'c>>,
+        t: Ptr<'c, TypeIn<'c>>,
         match_symbol: bool,
     ) -> bool {
         let types = union.types();
@@ -1411,7 +1448,11 @@ impl Checker {
     }
 
     // The primitive type `union_contains_type` also accepts for a literal type (inline in Go).
-    fn primitive_containing_literal(&self, t: P<Type>, match_symbol: bool) -> Option<P<Type>> {
+    fn primitive_containing_literal(
+        &self,
+        t: Ptr<'c, TypeIn<'c>>,
+        match_symbol: bool,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if t.flags().intersects(TypeFlags::StringLiteral) {
             Some(self.string_type)
         } else if t.flags().intersects(TypeFlags::Enum | TypeFlags::NumberLiteral) {
@@ -1428,11 +1469,11 @@ impl Checker {
     // checker.go:26900
     fn get_cross_product_intersections(
         &mut self,
-        types: &[P<Type>],
+        types: &[Ptr<'c, TypeIn<'c>>],
         flags: IntersectionFlags,
-    ) -> Vec<P<Type>> {
+    ) -> Vec<Ptr<'c, TypeIn<'c>>> {
         let count = Self::get_cross_product_union_size(types);
-        let mut intersections: Vec<P<Type>> = Vec::new();
+        let mut intersections: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
         // Every iteration overwrites each union position; the others keep `types[j]`.
         let mut constituents = types.to_vec();
         for i in 0..count {
@@ -1445,8 +1486,11 @@ impl Checker {
                     n /= length;
                 }
             }
-            let t =
-                self.get_intersection_type_ex(&constituents, flags, AliasArg::None /*alias*/);
+            let t = self.get_intersection_type_ex(
+                &constituents,
+                flags,
+                AliasArgIn::None, /*alias*/
+            );
             if !t.flags().intersects(TypeFlags::Never) {
                 intersections.push(t);
             }
@@ -1456,7 +1500,7 @@ impl Checker {
 }
 
 // checker.go:26922
-fn get_constituent_count(t: P<Type>) -> usize {
+fn get_constituent_count<'c>(t: Ptr<'c, TypeIn<'c>>) -> usize {
     if !t.flags().intersects(TypeFlags::UnionOrIntersection) || t.alias().is_some() {
         return 1;
     }
@@ -1469,7 +1513,7 @@ fn get_constituent_count(t: P<Type>) -> usize {
 }
 
 // checker.go:26932
-fn get_constituent_count_of_types(types: &[P<Type>]) -> usize {
+fn get_constituent_count_of_types<'c>(types: &[Ptr<'c, TypeIn<'c>>]) -> usize {
     let mut n = 0;
     for &t in types {
         n += get_constituent_count(t);
@@ -1477,12 +1521,12 @@ fn get_constituent_count_of_types(types: &[P<Type>]) -> usize {
     n
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:26940
     fn filter_types(
         &mut self,
-        types: &mut [P<Type>],
-        mut predicate: impl FnMut(&mut Checker, P<Type>) -> bool,
+        types: &mut [Ptr<'c, TypeIn<'c>>],
+        mut predicate: impl FnMut(&mut CheckerIn<'c>, Ptr<'c, TypeIn<'c>>) -> bool,
     ) {
         for t in types {
             *t = self.filter_type(*t, &mut predicate);
@@ -1491,13 +1535,13 @@ impl Checker {
 
     // checker.go:26946
     #[inline]
-    pub fn is_empty_anonymous_object_type(&mut self, t: P<Type>) -> bool {
+    pub fn is_empty_anonymous_object_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         t.object_flags().intersects(ObjectFlags::Anonymous)
             && self.is_empty_anonymous_object_type_worker(t)
     }
 
     #[inline(never)]
-    fn is_empty_anonymous_object_type_worker(&mut self, t: P<Type>) -> bool {
+    fn is_empty_anonymous_object_type_worker(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         if t.object_flags_lazy().intersects(ObjectFlags::MembersResolved) {
             if self.is_empty_resolved_type(t.as_structured_type()) {
                 return true;
@@ -1518,7 +1562,7 @@ impl Checker {
 
     // isEmptyResolvedType(resolveStructuredTypeMembers(t)); notes/mem-lazy.md L11: a type with a lazy member table
     // (an instantiated reference, never anyFunctionType) is asked without resolving it.
-    fn is_empty_structured_type(&mut self, t: P<Type>) -> bool {
+    fn is_empty_structured_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         if self.lazy_empty
             && let Some(lm) = self.get_ready_lazy_member_table(t)
         {
@@ -1534,7 +1578,7 @@ impl Checker {
     }
 
     // checker.go:26951
-    fn is_empty_resolved_type(&self, t: &'static StructuredType) -> bool {
+    fn is_empty_resolved_type(&self, t: &'c StructuredTypeIn<'c>) -> bool {
         !std::ptr::eq(t, self.any_function_type.as_structured_type())
             && t.properties().is_empty()
             && t.signatures().is_empty()
@@ -1542,7 +1586,7 @@ impl Checker {
     }
 
     // checker.go:26955
-    pub(crate) fn is_empty_object_type(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_empty_object_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         if t.flags().intersects(TypeFlags::Object) {
             if self.is_generic_mapped_type(t) {
                 return false;
@@ -1559,7 +1603,7 @@ impl Checker {
     }
 
     // checker.go:26969
-    pub(crate) fn is_pattern_literal_placeholder_type(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_pattern_literal_placeholder_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         if t.flags().intersects(TypeFlags::Intersection) {
             // Return true if the intersection consists of one or more placeholders and zero or
             // more object type tags.
@@ -1581,7 +1625,7 @@ impl Checker {
     }
 
     // checker.go:26986
-    pub(crate) fn is_pattern_literal_type(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_pattern_literal_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         // A pattern literal type is a template literal or a string mapping type that contains only
         // non-generic pattern literal placeholders.
         t.flags().intersects(TypeFlags::TemplateLiteral)
@@ -1594,7 +1638,7 @@ impl Checker {
     }
 
     // checker.go:26993
-    pub(crate) fn is_generic_string_like_type(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_generic_string_like_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         t.flags().intersects(TypeFlags::TemplateLiteral | TypeFlags::StringMapping)
             && !self.is_pattern_literal_type(t)
     }
@@ -1603,7 +1647,11 @@ impl Checker {
 // checker.go:26997
 // The callbacks of these Go free functions receive the checker (PORTING.md callback rule) so that callers never
 // capture `self`; `c` is only passed through.
-pub(crate) fn for_each_type(c: &mut Checker, t: P<Type>, mut f: impl FnMut(&mut Checker, P<Type>)) {
+pub(crate) fn for_each_type<'c>(
+    c: &mut CheckerIn<'c>,
+    t: Ptr<'c, TypeIn<'c>>,
+    mut f: impl FnMut(&mut CheckerIn<'c>, Ptr<'c, TypeIn<'c>>),
+) {
     if t.flags().intersects(TypeFlags::Union) {
         for &u in t.types() {
             f(c, u);
@@ -1614,10 +1662,10 @@ pub(crate) fn for_each_type(c: &mut Checker, t: P<Type>, mut f: impl FnMut(&mut 
 }
 
 // checker.go:27007
-pub(crate) fn some_type(
-    c: &mut Checker,
-    t: P<Type>,
-    mut f: impl FnMut(&mut Checker, P<Type>) -> bool,
+pub(crate) fn some_type<'c>(
+    c: &mut CheckerIn<'c>,
+    t: Ptr<'c, TypeIn<'c>>,
+    mut f: impl FnMut(&mut CheckerIn<'c>, Ptr<'c, TypeIn<'c>>) -> bool,
 ) -> bool {
     if t.flags().intersects(TypeFlags::Union) {
         return t.types().iter().any(|&t| f(c, t));
@@ -1626,10 +1674,10 @@ pub(crate) fn some_type(
 }
 
 // checker.go:27014
-pub(crate) fn every_type(
-    c: &mut Checker,
-    t: P<Type>,
-    mut f: impl FnMut(&mut Checker, P<Type>) -> bool,
+pub(crate) fn every_type<'c>(
+    c: &mut CheckerIn<'c>,
+    t: Ptr<'c, TypeIn<'c>>,
+    mut f: impl FnMut(&mut CheckerIn<'c>, Ptr<'c, TypeIn<'c>>) -> bool,
 ) -> bool {
     if t.flags().intersects(TypeFlags::Union) {
         return t.types().iter().all(|&t| f(c, t));
@@ -1638,10 +1686,10 @@ pub(crate) fn every_type(
 }
 
 // checker.go:27021
-pub(crate) fn every_contained_type(
-    c: &mut Checker,
-    t: P<Type>,
-    mut f: impl FnMut(&mut Checker, P<Type>) -> bool,
+pub(crate) fn every_contained_type<'c>(
+    c: &mut CheckerIn<'c>,
+    t: Ptr<'c, TypeIn<'c>>,
+    mut f: impl FnMut(&mut CheckerIn<'c>, Ptr<'c, TypeIn<'c>>) -> bool,
 ) -> bool {
     if t.flags().intersects(TypeFlags::UnionOrIntersection) {
         return t.types().iter().all(|&t| f(c, t));
@@ -1649,23 +1697,23 @@ pub(crate) fn every_contained_type(
     f(c, t)
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:27028
     pub(crate) fn filter_type(
         &mut self,
-        t: P<Type>,
-        mut f: impl FnMut(&mut Checker, P<Type>) -> bool,
-    ) -> P<Type> {
+        t: Ptr<'c, TypeIn<'c>>,
+        mut f: impl FnMut(&mut CheckerIn<'c>, Ptr<'c, TypeIn<'c>>) -> bool,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if t.flags().intersects(TypeFlags::Union) {
             let types = t.types();
-            let filtered: SmallVec<[P<Type>; 4]> =
+            let filtered: SmallVec<[Ptr<'c, TypeIn<'c>>; 4]> =
                 types.iter().copied().filter(|&u| f(self, u)).collect();
             // core.Same(types, filtered): core.Filter returns its input when nothing was removed.
             if filtered.len() == types.len() {
                 return t;
             }
             let origin = t.as_union_type().origin();
-            let mut new_origin: Option<P<Type>> = None;
+            let mut new_origin: Option<Ptr<'c, TypeIn<'c>>> = None;
             if let Some(origin) = origin.filter(|o| o.flags().intersects(TypeFlags::Union)) {
                 // If the origin type is a (denormalized) union type, filter its non-union constituents. If that ends
                 // up removing a smaller number of types than in the normalized constituent set (meaning some of the
@@ -1673,7 +1721,7 @@ impl Checker {
                 // Otherwise, if we have exactly one type left in the origin set, return that as the filtered type.
                 // Otherwise, construct a new filtered origin type.
                 let origin_types = origin.types();
-                let origin_filtered: SmallVec<[P<Type>; 4]> = origin_types
+                let origin_filtered: SmallVec<[Ptr<'c, TypeIn<'c>>; 4]> = origin_types
                     .iter()
                     .copied()
                     .filter(|&u| u.flags().intersects(TypeFlags::Union) || f(self, u))
@@ -1691,7 +1739,7 @@ impl Checker {
                 &filtered,
                 t.object_flags()
                     & (ObjectFlags::PrimitiveUnion | ObjectFlags::ContainsIntersections),
-                AliasArg::None, /*alias*/
+                AliasArgIn::None, /*alias*/
                 new_origin,
             );
         }
@@ -1702,7 +1750,11 @@ impl Checker {
     }
 
     // checker.go:27064
-    pub(crate) fn remove_type(&mut self, t: P<Type>, target_type: P<Type>) -> P<Type> {
+    pub(crate) fn remove_type(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        target_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if !t.flags().intersects(TypeFlags::Union) {
             if t == target_type {
                 return self.never_type;
@@ -1725,14 +1777,14 @@ impl Checker {
                 return types[1 - i];
             }
             // Remove the target type from the slice.
-            let mut filtered: Vec<P<Type>> = types[..i].to_vec();
+            let mut filtered: Vec<Ptr<'c, TypeIn<'c>>> = types[..i].to_vec();
             filtered.extend_from_slice(&types[i + 1..]);
             return self.get_union_type_from_sorted_list(
                 &filtered,
                 t.object_flags()
                     & (ObjectFlags::PrimitiveUnion | ObjectFlags::ContainsIntersections),
-                AliasArg::None, /*alias*/
-                None,           /*origin*/
+                AliasArgIn::None, /*alias*/
+                None,             /*origin*/
             );
         }
         t
@@ -1743,7 +1795,11 @@ impl Checker {
 /// (`add_types_to_union`): one type next to a run is inserted by binary search, other runs are merged pairwise, which
 /// takes at most n comparisons per round and ceil(log2 runs) rounds. Requires `compare_types` to be a total order in
 /// which only identical types compare equal; a type in several runs ends up repeated next to itself.
-fn merge_ascending_runs(c: &mut Checker, types: &mut Vec<P<Type>>, run_starts: &[usize]) {
+fn merge_ascending_runs<'c>(
+    c: &mut CheckerIn<'c>,
+    types: &mut Vec<Ptr<'c, TypeIn<'c>>>,
+    run_starts: &[usize],
+) {
     let n = types.len();
     if let [mid] = *run_starts
         && (mid == 1 || mid == n - 1)
@@ -1760,7 +1816,7 @@ fn merge_ascending_runs(c: &mut Checker, types: &mut Vec<P<Type>>, run_starts: &
     bounds.extend_from_slice(run_starts);
     bounds.push(n);
     let mut src = std::mem::take(types);
-    let mut dst: Vec<P<Type>> = Vec::with_capacity(n);
+    let mut dst: Vec<Ptr<'c, TypeIn<'c>>> = Vec::with_capacity(n);
     while bounds.len() > 2 {
         let runs = bounds.len() - 1;
         let mut next: SmallVec<[usize; 4]> = SmallVec::with_capacity(runs / 2 + 2);
@@ -1794,12 +1850,12 @@ fn merge_ascending_runs(c: &mut Checker, types: &mut Vec<P<Type>>, run_starts: &
 /// each type to `out` in order; a type in both runs is passed once with `dedup`, else twice. When one run is much
 /// shorter, each of its types is placed by binary search in the other (m log n comparisons instead of up to n + m):
 /// a small union added to a large one.
-fn merge_sorted_types(
-    c: &mut Checker,
-    mut left: &[P<Type>],
-    mut right: &[P<Type>],
+fn merge_sorted_types<'c>(
+    c: &mut CheckerIn<'c>,
+    mut left: &[Ptr<'c, TypeIn<'c>>],
+    mut right: &[Ptr<'c, TypeIn<'c>>],
     dedup: bool,
-    out: &mut impl FnMut(&mut Checker, P<Type>),
+    out: &mut impl FnMut(&mut CheckerIn<'c>, Ptr<'c, TypeIn<'c>>),
 ) {
     let (short, long) = (left.len().min(right.len()), left.len().max(right.len()));
     if short > 0 && short * long.bit_width() as usize * 2 < long {
@@ -1851,7 +1907,7 @@ fn merge_sorted_types(
 /// `maybe_type_of_kind` of any of `types`.
 /// A loop rather than `any` with a closure: the recursive closure was not inlined, a call per constituent.
 /// Rechecked in notes/perf-iterator-regressions.md; keep this loop when refactoring iterator use.
-fn maybe_constituent_of_kind(types: &[P<Type>], kind: TypeFlags) -> bool {
+fn maybe_constituent_of_kind<'c>(types: &[Ptr<'c, TypeIn<'c>>], kind: TypeFlags) -> bool {
     for &t in types {
         let flags = t.flags();
         if flags.intersects(kind) {
@@ -1867,7 +1923,11 @@ fn maybe_constituent_of_kind(types: &[P<Type>], kind: TypeFlags) -> bool {
 }
 
 // checker.go:27086
-pub(crate) fn contains_type(c: &mut Checker, types: &[P<Type>], t: P<Type>) -> bool {
+pub(crate) fn contains_type<'c>(
+    c: &mut CheckerIn<'c>,
+    types: &[Ptr<'c, TypeIn<'c>>],
+    t: Ptr<'c, TypeIn<'c>>,
+) -> bool {
     // tsrs-only (can1357's 628f51ceb): small lists often hold the very type asked for, found without comparing
     // structure; a miss still searches. Only while the binary search would find it too (a total order).
     if types.len() <= 8 && types.contains(&t) && c.program.source_files_complete() {
@@ -1882,11 +1942,11 @@ pub(crate) fn contains_type(c: &mut Checker, types: &[P<Type>], t: P<Type>) -> b
 /// `contains_type(types, regular)` for the regular type of the fresh literal `types[i]`. tsrs-only: the two differ
 /// only in their ids, so in the sorted list the regular type, when present, is a neighbor; the binary search runs
 /// only when neither neighbor is it. Same answers as `contains_type` (a neighbor that is the type is in the list).
-fn contains_regular_literal_type(
-    c: &mut Checker,
-    types: &[P<Type>],
+fn contains_regular_literal_type<'c>(
+    c: &mut CheckerIn<'c>,
+    types: &[Ptr<'c, TypeIn<'c>>],
     i: usize,
-    regular: P<Type>,
+    regular: Ptr<'c, TypeIn<'c>>,
 ) -> bool {
     if (i > 0 && types[i - 1] == regular) || types.get(i + 1) == Some(&regular) {
         return true;
@@ -1897,7 +1957,10 @@ fn contains_regular_literal_type(
 /// Whether every type of the sorted, unique `source` is in the sorted, unique `target`. tsrs-only: `contains_type` for each source type binary-searches the target
 /// with `compare_types`; in sorted lists each source type can only be found after the previous one's position, so a
 /// forward scan by identity answers the same with no comparisons. Used when the scan is the cheaper of the two.
-pub(crate) fn is_sorted_subset(source: &[P<Type>], target: &[P<Type>]) -> bool {
+pub(crate) fn is_sorted_subset<'c>(
+    source: &[Ptr<'c, TypeIn<'c>>],
+    target: &[Ptr<'c, TypeIn<'c>>],
+) -> bool {
     let mut rest = target;
     !(source.iter().any(|&t| {
         match rest.iter().position(|&u| u == t) {
@@ -1910,7 +1973,11 @@ pub(crate) fn is_sorted_subset(source: &[P<Type>], target: &[P<Type>]) -> bool {
 }
 
 // checker.go:27091
-fn insert_type(c: &mut Checker, types: &mut Vec<P<Type>>, t: P<Type>) -> bool {
+fn insert_type<'c>(
+    c: &mut CheckerIn<'c>,
+    types: &mut Vec<Ptr<'c, TypeIn<'c>>>,
+    t: Ptr<'c, TypeIn<'c>>,
+) -> bool {
     if let (i, false) = tsrs_core::goslices::binary_search_func(types, &t, |&probe, &t| {
         compare_types(c, Some(probe), Some(t))
     }) {
@@ -1921,7 +1988,7 @@ fn insert_type(c: &mut Checker, types: &mut Vec<P<Type>>, t: P<Type>) -> bool {
 }
 
 // checker.go:27098
-pub(crate) fn count_types(t: P<Type>) -> usize {
+pub(crate) fn count_types<'c>(t: Ptr<'c, TypeIn<'c>>) -> usize {
     if t.flags().intersects(TypeFlags::Union) {
         return t.types().len();
     } else if t.flags().intersects(TypeFlags::Never) {
@@ -1930,20 +1997,24 @@ pub(crate) fn count_types(t: P<Type>) -> usize {
     1
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:27108
-    pub(crate) fn is_error_type(&self, t: P<Type>) -> bool {
+    pub(crate) fn is_error_type(&self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         // The only 'any' types that have alias symbols are those manufactured by getTypeFromTypeAliasReference for
         // a reference to an unresolved symbol. We want those to behave like the errorType.
         t == self.error_type || t.flags().intersects(TypeFlags::Any) && t.alias().is_some()
     }
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:27118
     /// `key` identifies the evaluation for `report_too_complex` (tsrs-only): the caller's cache key where it has one,
     /// so that what Go's cache would have told apart (an aliased and an alias-free intersection) is told apart here.
-    pub(crate) fn check_cross_product_union(&mut self, types: &[P<Type>], key: u64) -> bool {
+    pub(crate) fn check_cross_product_union(
+        &mut self,
+        types: &[Ptr<'c, TypeIn<'c>>],
+        key: u64,
+    ) -> bool {
         let size = Self::get_cross_product_union_size(types);
         // tsrs-only: TSRS_TRACE_UNION_REDUCTION (uniontrace.rs).
         if size >= 1_000 && crate::uniontrace::enabled() {
@@ -2024,7 +2095,7 @@ impl Checker {
     }
 
     // checker.go:27130
-    fn get_cross_product_union_size(types: &[P<Type>]) -> usize {
+    fn get_cross_product_union_size(types: &[Ptr<'c, TypeIn<'c>>]) -> usize {
         let mut size = 1usize;
         for &t in types {
             if t.flags().intersects(TypeFlags::Union) {
@@ -2041,7 +2112,7 @@ impl Checker {
     }
 
     // checker.go:27150
-    pub(crate) fn get_index_type(&mut self, t: P<Type>) -> P<Type> {
+    pub(crate) fn get_index_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>> {
         self.get_index_type_ex(t, IndexFlags::None)
     }
 
@@ -2054,14 +2125,18 @@ impl Checker {
             reason = "without the census the wrapper is a forwarding call; inlined, callers call the body as before (notes/perf-checker-algorithms.md)"
         )
     )]
-    pub(crate) fn get_index_type_ex(&mut self, t: P<Type>, index_flags: IndexFlags) -> P<Type> {
+    pub(crate) fn get_index_type_ex(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        index_flags: IndexFlags,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if self.census_on() {
-            let span =
-                self.census_begin(crate::workcensus::Cat::KeyOf, || crate::workcensus::CKey::None);
+            let span = self
+                .census_begin(crate::workcensus::Cat::KeyOf, || crate::workcensus::CKeyIn::None);
             let r = self.get_index_type_ex_inner(t, index_flags);
             let timing = self.census_end(span).unwrap();
             let n = if t.flags().intersects(TypeFlags::Union) { t.types().len() } else { 1 };
-            let key = crate::workcensus::CKey::Bucket(crate::workcensus::bucket(n));
+            let key = crate::workcensus::CKeyIn::Bucket(crate::workcensus::bucket(n));
             self.census.as_mut().unwrap().record(
                 crate::workcensus::Cat::KeyOf,
                 key,
@@ -2075,7 +2150,11 @@ impl Checker {
         self.get_index_type_ex_inner(t, index_flags)
     }
 
-    fn get_index_type_ex_inner(&mut self, t: P<Type>, index_flags: IndexFlags) -> P<Type> {
+    fn get_index_type_ex_inner(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        index_flags: IndexFlags,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let t = self.get_reduced_type(t);
         if Self::is_no_infer_type(t) {
             let index_type =
@@ -2084,11 +2163,11 @@ impl Checker {
         } else if self.should_defer_index_type(t, index_flags) {
             return self.get_index_type_for_generic_type(t, index_flags);
         } else if t.flags().intersects(TypeFlags::Union) {
-            let types: Vec<P<Type>> =
+            let types: Vec<Ptr<'c, TypeIn<'c>>> =
                 t.types().iter().map(|&t| self.get_index_type_ex(t, index_flags)).collect();
             return self.get_intersection_type(&types);
         } else if t.flags().intersects(TypeFlags::Intersection) {
-            let types: Vec<P<Type>> =
+            let types: Vec<Ptr<'c, TypeIn<'c>>> =
                 t.types().iter().map(|&t| self.get_index_type_ex(t, index_flags)).collect();
             return self.get_union_type(&types);
         } else if t.object_flags().intersects(ObjectFlags::Mapped) {
@@ -2113,7 +2192,10 @@ impl Checker {
     }
 
     // checker.go:27179
-    pub(crate) fn get_extract_string_type(&mut self, t: P<Type>) -> P<Type> {
+    pub(crate) fn get_extract_string_type(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let extract_type_alias = self.get_global_extract_symbol();
         if let Some(extract_type_alias) = extract_type_alias {
             let string_type = self.string_type;
@@ -2125,15 +2207,15 @@ impl Checker {
     // checker.go:27187
     fn get_literal_type_from_properties(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         include: TypeFlags,
         include_origin: bool,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         let key = PropertiesTypesKey { type_id: t.id, include, include_origin };
         if let Some(cached) = self.properties_types.get(&key).copied() {
             return cached;
         }
-        let mut origin: Option<P<Type>> = None;
+        let mut origin: Option<Ptr<'c, TypeIn<'c>>> = None;
         if include_origin
             && t.object_flags().intersects(ObjectFlags::ClassOrInterface | ObjectFlags::Reference)
             || t.alias().is_some()
@@ -2142,7 +2224,8 @@ impl Checker {
         }
         let props = self.get_properties_of_type(t);
         let index_infos = self.get_index_infos_of_type(t);
-        let mut types: Vec<P<Type>> = Vec::with_capacity(props.len() + index_infos.len());
+        let mut types: Vec<Ptr<'c, TypeIn<'c>>> =
+            Vec::with_capacity(props.len() + index_infos.len());
         types.extend(
             props.iter().map(|&prop| self.get_literal_type_from_property(prop, include, false)),
         );
@@ -2160,7 +2243,7 @@ impl Checker {
             }
         }));
         let result =
-            self.get_union_type_ex(&types, UnionReduction::Literal, AliasArg::None, origin);
+            self.get_union_type_ex(&types, UnionReduction::Literal, AliasArgIn::None, origin);
         self.properties_types.insert(key, result);
         result
     }
@@ -2171,13 +2254,13 @@ impl Checker {
         prop: P<Symbol>,
         include: TypeFlags,
         include_non_public: bool,
-    ) -> P<Type> {
+    ) -> Ptr<'c, TypeIn<'c>> {
         if include_non_public
             || !get_declaration_modifier_flags_from_symbol(prop)
                 .intersects(ModifierFlags::NonPublicAccessibilityModifier)
         {
             let late_bound = self.get_late_bound_symbol(prop);
-            let mut t = self.value_symbol_links.get(late_bound).name_type();
+            let mut t = self.value_symbol_links.get_in(&self.cx, late_bound).name_type();
             if t.is_none() {
                 if prop.name() == INTERNAL_SYMBOL_NAME_DEFAULT {
                     t = Some(self.get_string_literal_type("default"));
@@ -2201,7 +2284,10 @@ impl Checker {
     }
 
     // checker.go:27239
-    pub(crate) fn get_literal_type_from_property_name(&mut self, name: P<Node>) -> P<Type> {
+    pub(crate) fn get_literal_type_from_property_name(
+        &mut self,
+        name: P<Node>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if is_private_identifier(name) {
             return self.never_type;
         }
@@ -2225,7 +2311,7 @@ impl Checker {
     }
 
     // checker.go:27259
-    fn is_key_type_included(key_type: P<Type>, include: TypeFlags) -> bool {
+    fn is_key_type_included(key_type: Ptr<'c, TypeIn<'c>>, include: TypeFlags) -> bool {
         key_type.flags().intersects(include)
             || key_type.flags().intersects(TypeFlags::Intersection)
                 && key_type.types().iter().any(|&t| Self::is_key_type_included(t, include))
@@ -2244,10 +2330,10 @@ pub(crate) fn is_invalid_computed_property_name(node: P<Node>) -> bool {
         && !is_accessor(node.parent().unwrap())
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:27272
-    pub(crate) fn check_computed_property_name(&mut self, node: P<Node>) -> P<Type> {
-        let links = self.type_node_links.get(node);
+    pub(crate) fn check_computed_property_name(&mut self, node: P<Node>) -> Ptr<'c, TypeIn<'c>> {
+        let links = self.type_node_links.get_in(&self.cx, node);
         if links.resolved_type.get().is_none() {
             links.resolved_type.set(Some(self.circular_constraint_type));
             if is_invalid_computed_property_name(node) {
@@ -2274,7 +2360,7 @@ impl Checker {
     }
 
     // checker.go:27292
-    pub(crate) fn is_no_infer_type(t: P<Type>) -> bool {
+    pub(crate) fn is_no_infer_type(t: Ptr<'c, TypeIn<'c>>) -> bool {
         // A NoInfer<T> type is represented as a substitution type with a TypeFlags.Unknown constraint.
         t.flags().intersects(TypeFlags::Substitution)
             && t.as_substitution_type()
@@ -2286,7 +2372,10 @@ impl Checker {
     }
 
     // checker.go:27297
-    pub(crate) fn get_substitution_intersection(&mut self, t: P<Type>) -> P<Type> {
+    pub(crate) fn get_substitution_intersection(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if Self::is_no_infer_type(t) {
             return t.as_substitution_type().base_type().unwrap();
         }
@@ -2295,7 +2384,11 @@ impl Checker {
     }
 
     // checker.go:27304
-    pub(crate) fn should_defer_index_type(&mut self, t: P<Type>, index_flags: IndexFlags) -> bool {
+    pub(crate) fn should_defer_index_type(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        index_flags: IndexFlags,
+    ) -> bool {
         t.flags().intersects(TypeFlags::InstantiableNonPrimitive)
             || Self::is_generic_tuple_type(t)
             || self.is_generic_mapped_type(t) && self.get_name_type_from_mapped_type(t).is_some()
@@ -2308,7 +2401,10 @@ impl Checker {
     }
 
     // checker.go:27312
-    pub(crate) fn get_mapped_type_name_type_kind(&mut self, t: P<Type>) -> MappedTypeNameTypeKind {
+    pub(crate) fn get_mapped_type_name_type_kind(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> MappedTypeNameTypeKind {
         let Some(name_type) = self.get_name_type_from_mapped_type(t) else {
             return MappedTypeNameTypeKind::None;
         };
@@ -2320,7 +2416,11 @@ impl Checker {
     }
 
     // checker.go:27323
-    fn get_index_type_for_generic_type(&mut self, t: P<Type>, index_flags: IndexFlags) -> P<Type> {
+    fn get_index_type_for_generic_type(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+        index_flags: IndexFlags,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let key = CachedTypeKey {
             kind: if_else(
                 index_flags.intersects(IndexFlags::StringsOnly),
@@ -2345,16 +2445,16 @@ impl Checker {
     // checker.go:27341
     pub(crate) fn get_index_type_for_mapped_type(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         index_flags: IndexFlags,
-    ) -> P<Type> {
-        fn add_member_for_key_type(
-            c: &mut Checker,
-            key_types: &mut Vec<P<Type>>,
-            t: P<Type>,
-            name_type: Option<P<Type>>,
-            type_parameter: P<Type>,
-            key_type: P<Type>,
+    ) -> Ptr<'c, TypeIn<'c>> {
+        fn add_member_for_key_type<'c>(
+            c: &mut CheckerIn<'c>,
+            key_types: &mut Vec<Ptr<'c, TypeIn<'c>>>,
+            t: Ptr<'c, TypeIn<'c>>,
+            name_type: Option<Ptr<'c, TypeIn<'c>>>,
+            type_parameter: Ptr<'c, TypeIn<'c>>,
+            key_type: Ptr<'c, TypeIn<'c>>,
         ) {
             let mut prop_name_type = key_type;
             if let Some(name_type) = name_type {
@@ -2381,7 +2481,7 @@ impl Checker {
             // no mapping and no filtering required, just quickly bail to returning the constraint in the common case
             return constraint_type;
         }
-        let mut key_types: Vec<P<Type>> = Vec::new();
+        let mut key_types: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
         // Calling getApparentType on the `T` of a `keyof T` in the constraint type of a generic mapped type can
         // trigger a circularity. For example, `T extends { [P in keyof T & string as Captitalize<P>]: any }` is
         // a circular definition. For this reason, we only eagerly manifest the keys if the constraint is non-generic.
@@ -2443,27 +2543,27 @@ impl Checker {
     // checker.go:27393
     pub(crate) fn get_indexed_access_type(
         &mut self,
-        object_type: P<Type>,
-        index_type: P<Type>,
-    ) -> P<Type> {
+        object_type: Ptr<'c, TypeIn<'c>>,
+        index_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         self.get_indexed_access_type_ex(
             object_type,
             index_type,
             AccessFlags::None,
             None,
-            AliasArg::None,
+            AliasArgIn::None,
         )
     }
 
     // checker.go:27397
     pub(crate) fn get_indexed_access_type_ex(
         &mut self,
-        object_type: P<Type>,
-        index_type: P<Type>,
+        object_type: Ptr<'c, TypeIn<'c>>,
+        index_type: Ptr<'c, TypeIn<'c>>,
         access_flags: AccessFlags,
         access_node: Option<P<Node>>,
-        alias: AliasArg<'_>,
-    ) -> P<Type> {
+        alias: AliasArgIn<'c, '_>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let result = self.get_indexed_access_type_or_undefined(
             object_type,
             index_type,
@@ -2488,15 +2588,15 @@ impl Checker {
     )]
     pub fn get_indexed_access_type_or_undefined(
         &mut self,
-        object_type: P<Type>,
-        index_type: P<Type>,
+        object_type: Ptr<'c, TypeIn<'c>>,
+        index_type: Ptr<'c, TypeIn<'c>>,
         access_flags: AccessFlags,
         access_node: Option<P<Node>>,
-        alias: AliasArg<'_>,
-    ) -> Option<P<Type>> {
+        alias: AliasArgIn<'c, '_>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if self.census_on() {
             let span = self.census_begin(crate::workcensus::Cat::IndexedAccess, || {
-                crate::workcensus::CKey::None
+                crate::workcensus::CKeyIn::None
             });
             let r = self.get_indexed_access_type_or_undefined_inner(
                 object_type,
@@ -2513,7 +2613,7 @@ impl Checker {
             };
             let literal_index =
                 index_type.flags().intersects(TypeFlags::StringOrNumberLiteralOrUnique) as u64;
-            let key = crate::workcensus::CKey::Bucket(crate::workcensus::bucket(n));
+            let key = crate::workcensus::CKeyIn::Bucket(crate::workcensus::bucket(n));
             self.census.as_mut().unwrap().record(
                 crate::workcensus::Cat::IndexedAccess,
                 key,
@@ -2554,10 +2654,10 @@ impl Checker {
     /// computes every hit again and panics on a different answer.
     fn get_indexed_access_type_by_union_memoized(
         &mut self,
-        object_type: P<Type>,
-        index_type: P<Type>,
+        object_type: Ptr<'c, TypeIn<'c>>,
+        index_type: Ptr<'c, TypeIn<'c>>,
         access_flags: AccessFlags,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let mode = crate::unioncache::indexed_access_memo_mode();
         if mode == crate::unioncache::UnionCacheMode::Off {
             return self.get_indexed_access_type_or_undefined_inner(
@@ -2565,7 +2665,7 @@ impl Checker {
                 index_type,
                 access_flags,
                 None,
-                AliasArg::None,
+                AliasArgIn::None,
             );
         }
         let key = (object_type, index_type, access_flags.bits());
@@ -2576,7 +2676,7 @@ impl Checker {
                     index_type,
                     access_flags,
                     None,
-                    AliasArg::None,
+                    AliasArgIn::None,
                 );
                 assert!(
                     fresh == cached,
@@ -2600,7 +2700,7 @@ impl Checker {
             index_type,
             access_flags,
             None,
-            AliasArg::None,
+            AliasArgIn::None,
         );
         let created = type_count != self.type_count
             && !(self.type_count == type_count + 1
@@ -2623,9 +2723,9 @@ impl Checker {
     /// members nor counts the element instantiation.
     pub(crate) fn try_fast_tuple_indexed_access(
         &mut self,
-        object_type: P<Type>,
-        index_type: P<Type>,
-    ) -> Option<P<Type>> {
+        object_type: Ptr<'c, TypeIn<'c>>,
+        index_type: Ptr<'c, TypeIn<'c>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if index_type.flags().intersects(TypeFlags::NumberLiteral) {
             let Some(LiteralValue::Number(value)) = index_type.as_literal_type().value() else {
                 return None;
@@ -2662,12 +2762,12 @@ impl Checker {
 
     fn get_indexed_access_type_or_undefined_inner(
         &mut self,
-        object_type: P<Type>,
-        index_type: P<Type>,
+        object_type: Ptr<'c, TypeIn<'c>>,
+        index_type: Ptr<'c, TypeIn<'c>>,
         access_flags: AccessFlags,
         access_node: Option<P<Node>>,
-        alias: AliasArg<'_>,
-    ) -> Option<P<Type>> {
+        alias: AliasArgIn<'c, '_>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let mut index_type = index_type;
         let mut access_flags = access_flags;
         if object_type == self.wildcard_type || index_type == self.wildcard_type {
@@ -2732,7 +2832,7 @@ impl Checker {
         if index_type.flags().intersects(TypeFlags::Union)
             && !index_type.flags().intersects(TypeFlags::Boolean)
         {
-            let mut prop_types: Vec<P<Type>> = Vec::new();
+            let mut prop_types: Vec<Ptr<'c, TypeIn<'c>>> = Vec::new();
             let mut was_missing_prop = false;
             for &t in index_type.types() {
                 let prop_type = self.get_property_type_for_index_type(
@@ -2783,13 +2883,13 @@ impl Checker {
     // checker.go:27471
     fn get_property_type_for_index_type(
         &mut self,
-        original_object_type: P<Type>,
-        object_type: P<Type>,
-        index_type: P<Type>,
-        full_index_type: P<Type>,
+        original_object_type: Ptr<'c, TypeIn<'c>>,
+        object_type: Ptr<'c, TypeIn<'c>>,
+        index_type: Ptr<'c, TypeIn<'c>>,
+        full_index_type: Ptr<'c, TypeIn<'c>>,
         access_node: Option<P<Node>>,
         access_flags: AccessFlags,
-    ) -> Option<P<Type>> {
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let mut access_expression: Option<P<Node>> = None;
         if let Some(access_node) = access_node
             && is_element_access_expression(access_node)
@@ -2856,7 +2956,7 @@ impl Checker {
                     }
                     if access_flags.intersects(AccessFlags::CacheSymbol) {
                         self.symbol_node_links
-                            .get(access_node.unwrap())
+                            .get_in(&self.cx, access_node.unwrap())
                             .resolved_symbol
                             .set(Some(prop));
                     }
@@ -3046,7 +3146,7 @@ impl Checker {
                         ));
                         return Some(self.undefined_type);
                     } else if index_type.flags().intersects(TypeFlags::Number | TypeFlags::String) {
-                        let mut types: Vec<P<Type>> = object_type
+                        let mut types: Vec<Ptr<'c, TypeIn<'c>>> = object_type
                             .as_structured_type()
                             .properties()
                             .iter()
@@ -3227,7 +3327,7 @@ impl Checker {
     pub(crate) fn type_has_static_property(
         &mut self,
         prop_name: &str,
-        containing_type: P<Type>,
+        containing_type: Ptr<'c, TypeIn<'c>>,
     ) -> bool {
         if let Some(symbol) = containing_type.symbol() {
             let t = self.get_type_of_symbol(symbol);
@@ -3241,7 +3341,7 @@ impl Checker {
     pub(crate) fn get_suggestion_for_nonexistent_property(
         &mut self,
         name: &str,
-        containing_type: P<Type>,
+        containing_type: Ptr<'c, TypeIn<'c>>,
     ) -> String {
         let props = self.get_properties_of_type(containing_type);
         let symbol = self.get_spelling_suggestion_for_name(name, props, SymbolFlags::Value);
@@ -3254,15 +3354,15 @@ impl Checker {
     // checker.go:27701
     fn get_suggestion_for_nonexistent_index_signature(
         &mut self,
-        object_type: P<Type>,
+        object_type: Ptr<'c, TypeIn<'c>>,
         expr: P<Node>,
-        keyed_type: P<Type>,
+        keyed_type: Ptr<'c, TypeIn<'c>>,
     ) -> String {
         // check if object type has setter or getter
-        fn has_prop(
-            c: &mut Checker,
-            object_type: P<Type>,
-            keyed_type: P<Type>,
+        fn has_prop<'c>(
+            c: &mut CheckerIn<'c>,
+            object_type: Ptr<'c, TypeIn<'c>>,
+            keyed_type: Ptr<'c, TypeIn<'c>>,
             name: &str,
         ) -> bool {
             let prop = c.get_property_of_object_type(object_type, name);
@@ -3293,9 +3393,9 @@ impl Checker {
     // checker.go:27722
     pub(crate) fn get_suggested_type_for_nonexistent_string_literal_type(
         &mut self,
-        source: P<Type>,
-        target: P<Type>,
-    ) -> Option<P<Type>> {
+        source: Ptr<'c, TypeIn<'c>>,
+        target: Ptr<'c, TypeIn<'c>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let candidates = target
             .types()
             .iter()
@@ -3323,12 +3423,12 @@ fn get_index_node_for_access_expression(access_node: P<Node>) -> Option<P<Node>>
     }
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:27739
     fn error_if_writing_to_readonly_index(
         &mut self,
-        index_info: Option<P<IndexInfo>>,
-        object_type: P<Type>,
+        index_info: Option<Ptr<'c, IndexInfoIn<'c>>>,
+        object_type: Ptr<'c, TypeIn<'c>>,
         access_expression: Option<P<Node>>,
     ) {
         if let (Some(index_info), Some(access_expression)) = (index_info, access_expression)
@@ -3465,9 +3565,9 @@ impl Checker {
 
     // checker.go:27825
     pub(crate) fn get_property_name_from_index(
-        index_type: P<Type>,
+        index_type: Ptr<'c, TypeIn<'c>>,
         access_node: Option<P<Node>>,
-    ) -> std::borrow::Cow<'static, str> {
+    ) -> std::borrow::Cow<'c, str> {
         if is_type_usable_as_property_name(index_type) {
             return get_property_name_from_type(index_type);
         }
@@ -3478,7 +3578,10 @@ impl Checker {
     }
 
     // checker.go:27835
-    pub(crate) fn is_string_index_signature_only_type_worker(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_string_index_signature_only_type_worker(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> bool {
         t.flags().intersects(TypeFlags::Object)
             && !self.is_generic_mapped_type(t)
             && !self.has_properties_of_structured_type(t)
@@ -3494,8 +3597,8 @@ impl Checker {
     // checker.go:27840
     fn should_defer_indexed_access_type(
         &mut self,
-        object_type: P<Type>,
-        index_type: P<Type>,
+        object_type: Ptr<'c, TypeIn<'c>>,
+        index_type: Ptr<'c, TypeIn<'c>>,
         access_node: Option<P<Node>>,
     ) -> bool {
         if self.is_generic_index_type(index_type) {
@@ -3521,7 +3624,11 @@ impl Checker {
 }
 
 // checker.go:27851
-fn index_type_less_than(c: &mut Checker, index_type: P<Type>, limit: usize) -> bool {
+fn index_type_less_than<'c>(
+    c: &mut CheckerIn<'c>,
+    index_type: Ptr<'c, TypeIn<'c>>,
+    limit: usize,
+) -> bool {
     every_type(c, index_type, |_, t| {
         if t.flags().intersects(TypeFlags::StringOrNumberLiteral) {
             let prop_name = get_property_name_from_type(t);
@@ -3534,9 +3641,9 @@ fn index_type_less_than(c: &mut Checker, index_type: P<Type>, limit: usize) -> b
     })
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:27864
-    pub(crate) fn get_no_infer_type(&mut self, t: P<Type>) -> P<Type> {
+    pub(crate) fn get_no_infer_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> Ptr<'c, TypeIn<'c>> {
         if self.is_no_infer_target_type(t) {
             let unknown_type = self.unknown_type;
             return self.get_or_create_substitution_type(t, unknown_type);
@@ -3545,7 +3652,7 @@ impl Checker {
     }
 
     // checker.go:27871
-    fn is_no_infer_target_type(&mut self, t: P<Type>) -> bool {
+    fn is_no_infer_target_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         // This is effectively a more conservative and predictable form of couldContainTypeVariables. We want to
         // preserve NoInfer<T> only for types that could contain type variables, but we don't want to exhaustively
         // examine all object type members.
@@ -3565,9 +3672,9 @@ impl Checker {
     // checker.go:27881
     pub(crate) fn get_substitution_type(
         &mut self,
-        base_type: P<Type>,
-        constraint: P<Type>,
-    ) -> P<Type> {
+        base_type: Ptr<'c, TypeIn<'c>>,
+        constraint: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if constraint.flags().intersects(TypeFlags::AnyOrUnknown)
             || constraint == base_type
             || base_type.flags().intersects(TypeFlags::Any)
@@ -3580,9 +3687,9 @@ impl Checker {
     // checker.go:27888
     fn get_or_create_substitution_type(
         &mut self,
-        base_type: P<Type>,
-        constraint: P<Type>,
-    ) -> P<Type> {
+        base_type: Ptr<'c, TypeIn<'c>>,
+        constraint: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let key = SubstitutionTypeKey { base_id: base_type.id, constraint_id: constraint.id };
         if let Some(cached) = self.substitution_types.get(&key).copied() {
             return cached;
@@ -3593,7 +3700,10 @@ impl Checker {
     }
 
     // checker.go:27898
-    pub(crate) fn get_base_constraint_or_type(&mut self, t: P<Type>) -> P<Type> {
+    pub(crate) fn get_base_constraint_or_type(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         let constraint = self.get_base_constraint_of_type(t);
         if let Some(constraint) = constraint {
             return constraint;
@@ -3602,7 +3712,10 @@ impl Checker {
     }
 
     // checker.go:27906
-    pub fn get_base_constraint_of_type(&mut self, t: P<Type>) -> Option<P<Type>> {
+    pub fn get_base_constraint_of_type(
+        &mut self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         if t.flags().intersects(
             TypeFlags::InstantiableNonPrimitive
                 | TypeFlags::UnionOrIntersection
@@ -3611,7 +3724,7 @@ impl Checker {
                 | TypeFlags::Index,
         ) || Self::is_generic_tuple_type(t)
         {
-            let constraint = self.get_resolved_base_constraint(t, BaseConstraintStack::default());
+            let constraint = self.get_resolved_base_constraint(t, BaseConstraintStackIn::default());
             if constraint != self.no_constraint_type && constraint != self.circular_constraint_type
             {
                 return Some(constraint);
@@ -3624,9 +3737,9 @@ impl Checker {
     // checker.go:27917
     pub(crate) fn get_resolved_base_constraint(
         &mut self,
-        t: P<Type>,
-        stack: BaseConstraintStack<'_>,
-    ) -> P<Type> {
+        t: Ptr<'c, TypeIn<'c>>,
+        stack: BaseConstraintStackIn<'c, '_>,
+    ) -> Ptr<'c, TypeIn<'c>> {
         if t.try_as_constrained_type().is_none() && t.try_as_structured_type().is_none() {
             return t;
         }
@@ -3634,12 +3747,12 @@ impl Checker {
             return resolved;
         }
         if !self.push_type_resolution(
-            TypeSystemEntity::Type(t),
+            TypeSystemEntityIn::Type(t),
             TypeSystemPropertyName::ResolvedBaseConstraint,
         ) {
             return self.circular_constraint_type;
         }
-        let mut constraint: Option<P<Type>> = None;
+        let mut constraint: Option<Ptr<'c, TypeIn<'c>>> = None;
         // We always explore at least 10 levels of nested constraints. Thereafter, we continue to explore
         // up to 50 levels of nested constraints provided there are no "deeply nested" types on the stack
         // (i.e. no types for which five instantiations have been recorded on the stack). If we reach 50
@@ -3652,7 +3765,7 @@ impl Checker {
             let frame = (identity, stack);
             constraint = self.compute_base_constraint(
                 simplified,
-                BaseConstraintStack { len: stack.len + 1, top: Some(&frame) },
+                BaseConstraintStackIn { len: stack.len + 1, top: Some(&frame) },
             );
         }
         if !self.pop_type_resolution() {
@@ -3694,7 +3807,10 @@ impl Checker {
     /// Go `t.AsConstrainedType().resolvedBaseConstraint` (structured types keep it in
     /// `structured_type_base_constraints`).
     #[inline]
-    pub(crate) fn resolved_base_constraint_of(&self, t: P<Type>) -> Option<P<Type>> {
+    pub(crate) fn resolved_base_constraint_of(
+        &self,
+        t: Ptr<'c, TypeIn<'c>>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         match t.try_as_constrained_type() {
             Some(constrained) => constrained.resolved_base_constraint.get(),
             None => self.structured_type_base_constraints.get(&t).copied(),
@@ -3704,9 +3820,9 @@ impl Checker {
     // checker.go:27960
     fn compute_base_constraint(
         &mut self,
-        t: P<Type>,
-        stack: BaseConstraintStack<'_>,
-    ) -> Option<P<Type>> {
+        t: Ptr<'c, TypeIn<'c>>,
+        stack: BaseConstraintStackIn<'c, '_>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let flags = t.flags();
         if flags.intersects(TypeFlags::TypeParameter) {
             let constraint = self.get_constraint_from_type_parameter(t);
@@ -3716,7 +3832,7 @@ impl Checker {
             return self.get_next_base_constraint(constraint, stack);
         } else if flags.intersects(TypeFlags::UnionOrIntersection) {
             let types = t.types();
-            let mut constraints: Vec<P<Type>> = Vec::with_capacity(types.len());
+            let mut constraints: Vec<Ptr<'c, TypeIn<'c>>> = Vec::with_capacity(types.len());
             let mut different = false;
             for &s in types {
                 let constraint = self.get_next_base_constraint(Some(s), stack);
@@ -3753,7 +3869,7 @@ impl Checker {
             return Some(self.string_number_symbol_type);
         } else if flags.intersects(TypeFlags::TemplateLiteral) {
             let types = t.types();
-            let mut constraints: Vec<P<Type>> = Vec::with_capacity(types.len());
+            let mut constraints: Vec<Ptr<'c, TypeIn<'c>>> = Vec::with_capacity(types.len());
             for &s in types {
                 let constraint = self.get_next_base_constraint(Some(s), stack);
                 if let Some(constraint) = constraint {
@@ -3797,7 +3913,7 @@ impl Checker {
                 base_index_type,
                 ia.access_flags.get(),
                 None,
-                AliasArg::None,
+                AliasArgIn::None,
             );
             return self.get_next_base_constraint(indexed, stack);
         } else if flags.intersects(TypeFlags::Conditional) {
@@ -3816,7 +3932,8 @@ impl Checker {
             // non-variadic tuple types as we want to avoid further (possibly unbounded) recursion.
             let element_types = self.get_element_types(t);
             let element_infos = t.target_tuple_type().element_infos();
-            let mut new_elements: Vec<P<Type>> = Vec::with_capacity(element_types.len());
+            let mut new_elements: Vec<Ptr<'c, TypeIn<'c>>> =
+                Vec::with_capacity(element_types.len());
             for (i, &v) in element_types.iter().enumerate() {
                 let mut new_element = v;
                 if v.flags().intersects(TypeFlags::TypeParameter)
@@ -3827,7 +3944,7 @@ impl Checker {
                         && constraint != v
                         && every_type(self, constraint, |c, n| {
                             c.is_array_or_tuple_type(n)
-                                && !checker::Checker::is_generic_tuple_type(n)
+                                && !checker::CheckerIn::is_generic_tuple_type(n)
                         })
                     {
                         new_element = constraint;
@@ -3848,9 +3965,9 @@ impl Checker {
     // checker.go:28063
     fn get_next_base_constraint(
         &mut self,
-        t: Option<P<Type>>,
-        stack: BaseConstraintStack<'_>,
-    ) -> Option<P<Type>> {
+        t: Option<Ptr<'c, TypeIn<'c>>>,
+        stack: BaseConstraintStackIn<'c, '_>,
+    ) -> Option<Ptr<'c, TypeIn<'c>>> {
         let t = t?;
         let constraint = self.get_resolved_base_constraint(t, stack);
         if constraint == self.no_constraint_type || constraint == self.circular_constraint_type {
@@ -3865,7 +3982,7 @@ impl Checker {
     /// tsrs: the constituents' flags are tested in the loop, so only nested unions and intersections recurse
     /// (0.9G calls on the 38k-file codebase, most of them for constituents of large unions).
     #[inline]
-    pub(crate) fn maybe_type_of_kind(&mut self, t: P<Type>, kind: TypeFlags) -> bool {
+    pub(crate) fn maybe_type_of_kind(&mut self, t: Ptr<'c, TypeIn<'c>>, kind: TypeFlags) -> bool {
         // A union of primitives has no constituent of these kinds (`NotPrimitiveUnion` in getUnionType); `kind` is
         // nearly always a constant, so this test folds away for the other kinds.
         const NOT_IN_PRIMITIVE_UNION: TypeFlags = TypeFlags::Any
@@ -3898,7 +4015,7 @@ impl Checker {
     /// `maybe_type_of_kind` of a large union walks all of them for every kind asked, and they never change. Kept
     /// for 8 or more constituents only.
     #[inline(never)]
-    fn constituent_flags(&mut self, t: P<Type>) -> TypeFlags {
+    fn constituent_flags(&mut self, t: Ptr<'c, TypeIn<'c>>) -> TypeFlags {
         let large = t.types().len() >= 8;
         if large && let Some(&flags) = self.constituent_flags.get(&t) {
             return flags;
@@ -3919,7 +4036,7 @@ impl Checker {
     // checker.go:28090
     pub(crate) fn maybe_type_of_kind_considering_base_constraint(
         &mut self,
-        t: P<Type>,
+        t: Ptr<'c, TypeIn<'c>>,
         kind: TypeFlags,
     ) -> bool {
         if self.maybe_type_of_kind(t, kind) {
@@ -3932,7 +4049,7 @@ impl Checker {
     // checker.go:28098
     pub(crate) fn all_types_assignable_to_kind(
         &mut self,
-        source: P<Type>,
+        source: Ptr<'c, TypeIn<'c>>,
         kind: TypeFlags,
     ) -> bool {
         self.all_types_assignable_to_kind_ex(source, kind, false)
@@ -3941,7 +4058,7 @@ impl Checker {
     // checker.go:28102
     pub(crate) fn all_types_assignable_to_kind_ex(
         &mut self,
-        source: P<Type>,
+        source: Ptr<'c, TypeIn<'c>>,
         kind: TypeFlags,
         strict: bool,
     ) -> bool {
@@ -3955,14 +4072,18 @@ impl Checker {
     }
 
     // checker.go:28111
-    pub(crate) fn is_type_assignable_to_kind(&mut self, source: P<Type>, kind: TypeFlags) -> bool {
+    pub(crate) fn is_type_assignable_to_kind(
+        &mut self,
+        source: Ptr<'c, TypeIn<'c>>,
+        kind: TypeFlags,
+    ) -> bool {
         self.is_type_assignable_to_kind_ex(source, kind, false)
     }
 
     // checker.go:28115
     pub(crate) fn is_type_assignable_to_kind_ex(
         &mut self,
-        source: P<Type>,
+        source: Ptr<'c, TypeIn<'c>>,
         kind: TypeFlags,
         strict: bool,
     ) -> bool {
@@ -4000,7 +4121,7 @@ impl Checker {
 }
 
 // checker.go:28134
-pub(crate) fn is_const_enum_object_type(t: P<Type>) -> bool {
+pub(crate) fn is_const_enum_object_type<'c>(t: Ptr<'c, TypeIn<'c>>) -> bool {
     t.object_flags().intersects(ObjectFlags::Anonymous)
         && t.symbol().is_some_and(is_const_enum_symbol)
 }
@@ -4010,13 +4131,17 @@ pub(crate) fn is_const_enum_symbol(symbol: P<Symbol>) -> bool {
     symbol.flags().intersects(SymbolFlags::ConstEnum)
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:28142
     pub(crate) fn compare_properties(
         &mut self,
         source_prop: P<Symbol>,
         target_prop: P<Symbol>,
-        mut compare_types: impl FnMut(&mut Checker, P<Type>, P<Type>) -> Ternary,
+        mut compare_types: impl FnMut(
+            &mut CheckerIn<'c>,
+            Ptr<'c, TypeIn<'c>>,
+            Ptr<'c, TypeIn<'c>>,
+        ) -> Ternary,
     ) -> Ternary {
         // Two members are considered identical when
         // - they are public properties with identical names, optionality, and types,
@@ -4050,14 +4175,14 @@ impl Checker {
 }
 
 // checker.go:28169
-pub(crate) fn compare_types_equal(s: P<Type>, t: P<Type>) -> Ternary {
+pub(crate) fn compare_types_equal<'c>(s: Ptr<'c, TypeIn<'c>>, t: Ptr<'c, TypeIn<'c>>) -> Ternary {
     if s == t {
         return Ternary::TRUE;
     }
     Ternary::FALSE
 }
 
-impl Checker {
+impl CheckerIn<'_> {
     // checker.go:28176
     pub(crate) fn mark_property_as_referenced(
         &mut self,
@@ -4090,7 +4215,7 @@ impl Checker {
         }
         let mut target = prop;
         if prop.check_flags().intersects(CheckFlags::Instantiated) {
-            target = self.value_symbol_links.get(prop).target().unwrap();
+            target = self.value_symbol_links.get_in(&self.cx, prop).target().unwrap();
         }
         self.symbol_reference_links.add_reference_kinds(target, SymbolFlags::All);
     }
@@ -4108,21 +4233,21 @@ pub(crate) fn is_rest_parameter(param: P<Node>) -> bool {
 }
 
 // checker.go:28266
-pub(crate) fn get_name_from_index_info(info: P<IndexInfo>) -> String {
+pub(crate) fn get_name_from_index_info<'c>(info: Ptr<'c, IndexInfoIn<'c>>) -> String {
     if let Some(declaration) = info.declaration() {
         return tsrs_scanner::declaration_name_to_string(declaration.parameters()[0].name());
     }
     "x".to_string()
 }
 
-impl Checker {
+impl<'c> CheckerIn<'c> {
     // checker.go:28273
     #[expect(
         clippy::inline_always,
         reason = "measured: plain #[inline] leaves one hot call out of line (notes/perf-checker-inline-cold.md)"
     )]
     #[inline(always)]
-    pub(crate) fn is_unknown_like_union_type(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_unknown_like_union_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         if !self.strict_null_checks || !t.flags().intersects(TypeFlags::Union) {
             return false;
         }
@@ -4136,7 +4261,7 @@ impl Checker {
     /// Computes the memoized answer once; repeated relation checks take the inline flag-only path above.
     #[cold]
     #[inline(never)]
-    fn compute_is_unknown_like_union_type(&mut self, t: P<Type>) -> bool {
+    fn compute_is_unknown_like_union_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         debug_assert!(self.strict_null_checks && t.flags().intersects(TypeFlags::Union));
         debug_assert!(!t.object_flags_lazy().intersects(ObjectFlags::IsUnknownLikeUnionComputed));
         t.object_flags.set(t.object_flags_lazy() | ObjectFlags::IsUnknownLikeUnionComputed);
@@ -4155,7 +4280,7 @@ impl Checker {
     // comparable. Specifically, that means (a) the union doesn't contain literals from different enum
     // types, and (b) the union doesn't contain both enum literals and string or number literals.
     // checker.go:28290
-    pub(crate) fn is_uniform_union_type(&mut self, t: P<Type>) -> bool {
+    pub(crate) fn is_uniform_union_type(&mut self, t: Ptr<'c, TypeIn<'c>>) -> bool {
         if t.object_flags().intersects(ObjectFlags::PrimitiveUnion) {
             if !t.object_flags_lazy().intersects(ObjectFlags::IsUniformEnumComputed) {
                 let uniform = self.compute_is_uniform_union_type(t.types());

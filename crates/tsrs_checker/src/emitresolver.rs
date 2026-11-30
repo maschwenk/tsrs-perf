@@ -10,15 +10,15 @@ use tsrs_ast::*;
 //   type EmitResolver (emitresolver.go:34)
 
 // emitresolver.go:45
-pub(crate) fn new_emit_resolver(
-    checker: &Checker,
+pub(crate) fn new_emit_resolver<'c>(
+    checker: &CheckerIn<'c>,
     emit_context: P<EmitContext>,
-) -> P<EmitResolver> {
+) -> Ptr<'c, EmitResolverIn<'c>> {
     // Go also wires `isValueAliasDeclaration` / `aliasMarkingVisitor` (method values of the `...Worker` methods, which
     // Rust calls directly) and `checkerMu` (dropped: the caller serializes checker access, see nodebuilder_types.rs).
-    P::new_in(
+    Ptr::new_in(
         emit_context.factory.is_scratch(),
-        EmitResolver {
+        EmitResolverIn {
             reference_resolver: std::cell::OnceCell::new(),
             emit_context,
             request_node_builder: std::cell::OnceCell::new(),
@@ -27,12 +27,12 @@ pub(crate) fn new_emit_resolver(
     )
 }
 
-impl EmitResolver {
+impl<'c> EmitResolverIn<'c> {
     pub fn emit_context(&self) -> P<EmitContext> {
         self.emit_context
     }
 
-    fn node_builder(&self, c: &Checker) -> P<NodeBuilder> {
+    fn node_builder(&self, c: &CheckerIn<'c>) -> Ptr<'c, NodeBuilderIn<'c>> {
         // Declaration transforms consume the printed nodes, with no reverse identifier lookup.
         *self.request_node_builder.get_or_init(|| {
             crate::nodebuilder::new_node_builder_with_symbol_map(c, self.emit_context, None)
@@ -44,7 +44,11 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn get_jsx_factory_entity(&self, c: &mut Checker, location: P<Node>) -> Option<P<Node>> {
+    pub fn get_jsx_factory_entity(
+        &self,
+        c: &mut CheckerIn<'c>,
+        location: P<Node>,
+    ) -> Option<P<Node>> {
         c.get_jsx_factory_entity(Some(location))
     }
 
@@ -55,14 +59,14 @@ impl EmitResolver {
     )]
     pub fn get_jsx_fragment_factory_entity(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         location: P<Node>,
     ) -> Option<P<Node>> {
         c.get_jsx_fragment_factory_entity(Some(location))
     }
 
     // emitresolver.go:65
-    pub fn is_optional_parameter_exported(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_optional_parameter_exported(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> bool {
         self.is_optional_parameter(c, node)
     }
 
@@ -71,7 +75,7 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn is_late_bound(&self, c: &mut Checker, node: Option<P<Node>>) -> bool {
+    pub fn is_late_bound(&self, c: &mut CheckerIn<'c>, node: Option<P<Node>>) -> bool {
         // TODO: Require an emitContext to construct an EmitResolver, remove all emitContext arguments
         // node = r.emitContext.ParseNode(node)
         let Some(node) = node else {
@@ -91,7 +95,7 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn get_enum_member_value(&self, c: &mut Checker, node: P<Node>) -> evaluator::Result {
+    pub fn get_enum_member_value(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> evaluator::Result {
         // node = r.emitContext.ParseNode(node)
         if !ast::is_parse_tree_node(node) {
             return evaluator::new_result(None, false, false, false);
@@ -101,17 +105,17 @@ impl EmitResolver {
         if !c.enum_member_links.has(node) {
             return evaluator::new_result(None, false, false, false);
         }
-        c.enum_member_links.get(node).value.get()
+        c.enum_member_links.get_in(&c.cx, node).value.get()
     }
 
     // emitresolver.go:104
-    pub fn is_declaration_visible_exported(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_declaration_visible_exported(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> bool {
         // Only lock on external API func to prevent deadlocks
         self.is_declaration_visible(c, Some(node))
     }
 
     // emitresolver.go:111
-    fn is_declaration_visible(&self, c: &mut Checker, node: Option<P<Node>>) -> bool {
+    fn is_declaration_visible(&self, c: &mut CheckerIn<'c>, node: Option<P<Node>>) -> bool {
         // node = r.emitContext.ParseNode(node)
         let Some(node) = node else {
             return false;
@@ -120,7 +124,7 @@ impl EmitResolver {
             return false;
         }
 
-        let links = self.links.declaration_links.get(node);
+        let links = self.links.declaration_links.get_in(&c.cx, node);
         if links.is_visible.get() == Tristate::Unknown {
             if self.determine_if_declaration_is_visible(c, node) {
                 links.is_visible.set(Tristate::True);
@@ -132,7 +136,7 @@ impl EmitResolver {
     }
 
     // emitresolver.go:131
-    fn determine_if_declaration_is_visible(&self, c: &mut Checker, node: P<Node>) -> bool {
+    fn determine_if_declaration_is_visible(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> bool {
         match node.kind() {
             Kind::JSDocCallbackTag
             // | Kind::JSDocEnumTag // !!! TODO: JSDoc @enum support?
@@ -228,11 +232,15 @@ impl EmitResolver {
     }
 
     // emitresolver.go:236
-    pub fn precalculate_declaration_emit_visibility(&self, c: &mut Checker, file: P<SourceFile>) {
-        if self.links.declaration_file_links.get(file.as_node()).aliases_marked.get() {
+    pub fn precalculate_declaration_emit_visibility(
+        &self,
+        c: &mut CheckerIn<'c>,
+        file: P<SourceFile>,
+    ) {
+        if self.links.declaration_file_links.get_in(&c.cx, file.as_node()).aliases_marked.get() {
             return;
         }
-        self.links.declaration_file_links.get(file.as_node()).aliases_marked.set(true);
+        self.links.declaration_file_links.get_in(&c.cx, file.as_node()).aliases_marked.set(true);
         // TODO: Does this even *have* to be an upfront walk? If it's not possible for a
         // import a = a.b.c statement to chain into exposing a statement in a sibling scope,
         // it could at least be pushed into scope entry -  then it wouldn't need to be recursive.
@@ -259,9 +267,9 @@ fn is_common_js_module_exports(node: P<Node>) -> bool {
     false
 }
 
-impl EmitResolver {
+impl<'c> EmitResolverIn<'c> {
     // emitresolver.go:260
-    fn alias_marking_visitor_worker(&self, c: &mut Checker, node: P<Node>) -> bool {
+    fn alias_marking_visitor_worker(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> bool {
         match node.kind() {
             Kind::BinaryExpression => {
                 if is_common_js_module_exports(node)
@@ -286,7 +294,7 @@ impl EmitResolver {
     // Sets the isVisible link on statements the Identifier or ExportName node points at
     // Follows chains of import d = a.b.c
     // emitresolver.go:278
-    fn mark_linked_aliases(&self, c: &mut Checker, node: P<Node>) {
+    fn mark_linked_aliases(&self, c: &mut CheckerIn<'c>, node: P<Node>) {
         let mut export_symbol: Option<P<Symbol>> = None;
         if node.kind() != Kind::StringLiteral
             && node
@@ -323,7 +331,11 @@ impl EmitResolver {
 
             let mut next_symbol: Option<P<Symbol>> = None;
             for &declaration in symbol.declarations() {
-                self.links.declaration_links.get(declaration).is_visible.set(Tristate::True);
+                self.links
+                    .declaration_links
+                    .get_in(&c.cx, declaration)
+                    .is_visible
+                    .set(Tristate::True);
 
                 if ast::is_internal_module_import_equals_declaration(declaration) {
                     // Add the referenced top container visible
@@ -381,11 +393,11 @@ pub(crate) fn get_meaning_of_entity_name_reference(entity_name: P<Node>) -> Symb
     SymbolFlags::Type
 }
 
-impl EmitResolver {
+impl<'c> EmitResolverIn<'c> {
     // emitresolver.go:334
     pub fn is_entity_name_visible_exported(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         entity_name: P<Node>,
         enclosing_declaration: Option<P<Node>>,
     ) -> SymbolAccessibilityResult {
@@ -395,7 +407,7 @@ impl EmitResolver {
     // emitresolver.go:340
     pub(crate) fn is_entity_name_visible(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         entity_name: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         should_compute_alias_to_make_visible: bool,
@@ -432,7 +444,7 @@ impl EmitResolver {
 
         if symbol.is_none() && ast::is_this_identifier(first_identifier) {
             let this_container =
-                checker::Checker::get_this_container(first_identifier, false, false).unwrap();
+                checker::CheckerIn::get_this_container(first_identifier, false, false).unwrap();
             let sym = c.get_symbol_of_declaration(this_container);
             if c.symbol_is_visible(sym, enclosing_declaration, meaning, true) {
                 return SymbolAccessibilityResult {
@@ -467,39 +479,47 @@ impl EmitResolver {
 }
 
 // emitresolver.go:382
-fn noop_add_visible_alias(declaration: P<Node>, aliasing_statement: P<Node>) {
+fn noop_add_visible_alias(
+    _cx: &ExclusiveCx<'_>,
+    declaration: P<Node>,
+    aliasing_statement: P<Node>,
+) {
     let _ = (declaration, aliasing_statement);
 }
 
-impl EmitResolver {
+impl<'c> EmitResolverIn<'c> {
     // emitresolver.go:384
     pub(crate) fn has_visible_declarations(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: P<Symbol>,
         should_compute_alias_to_make_visible: bool,
-    ) -> Option<P<SymbolAccessibilityResult>> {
+    ) -> Option<Ptr<'c, SymbolAccessibilityResult>> {
         // Go collects into a map[NodeId]*Node and returns its values in (random) map order; this keeps
         // first-insertion order, overwriting the value on a repeated key like the map assignment does.
         let mut aliases_to_make_visible_set: Option<Vec<(NodeId, P<Node>)>> = None;
 
         {
-            let mut add_visible_alias: Box<dyn FnMut(P<Node>, P<Node>) + '_> =
+            let mut add_visible_alias: Box<dyn FnMut(&ExclusiveCx<'c>, P<Node>, P<Node>) + '_> =
                 if should_compute_alias_to_make_visible {
                     let aliases_to_make_visible_set = &mut aliases_to_make_visible_set;
-                    Box::new(move |declaration: P<Node>, aliasing_statement: P<Node>| {
-                        self.links
-                            .declaration_links
-                            .get(declaration)
-                            .is_visible
-                            .set(Tristate::True);
-                        let set = aliases_to_make_visible_set.get_or_insert_with(Vec::new);
-                        let id = ast::get_node_id(declaration);
-                        match set.iter_mut().find(|(k, _)| *k == id) {
-                            Some(entry) => entry.1 = aliasing_statement,
-                            None => set.push((id, aliasing_statement)),
-                        }
-                    })
+                    Box::new(
+                        move |cx: &ExclusiveCx<'c>,
+                              declaration: P<Node>,
+                              aliasing_statement: P<Node>| {
+                            self.links
+                                .declaration_links
+                                .get_in(cx, declaration)
+                                .is_visible
+                                .set(Tristate::True);
+                            let set = aliases_to_make_visible_set.get_or_insert_with(Vec::new);
+                            let id = ast::get_node_id(declaration);
+                            match set.iter_mut().find(|(k, _)| *k == id) {
+                                Some(entry) => entry.1 = aliasing_statement,
+                                None => set.push((id, aliasing_statement)),
+                            }
+                        },
+                    )
                 } else {
                     Box::new(noop_add_visible_alias)
                 };
@@ -517,7 +537,7 @@ impl EmitResolver {
                         && !ast::has_syntactic_modifier(any_import_syntax, ModifierFlags::Export) && // import clause without export
                             self.is_declaration_visible(c, any_import_syntax.parent())
                     {
-                        add_visible_alias(declaration, any_import_syntax);
+                        add_visible_alias(&c.cx, declaration, any_import_syntax);
                         continue;
                     }
                     if ast::is_variable_declaration(declaration) {
@@ -526,7 +546,7 @@ impl EmitResolver {
                             && !ast::has_syntactic_modifier(variable_statement, ModifierFlags::Export) // unexported variable statement
                             && self.is_declaration_visible(c, variable_statement.parent())
                         {
-                            add_visible_alias(declaration, variable_statement);
+                            add_visible_alias(&c.cx, declaration, variable_statement);
                             continue;
                         }
                     }
@@ -534,7 +554,7 @@ impl EmitResolver {
                         && !ast::has_syntactic_modifier(declaration, ModifierFlags::Export)
                         && self.is_declaration_visible(c, declaration.parent())
                     {
-                        add_visible_alias(declaration, declaration);
+                        add_visible_alias(&c.cx, declaration, declaration);
                         continue;
                     }
                     if ast::is_binding_element(declaration) {
@@ -554,7 +574,7 @@ impl EmitResolver {
                                     // check if the thing containing the variable statement is visible (ie, the file)
                                     let p5 = p4.parent();
                                     if p5.is_some() && self.is_declaration_visible(c, p5) {
-                                        add_visible_alias(declaration, p4);
+                                        add_visible_alias(&c.cx, declaration, p4);
                                         continue;
                                     }
                                 }
@@ -580,7 +600,7 @@ impl EmitResolver {
                             if !self.is_declaration_visible(c, variable_statement.parent()) {
                                 return None; // not visible
                             }
-                            add_visible_alias(declaration, variable_statement);
+                            add_visible_alias(&c.cx, declaration, variable_statement);
                             continue;
                         }
                     }
@@ -591,7 +611,7 @@ impl EmitResolver {
             }
         }
 
-        Some(P::new_scratch(SymbolAccessibilityResult {
+        Some(Ptr::new_scratch(SymbolAccessibilityResult {
             accessibility: SymbolAccessibility::Accessible,
             aliases_to_make_visible: aliases_to_make_visible_set
                 .unwrap_or_default()
@@ -607,7 +627,7 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn is_implementation_of_overload(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_implementation_of_overload(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> bool {
         // node = r.emitContext.ParseNode(node)
         if !ast::is_parse_tree_node(node) {
             return false;
@@ -649,7 +669,7 @@ impl EmitResolver {
     }
 
     // emitresolver.go:508
-    pub fn is_import_required_by_augmentation(&self, c: &mut Checker, decl: P<Node>) -> bool {
+    pub fn is_import_required_by_augmentation(&self, c: &mut CheckerIn<'c>, decl: P<Node>) -> bool {
         // node = r.emitContext.ParseNode(node)
         if !ast::is_parse_tree_node(decl) {
             return false;
@@ -688,7 +708,7 @@ impl EmitResolver {
     )]
     pub fn is_definitely_reference_to_global_symbol_object(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
     ) -> bool {
         if !ast::is_property_access_expression(node)
@@ -726,7 +746,7 @@ impl EmitResolver {
     // emitresolver.go:568
     pub fn requires_adding_implicit_undefined_exported(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         declaration: P<Node>,
         symbol: Option<P<Symbol>>,
         enclosing_declaration: Option<P<Node>>,
@@ -740,7 +760,7 @@ impl EmitResolver {
     // emitresolver.go:577
     pub fn requires_adding_implicit_undefined_unsafe(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         declaration: P<Node>,
         symbol: Option<P<Symbol>>,
         enclosing_declaration: Option<P<Node>>,
@@ -755,7 +775,7 @@ impl EmitResolver {
     // emitresolver.go:585
     pub(crate) fn requires_adding_implicit_undefined(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         declaration: P<Node>,
         symbol: Option<P<Symbol>>,
         enclosing_declaration: Option<P<Node>>,
@@ -776,7 +796,11 @@ impl EmitResolver {
                     && symbol.flags().intersects(SymbolFlags::Optional)
                     && is_optional_declaration(declaration)
                     && c.reverse_mapped_symbol_links.has(symbol)
-                    && c.reverse_mapped_symbol_links.get(symbol).mapped_type.get().is_some()
+                    && c.reverse_mapped_symbol_links
+                        .get_in(&c.cx, symbol)
+                        .mapped_type
+                        .get()
+                        .is_some()
                     && contains_non_missing_undefined_type(c, t)
             }
             Kind::Parameter | Kind::JSDocParameterTag => self
@@ -788,7 +812,7 @@ impl EmitResolver {
     // emitresolver.go:605
     fn requires_adding_implicit_undefined_worker(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         parameter: P<Node>,
         enclosing_declaration: Option<P<Node>>,
     ) -> bool {
@@ -804,7 +828,7 @@ impl EmitResolver {
     )]
     fn declared_parameter_type_contains_undefined(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         parameter: P<Node>,
     ) -> bool {
         // typeNode := getNonlocalEffectiveTypeAnnotationNode(parameter); // !!! JSDoc Support
@@ -815,13 +839,13 @@ impl EmitResolver {
         // allow error type here to avoid confusing errors that the annotation has to contain undefined when it does in cases like this:
         //
         // export function fn(x?: Unresolved | undefined): void {}
-        c.is_error_type(t) || checker::Checker::contains_undefined_type(t)
+        c.is_error_type(t) || checker::CheckerIn::contains_undefined_type(t)
     }
 
     // emitresolver.go:622
     fn is_optional_uninitialized_parameter_property(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         parameter: P<Node>,
     ) -> bool {
         c.strict_null_checks
@@ -833,7 +857,7 @@ impl EmitResolver {
     // emitresolver.go:629
     fn is_required_initialized_parameter(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         parameter: P<Node>,
         enclosing_declaration: Option<P<Node>>,
     ) -> bool {
@@ -854,7 +878,7 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    fn is_optional_parameter(&self, c: &mut Checker, node: P<Node>) -> bool {
+    fn is_optional_parameter(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> bool {
         c.is_optional_parameter(node)
     }
 
@@ -863,7 +887,7 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn is_literal_const_declaration(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_literal_const_declaration(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> bool {
         // node = r.emitContext.ParseNode(node)
         if !ast::is_parse_tree_node(node) {
             return false;
@@ -881,7 +905,11 @@ impl EmitResolver {
     }
 
     // emitresolver.go:660
-    pub fn is_expando_function_declaration_unsafe(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_expando_function_declaration_unsafe(
+        &self,
+        c: &mut CheckerIn<'c>,
+        node: P<Node>,
+    ) -> bool {
         // node = r.emitContext.ParseNode(node)
         if !ast::is_parse_tree_node(node) {
             return false;
@@ -892,7 +920,7 @@ impl EmitResolver {
     }
 
     // emitresolver.go:675
-    pub fn is_expando_function_declaration(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_expando_function_declaration(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> bool {
         self.is_expando_function_declaration_unsafe(c, node)
     }
 
@@ -903,7 +931,7 @@ impl EmitResolver {
     )]
     pub fn is_symbol_accessible(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: Option<P<Symbol>>,
         enclosing_declaration: Option<P<Node>>,
         meaning: SymbolFlags,
@@ -923,13 +951,13 @@ pub(crate) fn is_const_enum_or_const_enum_only_module(s: P<Symbol>) -> bool {
     is_const_enum_symbol(s) || s.flags().intersects(SymbolFlags::ConstEnumOnlyModule)
 }
 
-impl EmitResolver {
+impl<'c> EmitResolverIn<'c> {
     // emitresolver.go:697
     #[expect(
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn is_referenced_alias_declaration(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_referenced_alias_declaration(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> bool {
         if !c.can_collect_symbol_alias_accessibility_data || !ast::is_parse_tree_node(node) {
             return true;
         }
@@ -937,7 +965,7 @@ impl EmitResolver {
         if ast::is_alias_symbol_declaration(node)
             && let Some(symbol) = c.get_symbol_of_declaration(node)
         {
-            let alias_links = c.alias_symbol_links.get(symbol);
+            let alias_links = c.alias_symbol_links.get_in(&c.cx, symbol);
             if alias_links.referenced.get() {
                 return true;
             }
@@ -955,7 +983,7 @@ impl EmitResolver {
     }
 
     // emitresolver.go:723
-    pub fn is_value_alias_declaration(&self, c: &mut Checker, node: P<Node>) -> bool {
+    pub fn is_value_alias_declaration(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> bool {
         if !c.can_collect_symbol_alias_accessibility_data || !ast::is_parse_tree_node(node) {
             return true;
         }
@@ -964,7 +992,7 @@ impl EmitResolver {
     }
 
     // emitresolver.go:735
-    fn is_value_alias_declaration_worker(&self, c: &mut Checker, node: P<Node>) -> bool {
+    fn is_value_alias_declaration_worker(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> bool {
         match node.kind() {
             Kind::ImportEqualsDeclaration => {
                 let symbol = c.get_symbol_of_declaration(node);
@@ -1024,7 +1052,7 @@ impl EmitResolver {
     )]
     fn is_alias_resolved_to_value(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         symbol: Option<P<Symbol>>,
         exclude_type_only_values: bool,
     ) -> bool {
@@ -1060,7 +1088,7 @@ impl EmitResolver {
     // emitresolver.go:789
     pub fn is_top_level_value_import_equals_with_entity_name(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
     ) -> bool {
         if !c.can_collect_symbol_alias_accessibility_data {
@@ -1089,7 +1117,11 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn mark_linked_references_recursively(&self, c: &mut Checker, file: Option<P<SourceFile>>) {
+    pub fn mark_linked_references_recursively(
+        &self,
+        c: &mut CheckerIn<'c>,
+        file: Option<P<SourceFile>>,
+    ) {
         if let Some(file) = file
             && !ast::is_parse_tree_node(file.as_node())
         {
@@ -1103,7 +1135,7 @@ impl EmitResolver {
 }
 
 // The `visit` closure of MarkLinkedReferencesRecursively (emitresolver.go:816).
-fn mark_linked_references_recursively_visit(c: &mut Checker, n: P<Node>) -> bool {
+fn mark_linked_references_recursively_visit(c: &mut CheckerIn<'_>, n: P<Node>) -> bool {
     if ast::is_import_equals_declaration(n) && !n.modifier_flags().intersects(ModifierFlags::Export)
     {
         return false; // These are deferred and marked in a chain when referenced
@@ -1121,7 +1153,7 @@ fn mark_linked_references_recursively_visit(c: &mut Checker, n: P<Node>) -> bool
     false
 }
 
-impl EmitResolver {
+impl<'c> EmitResolverIn<'c> {
     // emitresolver.go:832
     #[expect(
         clippy::unused_self,
@@ -1129,7 +1161,7 @@ impl EmitResolver {
     )]
     pub fn get_external_module_file_from_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         declaration: P<Node>,
     ) -> Option<P<SourceFile>> {
         if !ast::is_parse_tree_node(declaration) {
@@ -1140,26 +1172,29 @@ impl EmitResolver {
     }
 
     // emitresolver.go:842
-    fn get_reference_resolver(&self, c: &Checker) -> P<ReferenceResolver<Checker>> {
+    fn get_reference_resolver(
+        &self,
+        c: &CheckerIn<'c>,
+    ) -> Ptr<'c, ReferenceResolver<CheckerIn<'c>>> {
         *self.reference_resolver.get_or_init(|| {
             tsrs_binder::new_reference_resolver(
                 c.compiler_options,
                 tsrs_binder::ReferenceResolverHooks {
-                    resolve_name: Some(Checker::resolve_name),
-                    get_resolved_symbol: Some(Checker::get_resolved_symbol_or_nil),
-                    get_merged_symbol: Some(Checker::get_merged_symbol),
-                    get_parent_of_symbol: Some(Checker::get_parent_of_symbol),
-                    get_symbol_of_declaration: Some(Checker::get_symbol_of_declaration),
+                    resolve_name: Some(CheckerIn::resolve_name),
+                    get_resolved_symbol: Some(CheckerIn::get_resolved_symbol_or_nil),
+                    get_merged_symbol: Some(CheckerIn::get_merged_symbol),
+                    get_parent_of_symbol: Some(CheckerIn::get_parent_of_symbol),
+                    get_symbol_of_declaration: Some(CheckerIn::get_symbol_of_declaration),
                     get_type_only_alias_declaration: Some(
-                        Checker::get_type_only_alias_declaration_ex,
+                        CheckerIn::get_type_only_alias_declaration_ex,
                     ),
                     get_export_symbol_of_value_symbol_if_exported: Some(
-                        |c: &mut Checker, symbol: P<Symbol>| {
+                        |c: &mut CheckerIn<'c>, symbol: P<Symbol>| {
                             c.get_export_symbol_of_value_symbol_if_exported(Some(symbol))
                         },
                     ),
                     get_element_access_expression_name: Some(
-                        Checker::try_get_element_access_expression_name,
+                        CheckerIn::try_get_element_access_expression_name,
                     ),
                 },
             )
@@ -1169,7 +1204,7 @@ impl EmitResolver {
     // emitresolver.go:858
     pub fn get_referenced_export_container(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
         prefix_locals: bool,
     ) -> Option<P<Node>> /*SourceFile|ModuleDeclaration|EnumDeclaration*/ {
@@ -1183,28 +1218,28 @@ impl EmitResolver {
     // emitresolver.go:869
     pub fn set_referenced_import_declaration(
         &self,
-        _c: &mut Checker,
+        c: &CheckerIn<'c>,
         node: P<Node>,
         ref_: P<Node>,
     ) {
-        self.links.jsx_links.get(node).import_ref.set(Some(ref_));
+        self.links.jsx_links.get_in(&c.cx, node).import_ref.set(Some(ref_));
     }
 
     // emitresolver.go:875
     pub fn get_referenced_import_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
     ) -> Option<P<Node>> {
         if !ast::is_parse_tree_node(node) {
-            return self.links.jsx_links.get(node).import_ref.get();
+            return self.links.jsx_links.get_in(&c.cx, node).import_ref.get();
         }
 
         let symbol = c.get_referenced_value_or_alias_symbol(node);
         if ast::is_non_local_alias(symbol, SymbolFlags::Value)
             && c.get_type_only_alias_declaration_ex(symbol.unwrap(), SymbolFlags::Value).is_none()
         {
-            return checker::Checker::get_declaration_of_alias_symbol(symbol.unwrap());
+            return checker::CheckerIn::get_declaration_of_alias_symbol(symbol.unwrap());
         }
         None
     }
@@ -1212,7 +1247,7 @@ impl EmitResolver {
     // emitresolver.go:889
     pub fn get_referenced_value_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
     ) -> Option<P<Node>> {
         if !ast::is_parse_tree_node(node) {
@@ -1225,7 +1260,7 @@ impl EmitResolver {
     // emitresolver.go:900
     pub fn get_referenced_value_declaration_unsafe(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
     ) -> Option<P<Node>> {
         self.get_reference_resolver(c).get_referenced_value_declaration(c, node)
@@ -1234,7 +1269,7 @@ impl EmitResolver {
     // emitresolver.go:904
     pub fn get_referenced_value_declarations(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
     ) -> Vec<P<Node>> {
         if !ast::is_parse_tree_node(node) {
@@ -1252,7 +1287,7 @@ impl EmitResolver {
     )]
     pub fn is_name_resolvable(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         location: Option<P<Node>>,
         name: &str,
     ) -> bool {
@@ -1270,7 +1305,7 @@ impl EmitResolver {
     // emitresolver.go:924
     pub fn get_element_access_expression_name(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         expression: P<Node>,
     ) -> String {
         if !ast::is_parse_tree_node(expression) {
@@ -1283,7 +1318,7 @@ impl EmitResolver {
     // emitresolver.go:935
     pub fn get_referenced_member_value_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
     ) -> Option<P<Node>> {
         if !ast::is_parse_tree_node(node) {
@@ -1300,12 +1335,12 @@ impl EmitResolver {
     // emitresolver.go:950
     pub fn create_return_type_of_signature_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         signature_declaration: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: &'static dyn SymbolTracker,
+        tracker: &'c dyn SymbolTracker<'c>,
     ) -> Option<P<Node>> {
         let emit_context = self.emit_context;
         let Some(original) = emit_context.parse_node(Some(signature_declaration)) else {
@@ -1326,12 +1361,12 @@ impl EmitResolver {
     // emitresolver.go:962
     pub fn create_type_parameters_of_signature_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         signature_declaration: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: &'static dyn SymbolTracker,
+        tracker: &'c dyn SymbolTracker<'c>,
     ) -> Option<Vec<P<Node>>> {
         let emit_context = self.emit_context;
         let original = emit_context.parse_node(Some(signature_declaration))?;
@@ -1356,12 +1391,12 @@ impl EmitResolver {
     // emitresolver.go:974
     pub fn create_type_of_declaration(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         declaration: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: &'static dyn SymbolTracker,
+        tracker: &'c dyn SymbolTracker<'c>,
     ) -> Option<P<Node>> {
         let emit_context = self.emit_context;
         if emit_context.parse_node(Some(declaration)).is_none() {
@@ -1385,9 +1420,9 @@ impl EmitResolver {
     // emitresolver.go:988
     pub fn create_literal_const_value(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
-        tracker: &'static dyn SymbolTracker,
+        tracker: &'c dyn SymbolTracker<'c>,
     ) -> Option<P<Node>> {
         let emit_context = self.emit_context;
         let node = emit_context.parse_node(Some(node)).unwrap();
@@ -1463,12 +1498,12 @@ impl EmitResolver {
     // emitresolver.go:1049
     pub fn create_type_of_expression(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         expression: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: &'static dyn SymbolTracker,
+        tracker: &'c dyn SymbolTracker<'c>,
     ) -> Option<P<Node>> {
         let emit_context = self.emit_context;
         let Some(expression) = emit_context.parse_node(Some(expression)) else {
@@ -1489,12 +1524,12 @@ impl EmitResolver {
     // emitresolver.go:1061
     pub fn create_late_bound_index_signatures(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         container: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: &'static dyn SymbolTracker,
+        tracker: &'c dyn SymbolTracker<'c>,
     ) -> Vec<P<Node>> {
         let emit_context = self.emit_context;
         let container = emit_context.parse_node(Some(container)).unwrap();
@@ -1503,7 +1538,7 @@ impl EmitResolver {
         let type_of_sym = c.get_type_of_symbol(sym);
         let static_infos = c.get_index_infos_of_type(type_of_sym).to_vec();
         let instance_index_symbol = c.get_index_symbol(sym);
-        let mut instance_infos: Vec<P<IndexInfo>> = Vec::new();
+        let mut instance_infos: Vec<Ptr<'c, IndexInfoIn<'c>>> = Vec::new();
         if let Some(instance_index_symbol) = instance_index_symbol {
             let sibling_symbols = c.get_members_of_symbol(sym).map_or_default(|m| m.values());
             instance_infos =
@@ -1640,7 +1675,7 @@ impl EmitResolver {
     )]
     pub fn get_effective_declaration_flags(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: P<Node>,
         flags: ModifierFlags,
     ) -> ModifierFlags {
@@ -1653,7 +1688,7 @@ impl EmitResolver {
         clippy::unused_self,
         reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
     )]
-    pub fn get_constant_value(&self, c: &mut Checker, node: P<Node>) -> Option<LiteralValue> {
+    pub fn get_constant_value(&self, c: &mut CheckerIn<'c>, node: P<Node>) -> Option<LiteralValue> {
         // node = emitContext.ParseNode(node)
         c.get_constant_value(node)
     }
@@ -1665,7 +1700,7 @@ impl EmitResolver {
     )]
     pub fn get_type_reference_serialization_kind(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         type_name: Option<P<Node>>,
         location: Option<P<Node>>,
     ) -> TypeReferenceSerializationKind {
@@ -1793,7 +1828,7 @@ impl EmitResolver {
     )]
     pub fn get_properties_of_container_function(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: Option<P<Node>>,
     ) -> Vec<P<Symbol>> {
         // This is explicitly _not locked_ because it is only called via error reporters invoked via node builder calls
@@ -1811,12 +1846,12 @@ impl EmitResolver {
     // emitresolver.go:1272
     pub fn try_js_type_node_to_type_node(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         type_node: P<Node>,
         enclosing_declaration: Option<P<Node>>,
         flags: Flags,
         internal_flags: InternalFlags,
-        tracker: &'static dyn SymbolTracker,
+        tracker: &'c dyn SymbolTracker<'c>,
     ) -> Option<P<Node>> {
         let emit_context = self.emit_context;
         let type_node = emit_context.parse_node(Some(type_node)).unwrap();
@@ -1850,7 +1885,7 @@ impl EmitResolver {
     )]
     pub fn is_this_property_assignment_declaration_redundant(
         &self,
-        c: &mut Checker,
+        c: &mut CheckerIn<'c>,
         node: Option<P<Node>>,
     ) -> bool {
         let Some(node) = node else {
