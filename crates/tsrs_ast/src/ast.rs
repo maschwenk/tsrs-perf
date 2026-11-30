@@ -2359,7 +2359,7 @@ impl SourceFile {
         visit_node_list(v, Some(self.statements)) || visit(v, Some(self.end_of_file_token))
     }
 
-    pub(crate) fn visit_each_child(&self, node: P<Node>, v: &mut NodeVisitor) -> P<Node> {
+    pub(crate) fn visit_each_child(&self, node: P<Node>, v: &mut NodeVisitorIn<'_>) -> P<Node> {
         let statements = v.visit_top_level_statements_hooked(Some(self.statements)).unwrap();
         let end_of_file_token = v.visit_token_hooked(Some(self.end_of_file_token)).unwrap();
         v.factory.update_source_file(node, statements, end_of_file_token)
@@ -2918,7 +2918,7 @@ pub(crate) fn for_each_child_jsdoc_parameter_or_property_tag<V: FnMut(P<Node>) -
 pub(crate) fn visit_each_child_jsdoc_parameter_or_property_tag(
     node: &JSDocParameterOrPropertyTag,
     n: P<Node>,
-    v: &mut NodeVisitor,
+    v: &mut NodeVisitorIn<'_>,
 ) -> P<Node> {
     let tag_name = v.visit_node_hooked(Some(node.tag_name())).unwrap();
     let name = v.visit_node_hooked(Some(node.name)).unwrap();

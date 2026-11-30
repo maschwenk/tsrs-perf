@@ -455,27 +455,26 @@ impl RawWord {
     }
 }
 
-/// `OptionThinSliceCell` whose writes to a frozen address go to the overlay.
-pub struct OvOptionThinSliceCell<T: 'static>(OvCell<Option<crate::ThinSlice<T>>>);
+/// `OptionThinSliceCell` whose writes to a frozen address go to the overlay. Generic over the lifetime of the slices
+/// it holds, like `OptionThinSliceCellIn`; `OvOptionThinSliceCell<T>` is the `'static` one.
+pub struct OvOptionThinSliceCellIn<'a, T: 'a>(OvCell<Option<crate::ThinSliceIn<'a, T>>>);
 
-impl<T> OvOptionThinSliceCell<T> {
+pub type OvOptionThinSliceCell<T> = OvOptionThinSliceCellIn<'static, T>;
+
+impl<'a, T> OvOptionThinSliceCellIn<'a, T> {
     #[inline]
-    fn new(s: Option<&'static [T]>) -> Self {
-        OvOptionThinSliceCell(OvCell::new(s.map(crate::ThinSlice::new)))
+    pub fn get(&self) -> Option<&'a [T]> {
+        self.0.get().map(crate::ThinSliceIn::get)
     }
     #[inline]
-    pub fn get(&self) -> Option<&'static [T]> {
-        self.0.get().map(crate::ThinSlice::get)
-    }
-    #[inline]
-    pub fn set(&self, s: Option<&'static [T]>) {
-        self.0.set(s.map(crate::ThinSlice::new));
+    pub fn set(&self, s: Option<&'a [T]>) {
+        self.0.set(s.map(crate::ThinSliceIn::new));
     }
 }
 
-impl<T> Default for OvOptionThinSliceCell<T> {
+impl<T> Default for OvOptionThinSliceCellIn<'_, T> {
     fn default() -> Self {
-        OvOptionThinSliceCell::new(None)
+        OvOptionThinSliceCellIn(OvCell::new(None))
     }
 }
 

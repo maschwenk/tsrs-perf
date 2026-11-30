@@ -16,11 +16,12 @@ pub const COMPRESSED_PTRS: bool = cfg!(compressed_ptrs);
 pub const NO_THREADS: bool = cfg!(all(target_family = "wasm", not(target_feature = "atomics")));
 pub(crate) use ptr::alloc_slice_aligned4;
 pub use ptr::{
-    ArenaStringBuilder, Cx, OptionSliceCell, OptionThinSliceCell, P, PACK_BITS, PKey, PSliceCell, Ptr,
-    PChunk, PSlot, PackedStr, SP, SliceCell, ThinSlice, ThinSliceCell, alloc, alloc_slice,
-    alloc_slice_recycled, alloc_slice_scratch, alloc_str, alloc_str_scratch, alloc_vec,
-    alloc_vec_scratch, arena_checkpoint, arena_pin, arena_rewind, arena_rewindable, free_raw,
-    free_slice_ptr,
+    AllocCx, ArenaStringBuilder, Cx, ExclusiveCx, OptionSliceCell, OptionSliceCellIn,
+    OptionThinSliceCell, OptionThinSliceCellIn, P, PACK_BITS, PChunk, PChunkIn, PKey, PSliceCell,
+    PSliceCellIn, PSlot, PackedStr, Ptr, SP, SliceCell, SliceCellIn, ThinSlice, ThinSliceCell,
+    ThinSliceCellIn, ThinSliceIn, alloc, alloc_slice, alloc_slice_recycled, alloc_slice_scratch,
+    alloc_str, alloc_str_scratch, alloc_vec, alloc_vec_scratch, arena_checkpoint, arena_pin,
+    arena_rewind, arena_rewindable, free_raw, free_slice_ptr,
 };
 
 pub mod frozen;

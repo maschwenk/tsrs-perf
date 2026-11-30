@@ -551,7 +551,11 @@ fn new_slab(size: usize) -> Arc<Slab> {
 
 impl Slab {
     fn new(base: *mut u8, size: usize) -> Slab {
-        Slab { base: std::sync::atomic::AtomicPtr::new(base), size, retired: AtomicBool::new(false) }
+        Slab {
+            base: std::sync::atomic::AtomicPtr::new(base),
+            size,
+            retired: AtomicBool::new(false),
+        }
     }
 
     #[inline]
@@ -570,7 +574,8 @@ fn slab_carve(size: usize, large: bool) -> (*mut u8, Arc<Slab>) {
     // A thread-local destructor that allocates in a region after the thread's slab was released gets a slab of its own.
     let Ok(carved) = current.try_with(|s| {
         let mut cur = s.0.borrow_mut();
-        let fits = cur.0.as_ref().is_some_and(|slab| cur.1 + size <= slab.base().addr() + slab.size);
+        let fits =
+            cur.0.as_ref().is_some_and(|slab| cur.1 + size <= slab.base().addr() + slab.size);
         if !fits {
             // The old current slab's thread reference is dropped here.
             let slab = new_slab(slab_size);
@@ -864,6 +869,17 @@ impl ScratchRegion {
         crate::ptr::Cx::new(&self.region.0.arena)
     }
 
+    /// An exclusive, `Send`, non-`Copy` allocation context for this region (for a single owner such as a checker
+    /// that may move between threads under exclusive access).
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "exclusive borrow guarantees at most one ExclusiveCx borrows this ScratchRegion at a time"
+    )]
+    #[inline]
+    pub fn exclusive_cx(&mut self) -> crate::ptr::ExclusiveCx<'_> {
+        crate::ptr::ExclusiveCx::from_region(&self.region)
+    }
+
     /// Frees everything allocated in the region and starts an empty one. Takes `&mut self`: no value from the region
     /// can be alive.
     pub fn reset(&mut self) {
@@ -877,6 +893,12 @@ impl ScratchRegion {
 }
 
 impl Region {
+    /// The region's underlying arena (safe only when the caller holds exclusive access, such as `ScratchRegion`).
+    #[inline]
+    pub(crate) fn arena(&self) -> &Arena {
+        &self.0.arena
+    }
+
     /// A new, empty region whose first chunk has at least `first_chunk` bytes (rounded up to a page).
     pub fn new(first_chunk: usize) -> Region {
         ANY_REGION.store(true, Ordering::Relaxed);

@@ -19,6 +19,7 @@
 
 use crate::OwnedCell;
 use crate::ptr::P;
+use crate::ptr::{AllocCx, Ptr};
 
 /// An enum that `LinkHeader` can keep in a few bits of a word (plain-pointer builds only decode it).
 ///
@@ -221,29 +222,51 @@ pub struct Headed<H, T> {
     pub data: T,
 }
 
-impl<H: 'static, T: 'static> Headed<H, T> {
-    /// Allocates `head` followed by `tail` in the current arena (`P::new`, or `P::new_scratch` when `scratch`) and
-    /// returns the header. As with `P::new`, the arena registers the value's destructor: a region runs it when the
-    /// region is freed; a thread arena never does.
+impl<H, T> Headed<H, T> {
+    /// Allocates `head` followed by `tail` in the current arena (`Ptr::new_current`, or `Ptr::new_scratch` when
+    /// `scratch`) and returns the header. As with `P::new`, the arena registers the value's destructor: a region runs
+    /// it when the region is freed; a thread arena never does. The handle's lifetime follows `P::new`'s contract.
     #[inline]
-    pub fn alloc(scratch: bool, head: H, tail: T) -> P<H> {
-        Self::head_of(P::new_in(scratch, Headed { head, data: tail }))
+    pub fn alloc<'a>(scratch: bool, head: H, tail: T) -> Ptr<'a, H>
+    where
+        H: 'a,
+        T: 'a,
+    {
+        Self::head_of(Ptr::new_in(scratch, Headed { head, data: tail }))
     }
 
     /// `alloc` in the current arena.
     #[inline]
-    pub fn alloc_plain(head: H, tail: T) -> P<H> {
-        Self::head_of(P::new(Headed { head, data: tail }))
-    }
-
-    #[inline]
-    fn head_of(p: P<Headed<H, T>>) -> P<H> {
-        // SAFETY: `Headed` is `repr(C)` with `head` first, so the allocation's address is its header's.
-        unsafe { p.cast::<H>() }
+    pub fn alloc_plain<'a>(head: H, tail: T) -> Ptr<'a, H>
+    where
+        H: 'a,
+        T: 'a,
+    {
+        Self::head_of(Ptr::new_current(Headed { head, data: tail }))
     }
 
     /// Bytes from the header to the payload.
     pub const TAIL_OFFSET: usize = std::mem::offset_of!(Headed<H, T>, data);
+
+    /// `alloc` in `cx`'s arena; the header's handle has the context's lifetime.
+    #[inline]
+    pub fn alloc_in<'a>(cx: impl AllocCx<'a>, head: H, tail: T) -> Ptr<'a, H>
+    where
+        H: 'a,
+        T: 'a,
+    {
+        Self::head_of(cx.alloc(Headed { head, data: tail }))
+    }
+
+    #[inline]
+    fn head_of<'a>(p: Ptr<'a, Headed<H, T>>) -> Ptr<'a, H>
+    where
+        H: 'a,
+        T: 'a,
+    {
+        // SAFETY: `Headed` is `repr(C)` with `head` first, so the allocation's address is its header's.
+        unsafe { p.cast::<H>() }
+    }
 }
 
 /// Mask of the bits of a word that `P::pack` uses.
@@ -256,13 +279,16 @@ pub enum Either<A, B> {
     B(B),
 }
 
-/// An optional `P<A>` or a `P<B>` in one word.
+/// An optional `Ptr<'a, A>` or a `Ptr<'b, B>` in one word.
 ///
 /// The handle is in the low `PACK_BITS` bits (`P::pack`), with bit 63 set for `B`. Built only from real handles, so
 /// `get` needs no type or tag argument from its caller. `Default` is `A(None)`.
-pub struct PEither<A: 'static, B: 'static>(u64, std::marker::PhantomData<(P<A>, P<B>)>);
+pub struct PEitherIn<'a, 'b, A: 'a, B: 'b>(u64, std::marker::PhantomData<(Ptr<'a, A>, Ptr<'b, B>)>);
 
-impl<A, B> PEither<A, B> {
+/// `PEitherIn` of `'static` handles.
+pub type PEither<A, B> = PEitherIn<'static, 'static, A, B>;
+
+impl<'a, 'b, A, B> PEitherIn<'a, 'b, A, B> {
     const B_BIT: u64 = 1 << 63;
     /// `P::pack` keeps only 8-aligned plain pointers on 64-bit targets (compressed handles are 8-aligned by
     /// construction, and 32-bit addresses fit unshifted).
@@ -272,29 +298,29 @@ impl<A, B> PEither<A, B> {
     );
 
     #[inline]
-    pub fn a(a: Option<P<A>>) -> Self {
+    pub fn a(a: Option<Ptr<'a, A>>) -> Self {
         let () = Self::PACKABLE;
-        PEither(P::pack_opt(a), std::marker::PhantomData)
+        PEitherIn(Ptr::pack_opt(a), std::marker::PhantomData)
     }
     #[inline]
-    pub fn b(b: P<B>) -> Self {
+    pub fn b(b: Ptr<'b, B>) -> Self {
         let () = Self::PACKABLE;
-        PEither(b.pack() | Self::B_BIT, std::marker::PhantomData)
+        PEitherIn(b.pack() | Self::B_BIT, std::marker::PhantomData)
     }
     #[inline]
-    pub fn get(self) -> Either<Option<P<A>>, P<B>> {
+    pub fn get(self) -> Either<Option<Ptr<'a, A>>, Ptr<'b, B>> {
         if self.0 & Self::B_BIT != 0 {
-            // SAFETY: bit 63 is set only by `b`, which stored `pack` of a live `P<B>` in the low bits; arena values are
+            // SAFETY: bit 63 is set only by `b`, which stored `pack` of a live `Ptr<'b, B>` in the low bits; arena values are
             // never moved, and the word's owner keeps its target alive.
-            Either::B(unsafe { P::unpack(self.0 & LINK_BITS) })
+            Either::B(unsafe { Ptr::unpack(self.0 & LINK_BITS) })
         } else {
-            // SAFETY: with bit 63 clear the word was written by `a`: 0, or `pack` of a live `P<A>`.
-            Either::A(unsafe { P::unpack_opt(self.0) })
+            // SAFETY: with bit 63 clear the word was written by `a`: 0, or `pack` of a live `Ptr<'a, A>`.
+            Either::A(unsafe { Ptr::unpack_opt(self.0) })
         }
     }
     /// The `B`, if this holds one.
     #[inline]
-    pub fn b_opt(self) -> Option<P<B>> {
+    pub fn b_opt(self) -> Option<Ptr<'b, B>> {
         match self.get() {
             Either::B(b) => Some(b),
             Either::A(_) => None,
@@ -302,20 +328,20 @@ impl<A, B> PEither<A, B> {
     }
 }
 
-impl<A, B> Clone for PEither<A, B> {
+impl<A, B> Clone for PEitherIn<'_, '_, A, B> {
     #[inline]
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<A, B> Copy for PEither<A, B> {}
-impl<A, B> Default for PEither<A, B> {
+impl<A, B> Copy for PEitherIn<'_, '_, A, B> {}
+impl<A, B> Default for PEitherIn<'_, '_, A, B> {
     #[inline]
     fn default() -> Self {
-        PEither::a(None)
+        PEitherIn::a(None)
     }
 }
-impl<A, B> PartialEq for PEither<A, B> {
+impl<A, B> PartialEq for PEitherIn<'_, '_, A, B> {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0
@@ -370,27 +396,24 @@ impl<T> Copy for PWord<T> {}
 ///
 /// The address, with bit 0 set for `B` (both are at least 2-aligned). `B(None)` is the word 1, so the variant is
 /// kept while nothing is stored. Built only from real references, so `get` needs no type or tag argument from its caller.
-pub struct RefEither<A: 'static, B: 'static>(
-    usize,
-    std::marker::PhantomData<(&'static A, &'static B)>,
-);
+pub struct RefEitherIn<'a, A: 'a, B: 'a>(usize, std::marker::PhantomData<(&'a A, &'a B)>);
 
-impl<A, B> RefEither<A, B> {
+impl<'a, A, B> RefEitherIn<'a, A, B> {
     const B_BIT: usize = 1;
     const ALIGNED: () = assert!(std::mem::align_of::<A>() >= 2 && std::mem::align_of::<B>() >= 2);
 
     #[inline]
-    pub fn a(a: Option<&'static A>) -> Self {
+    pub fn a(a: Option<&'a A>) -> Self {
         let () = Self::ALIGNED;
-        RefEither(
+        RefEitherIn(
             a.map_or(0, |r| std::ptr::from_ref(r).expose_provenance()),
             std::marker::PhantomData,
         )
     }
     #[inline]
-    pub fn b(b: Option<&'static B>) -> Self {
+    pub fn b(b: Option<&'a B>) -> Self {
         let () = Self::ALIGNED;
-        RefEither(
+        RefEitherIn(
             b.map_or(0, |r| std::ptr::from_ref(r).expose_provenance()) | Self::B_BIT,
             std::marker::PhantomData,
         )
@@ -400,24 +423,24 @@ impl<A, B> RefEither<A, B> {
         self.0 & Self::B_BIT != 0
     }
     #[inline]
-    pub fn get(self) -> Either<Option<&'static A>, Option<&'static B>> {
+    pub fn get(self) -> Either<Option<&'a A>, Option<&'a B>> {
         let addr = self.0 & !Self::B_BIT;
         let p = std::ptr::with_exposed_provenance::<u8>(addr);
         if addr == 0 {
             return if self.is_b() { Either::B(None) } else { Either::A(None) };
         }
         if self.is_b() {
-            // SAFETY: bit 0 is set only by `b`, which exposed this address from a `&'static B` (only `a` and `b` write
+            // SAFETY: bit 0 is set only by `b`, which exposed this address from a `&'a B` (only `a` and `b` write
             // the private word); a `'static` reference stays valid.
             Either::B(Some(unsafe { &*p.cast::<B>() }))
         } else {
-            // SAFETY: with bit 0 clear the address was exposed by `a` from a `&'static A`.
+            // SAFETY: with bit 0 clear the address was exposed by `a` from a `&'a A`.
             Either::A(Some(unsafe { &*p.cast::<A>() }))
         }
     }
     /// The `A`, if this is an `A` and holds one.
     #[inline]
-    pub fn a_opt(self) -> Option<&'static A> {
+    pub fn a_opt(self) -> Option<&'a A> {
         match self.get() {
             Either::A(a) => a,
             Either::B(_) => None,
@@ -425,7 +448,7 @@ impl<A, B> RefEither<A, B> {
     }
     /// The `B`, if this is a `B` and holds one.
     #[inline]
-    pub fn b_opt(self) -> Option<&'static B> {
+    pub fn b_opt(self) -> Option<&'a B> {
         match self.get() {
             Either::B(b) => b,
             Either::A(_) => None,
@@ -433,10 +456,13 @@ impl<A, B> RefEither<A, B> {
     }
 }
 
-impl<A, B> Clone for RefEither<A, B> {
+impl<A, B> Clone for RefEitherIn<'_, A, B> {
     #[inline]
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<A, B> Copy for RefEither<A, B> {}
+impl<A, B> Copy for RefEitherIn<'_, A, B> {}
+
+/// `RefEitherIn` of `'static` references.
+pub type RefEither<A, B> = RefEitherIn<'static, A, B>;
