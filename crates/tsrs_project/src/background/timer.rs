@@ -31,9 +31,9 @@ struct TimerThread {
     reason = "the process-wide timer thread waits for deadlines until process exit"
 )]
 fn timer_thread() -> &'static TimerThread {
-    static TIMERS: OnceLock<&'static TimerThread> = OnceLock::new();
+    static TIMERS: OnceLock<Arc<TimerThread>> = OnceLock::new();
     TIMERS.get_or_init(|| {
-        let t: &'static TimerThread = Box::leak(Box::new(TimerThread {
+        let t = Arc::new(TimerThread {
             st: Mutex::new(TimerState {
                 heap: BinaryHeap::new(),
                 pending: FxHashMap::default(),
@@ -41,18 +41,19 @@ fn timer_thread() -> &'static TimerThread {
                 next_generation: 0,
             }),
             wake: Condvar::new(),
-        }));
+        });
+        let worker = Arc::clone(&t);
         std::thread::Builder::new()
             .name("project-timers".to_string())
             .spawn(move || {
-                let mut st = t.st.lock().unwrap();
+                let mut st = worker.st.lock().unwrap();
                 loop {
                     let now = Instant::now();
                     match st.heap.peek().copied() {
-                        None => st = t.wake.wait(st).unwrap(),
+                        None => st = worker.wake.wait(st).unwrap(),
                         Some(Reverse((deadline, id, generation))) => {
                             if deadline > now {
-                                st = t.wake.wait_timeout(st, deadline - now).unwrap().0;
+                                st = worker.wake.wait_timeout(st, deadline - now).unwrap().0;
                                 continue;
                             }
                             st.heap.pop();

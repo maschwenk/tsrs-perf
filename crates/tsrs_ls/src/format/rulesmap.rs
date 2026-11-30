@@ -17,7 +17,7 @@ pub(crate) fn get_rules(
             let accept_rule_actions = !get_rule_action_exclusion(rule_action_mask);
             if rule.action() & accept_rule_actions != RuleAction::NONE {
                 let preds = rule.context();
-                if !preds.iter().all(|p| p(context)) {
+                if !preds.iter().all(|p| p.eval(context)) {
                     continue 'outer;
                 }
                 rules.push(rule);
@@ -73,12 +73,13 @@ fn get_rules_map() -> &'static Vec<Vec<&'static RuleImpl>> {
 
 // rulesmap.go:68
 fn build_rules_map() -> Vec<Vec<&'static RuleImpl>> {
-    let rules = get_all_rules();
+    static ALL_RULES: OnceLock<Vec<RuleSpec>> = OnceLock::new();
+    let rules = ALL_RULES.get_or_init(get_all_rules);
     // Map from bucket index to array of rules
     let mut m: Vec<Vec<&'static RuleImpl>> = vec![Vec::new(); MAP_ROW_LENGTH * MAP_ROW_LENGTH];
     // This array is used only during construction of the rulesbucket in the map
     let mut rules_bucket_construction_state_list: Vec<u32> = vec![0; m.len()];
-    for rule in &rules {
+    for rule in rules {
         let specific_rule = rule.left_token_range.is_specific && rule.right_token_range.is_specific;
 
         for &left in &rule.left_token_range.tokens {
@@ -86,7 +87,7 @@ fn build_rules_map() -> Vec<Vec<&'static RuleImpl>> {
                 let index = get_rule_bucket_index(left, right);
                 add_rule(
                     &mut m[index],
-                    rule.rule,
+                    &rule.rule,
                     specific_rule,
                     &mut rules_bucket_construction_state_list,
                     index,

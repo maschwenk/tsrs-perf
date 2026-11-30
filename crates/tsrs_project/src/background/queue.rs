@@ -35,13 +35,12 @@ struct WorkerPool {
     reason = "background worker threads serve the process-wide queue until process exit"
 )]
 fn worker_pool() -> &'static WorkerPool {
-    static POOL: OnceLock<&'static WorkerPool> = OnceLock::new();
+    static POOL: OnceLock<Arc<WorkerPool>> = OnceLock::new();
     POOL.get_or_init(|| {
-        let pool: &'static WorkerPool = Box::leak(Box::new(WorkerPool {
-            tasks: Mutex::new(VecDeque::new()),
-            available: Condvar::new(),
-        }));
+        let pool =
+            Arc::new(WorkerPool { tasks: Mutex::new(VecDeque::new()), available: Condvar::new() });
         for i in 0..WORKER_COUNT {
+            let pool = Arc::clone(&pool);
             std::thread::Builder::new()
                 .name(format!("project-background-{i}"))
                 .stack_size(WORKER_STACK_SIZE)

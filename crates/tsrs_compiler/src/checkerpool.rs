@@ -1,4 +1,4 @@
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use rustc_hash::FxHashMap;
 use tsrs_ast::{self as ast, Diagnostic, SourceFile};
@@ -36,9 +36,9 @@ pub struct CheckerHandle {
 }
 
 enum CheckerHandleKind {
-    // The built-in pool's checkers live behind a mutex per checker (Go `locks[i]`).
-    // The scope makes the checker's region (`SlotChecker::region`) the allocation target while the handle is held.
-    Locked { guard: MutexGuard<'static, SlotChecker>, _scope: Option<CheckerScope> },
+    // The built-in pool's checkers are checked out of their slot (`CheckerSlot::checkout`) and returned on drop.
+    // `_scope` is declared before `lease` so it drops first, leaving the slot's region before returning the checker.
+    Locked { _scope: Option<CheckerScope>, lease: SlotLease },
     External(Option<CheckerLoan>),
 }
 
@@ -48,10 +48,10 @@ struct CheckerLoan {
 }
 
 impl CheckerHandle {
-    fn locked(guard: MutexGuard<'static, SlotChecker>) -> CheckerHandle {
-        let scope = guard.enter();
-        crate::sharedgraph::enter_checker(&guard);
-        CheckerHandle { kind: CheckerHandleKind::Locked { guard, _scope: scope } }
+    fn locked(lease: SlotLease) -> CheckerHandle {
+        let scope = lease.enter();
+        crate::sharedgraph::enter_checker(&lease);
+        CheckerHandle { kind: CheckerHandleKind::Locked { _scope: scope, lease } }
     }
 
     /// Returns an external pool's checker to the pool when the caller drops the handle.
@@ -68,7 +68,7 @@ impl std::ops::Deref for CheckerHandle {
     type Target = Checker;
     fn deref(&self) -> &Checker {
         match &self.kind {
-            CheckerHandleKind::Locked { guard, .. } => &guard.checker,
+            CheckerHandleKind::Locked { lease, .. } => &lease.checker,
             CheckerHandleKind::External(loan) => &loan.as_ref().unwrap().checker,
         }
     }
@@ -77,7 +77,7 @@ impl std::ops::Deref for CheckerHandle {
 impl std::ops::DerefMut for CheckerHandle {
     fn deref_mut(&mut self) -> &mut Checker {
         match &mut self.kind {
-            CheckerHandleKind::Locked { guard, .. } => &mut guard.checker,
+            CheckerHandleKind::Locked { lease, .. } => &mut lease.checker,
             CheckerHandleKind::External(loan) => &mut loan.as_mut().unwrap().checker,
         }
     }
@@ -253,8 +253,56 @@ fn checker_thread(
     }
 }
 
-// A slot can move between threads. Borrowing its checker requires holding the mutex.
-type CheckerSlot = Mutex<SlotChecker>;
+// A slot can move between threads. Checking out its checker moves exclusive ownership into a `SlotLease` and returns
+// it to the slot on drop (so `CheckerHandle` needs no `'static` `MutexGuard` and `PoolState` needs no `Box::leak`).
+struct CheckerSlot {
+    slot: Mutex<Option<SlotChecker>>,
+    available: Condvar,
+}
+
+impl CheckerSlot {
+    fn new(checker: SlotChecker) -> Arc<Self> {
+        Arc::new(Self { slot: Mutex::new(Some(checker)), available: Condvar::new() })
+    }
+
+    fn checkout(self: &Arc<Self>) -> SlotLease {
+        let mut guard = self.slot.lock().unwrap();
+        let slot_checker = loop {
+            if let Some(c) = guard.take() {
+                break c;
+            }
+            guard = self.available.wait(guard).unwrap();
+        };
+        SlotLease { slot: Arc::clone(self), slot_checker: Some(slot_checker) }
+    }
+}
+
+struct SlotLease {
+    slot: Arc<CheckerSlot>,
+    slot_checker: Option<SlotChecker>,
+}
+
+impl std::ops::Deref for SlotLease {
+    type Target = SlotChecker;
+    fn deref(&self) -> &SlotChecker {
+        self.slot_checker.as_ref().unwrap()
+    }
+}
+
+impl std::ops::DerefMut for SlotLease {
+    fn deref_mut(&mut self) -> &mut SlotChecker {
+        self.slot_checker.as_mut().unwrap()
+    }
+}
+
+impl Drop for SlotLease {
+    fn drop(&mut self) {
+        if let Some(slot_checker) = self.slot_checker.take() {
+            *self.slot.slot.lock().unwrap() = Some(slot_checker);
+            self.slot.available.notify_one();
+        }
+    }
+}
 
 // tsrs-only (notes/mem-recycle-checkers.md): a checker of the built-in pool and, when the type-check pass may retire
 // checkers (`max_memory`), the region that holds everything it allocates. The region is the allocation target
@@ -431,23 +479,10 @@ fn retire_min() -> usize {
     })
 }
 
-// A pool is dropped only with its program (`free_program` / `free_unshared_program`: no checker handle is held
-// any more), so the leaked checkers can be freed with it. Programs that are never freed (the CLI) never get here.
-impl Drop for PoolState {
-    fn drop(&mut self) {
-        // SAFETY: `checkers` came from `Box::leak` of a boxed slice in `create_checkers`, and no handle borrowing a
-        // checker outlives the pool's program.
-        unsafe {
-            drop(Box::from_raw(std::ptr::from_ref::<[CheckerSlot]>(self.checkers).cast_mut()));
-        };
-    }
-}
-
 pub struct PoolState {
     /// The shared graph is on (sharedgraph.rs): the type-check pass starts the seed and turns its checkers into forks.
     shared_graph: bool,
-    // Leaked like the program that owns the pool, so a handle can hold a checker's lock without borrowing the pool.
-    checkers: &'static [CheckerSlot],
+    checkers: Vec<Arc<CheckerSlot>>,
     // Program file index of each file.
     file_indices: FxHashMap<P<SourceFile>, usize>,
     // The checker that runs each program file: the static assignment until stealing moves a file to the checker that
@@ -820,7 +855,7 @@ impl CheckerPoolImpl {
             return self.get_checker_for_file_exclusive(file);
         }
         let state = self.create_checkers();
-        CheckerHandle::locked(state.checkers[0].lock().unwrap())
+        CheckerHandle::locked(state.checkers[0].checkout())
     }
 
     // checkerpool.go:346
@@ -836,14 +871,14 @@ impl CheckerPoolImpl {
     pub(crate) fn get_checker_for_file_exclusive(&self, file: P<SourceFile>) -> CheckerHandle {
         let state = self.create_checkers();
         let idx = state.owner_of(file).expect("a file of the program");
-        CheckerHandle::locked(state.checkers[idx].lock().unwrap())
+        CheckerHandle::locked(state.checkers[idx].checkout())
     }
 
     // checkerpool.go:362
     // getCheckerNonExclusive returns the first checker without locking (locks in Rust, see above).
     pub(crate) fn get_checker_non_exclusive(&self) -> CheckerHandle {
         let state = self.create_checkers();
-        CheckerHandle::locked(state.checkers[0].lock().unwrap())
+        CheckerHandle::locked(state.checkers[0].checkout())
     }
 
     // checkerpool.go:367
@@ -872,7 +907,7 @@ impl CheckerPoolImpl {
                 let create_start =
                     tsrs_core::phases::Timer::new(program.options().diagnostics_enabled());
                 tsrs_checker::links::set_multiple_checkers(self.checker_count > 1);
-                let slots: Vec<Mutex<Option<CheckerSlot>>> =
+                let slots: Vec<Mutex<Option<Arc<CheckerSlot>>>> =
                     std::iter::repeat_with(|| Mutex::new(None)).take(self.checker_count).collect();
                 // With the shared graph (sharedgraph.rs) the pool's checkers are plain until the type-check pass makes
                 // them forks of the seed.
@@ -881,15 +916,10 @@ impl CheckerPoolImpl {
                     if shared && i == 0 {
                         crate::sharedgraph::note_fresh_checker(&c.checker);
                     }
-                    *slots[i].lock().unwrap() = Some(Mutex::new(c));
+                    *slots[i].lock().unwrap() = Some(CheckerSlot::new(c));
                 });
-                let checkers: &'static [CheckerSlot] = Box::leak(
-                    slots
-                        .into_iter()
-                        .map(|s| s.into_inner().unwrap().unwrap())
-                        .collect::<Vec<_>>()
-                        .into_boxed_slice(),
-                );
+                let checkers: Vec<Arc<CheckerSlot>> =
+                    slots.into_iter().map(|s| s.into_inner().unwrap().unwrap()).collect();
                 create_start.record("Checkers: create");
                 let (associations, deep) = match &self.inherited_associations {
                     Some(associations) => (associations.clone(), self.inherited_deep.clone()),
@@ -950,7 +980,7 @@ impl CheckerPoolImpl {
     pub(crate) fn for_each_checker_parallel(&self, cb: impl Fn(usize, &mut Checker) + Sync) {
         let state = self.create_checkers();
         let run = |idx: usize| {
-            let mut guard = state.checkers[idx].lock().unwrap();
+            let mut guard = state.checkers[idx].checkout();
             let _scope = guard.enter();
             crate::sharedgraph::enter_checker(&guard);
             cb(idx, &mut guard);
@@ -1148,7 +1178,7 @@ impl CheckerPoolImpl {
             .then(|| std::sync::Barrier::new(if single { 1 } else { active.len() }));
         let run = |checker_idx: usize| {
             let mut file_cpu: Vec<(P<SourceFile>, f64)> = Vec::new();
-            let mut guard = state.checkers[checker_idx].lock().unwrap();
+            let mut guard = state.checkers[checker_idx].checkout();
             // Without `--maxMemory` the checker becomes a fork of the seed now, waiting for it; with it, at its first
             // file boundary after the freeze (`switch_to_fork` below), so that the pool does not wait for the seed.
             if allow_steal && state.shared_graph && !state.recycle {
