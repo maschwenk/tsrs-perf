@@ -1,0 +1,60 @@
+name: pgo-guard proof
+on:
+  push:
+    branches: [scratch/pgo-guard-proof]
+permissions:
+  contents: read
+jobs:
+  guard:
+    name: ${{ matrix.version }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [7.1.0-beta.tsrs6, 7.1.0-beta.tsrs7]
+        arch: [x64, arm64]
+        include:
+          - { arch: x64, os: ubuntu-22.04 }
+          - { arch: arm64, os: ubuntu-22.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: oxc-project/tsrs
+          path: tsrs
+          sparse-checkout: crates/tsrs_vfs/libs
+      - name: Download release binaries from npm
+        env:
+          V: ${{ matrix.version }}
+          A: ${{ matrix.arch }}
+        run: |
+          for kind in gnu musl; do
+            p="linux-$A-$kind"; mkdir -p "bins/$kind"
+            curl -sfL "https://registry.npmjs.org/@tsrs/$p/-/$p-$V.tgz" | tar xz -C "bins/$kind"
+            chmod +x "bins/$kind/package/tsrs"
+          done
+          nproc; lscpu | grep -E 'Model name|^CPU\(s\)' || true
+      - name: Startup (empty program)
+        env:
+          TSRS_LIB_PATH: ${{ github.workspace }}/tsrs/crates/tsrs_vfs/libs
+        run: |
+          mkdir -p empty && echo 'export const x = 1;' > empty/a.ts
+          echo '{"compilerOptions":{"strict":true,"noEmit":true,"lib":["es2022"],"types":[]},"files":["a.ts"]}' > empty/tsconfig.json
+          TIMEFORMAT='%U %S'
+          for kind in gnu musl; do for i in 1 2 3; do
+            t=$( { time bins/$kind/package/tsrs -p empty --noEmit --incremental false --pretty false --singleThreaded > /dev/null; } 2>&1 )
+            echo "$t" | awk -v k=$kind '{ printf "startup %s cpu=%.3f\n", k, $1 + $2 }'
+          done; done
+      - name: Current guard (40 intersections)
+        env:
+          TSRS_LIB_PATH: ${{ github.workspace }}/tsrs/crates/tsrs_vfs/libs
+        run: |
+          scripts/pgo-guard-old.sh bins/gnu/package/tsrs bins/musl/package/tsrs "$RUNNER_TEMP/old" && echo "RESULT old: pass" || echo "RESULT old: FAIL ($?)"
+      - name: New guard (2,016 intersections)
+        env:
+          TSRS_LIB_PATH: ${{ github.workspace }}/tsrs/crates/tsrs_vfs/libs
+        run: |
+          start=$(date +%s)
+          scripts/pgo-guard-new.sh bins/gnu/package/tsrs bins/musl/package/tsrs "$RUNNER_TEMP/new" && r=pass || r="FAIL ($?)"
+          echo "RESULT new: $r in $(( $(date +%s) - start ))s"
