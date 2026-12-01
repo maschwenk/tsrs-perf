@@ -69,14 +69,18 @@ fn unresolved() -> Option<Resolved> {
     Some(Resolved::default())
 }
 
-fn path_for_dynamic_resolution(directory: &str, path: &str, directory_only: bool) -> String {
+fn path_for_dynamic_resolution<'a>(
+    directory: &str,
+    path: &'a str,
+    directory_only: bool,
+) -> std::borrow::Cow<'a, str> {
     if tspath::is_encoded_dynamic_file_name(directory) && !tspath::path_is_absolute(path) {
         if directory_only {
-            return tspath::encode_dynamic_directory_specifier(path);
+            return std::borrow::Cow::Owned(tspath::encode_dynamic_directory_specifier(path));
         }
-        return tspath::encode_dynamic_module_specifier(path);
+        return std::borrow::Cow::Owned(tspath::encode_dynamic_module_specifier(path));
     }
-    path.to_string()
+    std::borrow::Cow::Borrowed(path)
 }
 
 // Go builds these candidates with `RootedDirectoryPath.ResolveFile` and `ResolveDirectory` (`rooted_path.go:727`),
@@ -116,16 +120,14 @@ impl ResolutionCandidate {
     }
 }
 
-// resolver.go:54 `resolutionCandidateFromNormalized`: a path that ends with a separator is directory-only, and its
-// `path` has no trailing separator unless it is a root. This is the inverse of `as_string`.
-fn resolution_candidate_from_normalized(path: &str) -> ResolutionCandidate {
-    let directory_only = tspath::has_trailing_directory_separator(path);
-    let path = if directory_only && path.len() > tspath::get_root_length(path) {
+// Inverse of `ResolutionCandidate::as_string` without allocating: strips a trailing separator unless `path` is a root.
+fn strip_non_root_trailing_separator(path: &str) -> &str {
+    if tspath::has_trailing_directory_separator(path) && path.len() > tspath::get_root_length(path)
+    {
         tspath::remove_trailing_directory_separator(path)
     } else {
         path
-    };
-    ResolutionCandidate { path: path.to_string(), directory_path: None, directory_only }
+    }
 }
 
 // resolver.go:77 `resolutionCandidateFromDirectoryPath` and resolver.go:113 `resolutionCandidateFromEncodedPaths`.
@@ -206,18 +208,18 @@ fn relative_to_directory<'a>(path: &'a str, directory: &str) -> Option<&'a str> 
     Some(relative.strip_prefix('/').unwrap_or(relative))
 }
 
-fn dynamic_directory_candidate(candidate: &str) -> String {
+fn dynamic_directory_candidate(candidate: &str) -> std::borrow::Cow<'_, str> {
     if !tspath::is_encoded_dynamic_file_name(candidate) {
-        return candidate.to_string();
+        return std::borrow::Cow::Borrowed(candidate);
     }
     let directory = tspath::get_directory_path(candidate);
     let base = tspath::get_base_file_name(candidate);
     let logical_base = tspath::decode_dynamic_uri_path_segment(&base);
     let encoded_base = tspath::encode_dynamic_uri_directory_path(&logical_base);
     if encoded_base == base {
-        candidate.to_string()
+        std::borrow::Cow::Borrowed(candidate)
     } else {
-        tspath::combine_paths(&directory, &[&encoded_base])
+        std::borrow::Cow::Owned(tspath::combine_paths(&directory, &[&encoded_base]))
     }
 }
 
@@ -388,6 +390,13 @@ pub struct DefaultResolver<'h> {
 
     // `get_conditions` per (options, resolution mode), shared by the resolutions that use it.
     conditions_cache: SyncMap<(usize, ResolutionMode), std::sync::Arc<[String]>>,
+
+    // Maps a normalized directory to the nearest ancestor that can affect non-relative resolution
+    // (one with `node_modules` or `package.json`, a `node_modules` boundary, `typings_location`, or root).
+    non_relative_lookup_dirs: SyncMap<String, std::sync::Arc<str>>,
+
+    // Memoizes `get_package_scope_for_path` per directory when tracing is off.
+    package_scope_cache: SyncMap<String, Option<P<InfoCacheEntry>>>,
 }
 
 pub struct ResolverOptions<'h> {
@@ -433,7 +442,60 @@ impl<'h> DefaultResolver<'h> {
             type_ref_directive_resolution_cache: TypeRefDirectiveResolutionCache::default(),
             parsed_patterns_for_paths: ParsedPatternsCache::default(),
             conditions_cache: SyncMap::default(),
+            non_relative_lookup_dirs: SyncMap::default(),
+            package_scope_cache: SyncMap::default(),
         }
+    }
+
+    fn has_node_modules_or_package_json(&self, dir: &str) -> bool {
+        let has_nm = with_path_buffer(PathBuffer::NodeModules, |buf| {
+            tspath::combine_paths_into(buf, dir, &["node_modules"]);
+            self.host.fs().directory_exists(buf)
+        });
+        if has_nm {
+            return true;
+        }
+        ResolutionState::bare(self, self.compiler_options).get_package_json_info(dir).is_some()
+    }
+
+    fn non_relative_lookup_dir(&self, dir: &str) -> Option<std::sync::Arc<str>> {
+        if dir.is_empty()
+            || dir.as_bytes().contains(&b'\\')
+            || tspath::has_trailing_directory_separator(dir)
+            || tspath::has_relative_path_segment(dir)
+            || !tspath::is_rooted_disk_path(dir)
+            || tspath::is_encoded_dynamic_file_name(dir)
+        {
+            return None;
+        }
+        if let Some(cached) = self.non_relative_lookup_dirs.load(dir) {
+            return Some(cached);
+        }
+        let mut visited: Vec<&str> = Vec::new();
+        let mut cur = dir;
+        let effective: std::sync::Arc<str> = loop {
+            if let Some(cached) = self.non_relative_lookup_dirs.load(cur) {
+                break cached;
+            }
+            let parent = match tspath::get_directory_path_cow(cur) {
+                std::borrow::Cow::Borrowed(p) => p,
+                std::borrow::Cow::Owned(_) => break std::sync::Arc::from(cur),
+            };
+            let is_boundary = parent == cur
+                || (!self.typings_location.is_empty() && cur == self.typings_location)
+                || &*tspath::get_base_file_name_cow(cur) == "node_modules"
+                || &*tspath::get_base_file_name_cow(parent) == "node_modules"
+                || self.has_node_modules_or_package_json(cur);
+            visited.push(cur);
+            if is_boundary {
+                break std::sync::Arc::from(cur);
+            }
+            cur = parent;
+        };
+        for d in visited {
+            self.non_relative_lookup_dirs.store(d.to_string(), std::sync::Arc::clone(&effective));
+        }
+        Some(effective)
     }
 
     /// `get_conditions(options, resolution_mode)`, computed once per options object and mode. The options are
@@ -603,6 +665,16 @@ impl DefaultResolver<'_> {
         redirected_reference: Option<&dyn ResolvedProjectReference>,
     ) -> (P<ResolvedModule>, Vec<DiagAndArgs>) {
         let mut trace_builder = self.new_trace_builder();
+        let effective_dir_owned;
+        let containing_directory = if trace_builder.is_none()
+            && !tspath::is_external_module_name_relative(module_name)
+            && let Some(effective) = self.non_relative_lookup_dir(containing_directory)
+        {
+            effective_dir_owned = effective;
+            &*effective_dir_owned
+        } else {
+            containing_directory
+        };
 
         // Look the cache up by the arguments: a hit allocates nothing (the owned key is built on a miss, below).
         if trace_builder.is_none()
@@ -843,6 +915,14 @@ impl Resolver for DefaultResolver<'_> {
     fn get_resolution_data(&self) -> P<ResolutionData> {
         self.resolution_data
     }
+
+    fn get_package_scope_for_path(
+        &self,
+        directory: &str,
+        _host: &dyn ResolutionHost,
+    ) -> Option<P<InfoCacheEntry>> {
+        DefaultResolver::get_package_scope_for_path(self, directory)
+    }
 }
 
 impl Tracer {
@@ -1061,6 +1141,39 @@ impl<'r> ResolutionState<'r> {
     }
 
     fn get_package_scope_for_path(&mut self, directory: &str) -> Option<P<InfoCacheEntry>> {
+        if self.tracer.is_none() && !directory.is_empty() && !directory.as_bytes().contains(&b'\\')
+        {
+            if let Some(cached) = self.resolver.package_scope_cache.load(directory) {
+                return cached;
+            }
+            let mut visited: Vec<&str> = Vec::new();
+            let mut cur = directory;
+            let typings = &self.resolver.typings_location;
+            let found = loop {
+                if let Some(cached) = self.resolver.package_scope_cache.load(cur) {
+                    break cached;
+                }
+                visited.push(cur);
+                if let Some(result) = self.get_package_json_info(cur) {
+                    break Some(result);
+                }
+                if cur == typings {
+                    break None;
+                }
+                let parent = match tspath::get_directory_path_cow(cur) {
+                    std::borrow::Cow::Borrowed(p) => p,
+                    std::borrow::Cow::Owned(_) => break None,
+                };
+                if parent == cur {
+                    break None;
+                }
+                cur = parent;
+            };
+            for d in visited {
+                self.resolver.package_scope_cache.store(d.to_string(), found);
+            }
+            return found;
+        }
         let typings_location = self.resolver.typings_location.clone();
         tspath::for_each_ancestor_directory_stopping_at_global_cache(
             &typings_location,
@@ -1672,7 +1785,7 @@ impl<'r> ResolutionState<'r> {
         package_path: &str,
         is_imports: bool,
     ) -> Option<Resolved> {
-        if resolution_candidate_from_normalized(final_path).directory_only {
+        if tspath::has_trailing_directory_separator(final_path) {
             return continue_searching();
         }
         let compiler_options = self.compiler_options.get();
@@ -1870,15 +1983,21 @@ impl<'r> ResolutionState<'r> {
         directory: &str,
         types_scope_only: bool,
     ) -> Option<Resolved> {
-        let node_modules_folder = tspath::combine_paths(directory, &["node_modules"]);
-        if !self.fs().directory_exists(&node_modules_folder) {
-            trace!(
-                self.tracer,
-                diagnostics::DIRECTORY_0_DOES_NOT_EXIST_SKIPPING_ALL_LOOKUPS_IN_IT,
-                node_modules_folder
-            );
+        let node_modules_folder = with_path_buffer(PathBuffer::NodeModules, |buf| {
+            tspath::combine_paths_into(buf, directory, &["node_modules"]);
+            if !self.fs().directory_exists(buf) {
+                trace!(
+                    self.tracer,
+                    diagnostics::DIRECTORY_0_DOES_NOT_EXIST_SKIPPING_ALL_LOOKUPS_IN_IT,
+                    buf
+                );
+                return None;
+            }
+            Some(buf.clone())
+        });
+        let Some(node_modules_folder) = node_modules_folder else {
             return continue_searching();
-        }
+        };
 
         if !types_scope_only {
             let name = self.name.clone();
@@ -1985,7 +2104,7 @@ impl<'r> ResolutionState<'r> {
          -> Option<Resolved> {
             // Go `candidate.AsDirectoryPath()`: the path without the trailing separator of a directory-only candidate.
             let loader_candidate_directory =
-                dynamic_directory_candidate(&resolution_candidate_from_normalized(candidate).path);
+                dynamic_directory_candidate(strip_non_root_trailing_separator(candidate));
             if !rest.is_empty() || !r.esm_mode {
                 let mut from_file = r.load_module_from_file(extensions, candidate);
                 if let Some(f) = from_file.as_mut() {
@@ -2408,7 +2527,7 @@ impl<'r> ResolutionState<'r> {
     ) -> Option<Resolved> {
         trace!(self.tracer, diagnostics::LOADING_MODULE_AS_FILE_SLASH_FOLDER_CANDIDATE_MODULE_LOCATION_0_TARGET_FILE_TYPES_COLON_1, candidate, extensions);
         if !tspath::has_trailing_directory_separator(candidate) {
-            let parent_of_candidate = tspath::get_directory_path(candidate);
+            let parent_of_candidate = tspath::get_directory_path_cow(candidate);
             if !self.fs().directory_exists(&parent_of_candidate) {
                 trace!(
                     self.tracer,
@@ -2417,7 +2536,8 @@ impl<'r> ResolutionState<'r> {
                 );
                 return continue_searching();
             }
-            let mut resolved_from_file = self.load_module_from_file(extensions, candidate);
+            let mut resolved_from_file =
+                self.load_module_from_file_worker(extensions, candidate, true);
             if let Some(resolved) = resolved_from_file.as_mut() {
                 if consider_package_json {
                     let package_directory = node_module_package_root_for_file(&resolved.path);
@@ -2456,22 +2576,35 @@ impl<'r> ResolutionState<'r> {
         extensions: Extensions,
         candidate: &str,
     ) -> Option<Resolved> {
+        self.load_module_from_file_worker(extensions, candidate, false)
+    }
+
+    fn load_module_from_file_worker(
+        &mut self,
+        extensions: Extensions,
+        candidate: &str,
+        directory_known_to_exist: bool,
+    ) -> Option<Resolved> {
         // ./foo.js -> ./foo.ts
-        let resolved_by_replacing_extension =
-            self.load_module_from_file_no_implicit_extensions(extensions, candidate);
+        let resolved_by_replacing_extension = self
+            .load_module_from_file_no_implicit_extensions_worker(
+                extensions,
+                candidate,
+                directory_known_to_exist,
+            );
         if resolved_by_replacing_extension.is_some() {
             return resolved_by_replacing_extension;
         }
 
         // ./foo -> ./foo.ts
         if !self.esm_mode {
-            let path = resolution_candidate_from_normalized(candidate).path;
-            return self.try_adding_extensions(
-                &path,
-                &tspath::get_directory_path(&path),
-                extensions,
-                "",
-            );
+            let path = strip_non_root_trailing_separator(candidate);
+            let dir = if directory_known_to_exist {
+                std::borrow::Cow::Borrowed("")
+            } else {
+                tspath::get_directory_path_cow(path)
+            };
+            return self.try_adding_extensions(path, &dir, extensions, "");
         }
 
         continue_searching()
@@ -2482,24 +2615,33 @@ impl<'r> ResolutionState<'r> {
         extensions: Extensions,
         candidate: &str,
     ) -> Option<Resolved> {
+        self.load_module_from_file_no_implicit_extensions_worker(extensions, candidate, false)
+    }
+
+    fn load_module_from_file_no_implicit_extensions_worker(
+        &mut self,
+        extensions: Extensions,
+        candidate: &str,
+        directory_known_to_exist: bool,
+    ) -> Option<Resolved> {
         // Go splits the extension from `candidate.path`, which has no trailing separator. The trace prints the
         // candidate with its separator.
-        let path = resolution_candidate_from_normalized(candidate).path;
-        let base = tspath::get_base_file_name_cow(&path);
+        let path = strip_non_root_trailing_separator(candidate);
+        let base = tspath::get_base_file_name_cow(path);
         if !base.contains('.') {
             return continue_searching(); // extensionless import, no lookups performed, since we don't support extensionless files
         }
-        let mut extensionless = tspath::remove_file_extension(&path);
+        let mut extensionless = tspath::remove_file_extension(path);
         if extensionless == path {
             // Once TS native extensions are handled, handle arbitrary extensions for declaration file mapping
             let extra_extensions: Vec<&str> =
                 self.resolver.extra_extensions.iter().map(std::string::String::as_str).collect();
             let mut extension =
-                tspath::get_longest_extension_from_path(&path, &extra_extensions, false);
+                tspath::get_longest_extension_from_path(path, &extra_extensions, false);
             if extension.is_empty() {
                 extension = path[path.rfind('.').unwrap()..].to_string();
             }
-            extensionless = tspath::remove_extension(&path, &extension);
+            extensionless = tspath::remove_extension(path, &extension);
         }
 
         let extension = &path[extensionless.len()..];
@@ -2509,12 +2651,12 @@ impl<'r> ResolutionState<'r> {
             candidate,
             extension
         );
-        self.try_adding_extensions(
-            extensionless,
-            &tspath::get_directory_path(&path),
-            extensions,
-            extension,
-        )
+        let dir = if directory_known_to_exist {
+            std::borrow::Cow::Borrowed("")
+        } else {
+            tspath::get_directory_path_cow(path)
+        };
+        self.try_adding_extensions(extensionless, &dir, extensions, extension)
     }
 
     // Go passes `candidate.Directory()`. It differs from the directory of `extensionless` when the file name starts
@@ -2944,7 +3086,9 @@ impl<'r> ResolutionState<'r> {
             if !self.fs().directory_exists(candidate) {
                 return continue_searching();
             }
-            return self.load_module_from_file(ext, &index_path);
+            let dir_known = !tspath::has_trailing_directory_separator(candidate)
+                || candidate.len() == tspath::get_root_length(candidate);
+            return self.load_module_from_file_worker(ext, &index_path, dir_known);
         }
         continue_searching()
     }
@@ -2958,7 +3102,7 @@ impl<'r> ResolutionState<'r> {
         candidate: &str,
         package_json_value: &str,
     ) -> Option<Resolved> {
-        if resolution_candidate_from_normalized(candidate).directory_only {
+        if tspath::has_trailing_directory_separator(candidate) {
             return continue_searching();
         }
         if extensions.intersects(Extensions::TypeScript)
@@ -3437,6 +3581,58 @@ pub fn match_pattern_or_exact(patterns: &ParsedPatterns, candidate: &str) -> Pat
 // (https://nodejs.org/api/modules.html#all-together), but it seems that module paths ending
 // in `.` are actually normalized to `./` before proceeding with the resolution algorithm.
 fn normalize_path_for_cjs_resolution(containing_directory: &str, module_name: &str) -> String {
+    // Fast path for ordinary normalized POSIX relative imports (`./foo`, `../bar/baz`): resolves leading
+    // `./` and `../` segments directly without building and re-normalizing a combined path.
+    let dir_bytes = containing_directory.as_bytes();
+    let mod_bytes = module_name.as_bytes();
+    if dir_bytes.first() == Some(&b'/')
+        && dir_bytes.get(1) != Some(&b'/')
+        && mod_bytes.first() == Some(&b'.')
+        && !dir_bytes.contains(&b'\\')
+        && !mod_bytes.contains(&b'\\')
+        && !tspath::has_relative_path_segment(containing_directory)
+    {
+        let mut base = if dir_bytes.len() > 1 && dir_bytes[dir_bytes.len() - 1] == b'/' {
+            &containing_directory[..dir_bytes.len() - 1]
+        } else {
+            containing_directory
+        };
+        let mut rest = module_name;
+        loop {
+            if let Some(after) = rest.strip_prefix("./") {
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix("../") {
+                if base.len() > 1
+                    && let Some(slash) = base.rfind('/')
+                {
+                    base = if slash == 0 { "/" } else { &base[..slash] };
+                }
+                rest = after;
+            } else {
+                break;
+            }
+        }
+        if rest == "." {
+            return tspath::ensure_trailing_directory_separator(base);
+        }
+        if rest == ".." {
+            if base.len() > 1
+                && let Some(slash) = base.rfind('/')
+            {
+                base = if slash == 0 { "/" } else { &base[..slash] };
+            }
+            return tspath::ensure_trailing_directory_separator(base);
+        }
+        if !rest.is_empty() && !rest.starts_with('/') && !tspath::has_relative_path_segment(rest) {
+            let mut out = String::with_capacity(base.len() + 1 + rest.len());
+            out.push_str(base);
+            if !base.ends_with('/') {
+                out.push('/');
+            }
+            out.push_str(rest);
+            return out;
+        }
+    }
     let combined = tspath::combine_paths(
         containing_directory,
         &[&path_for_dynamic_resolution(containing_directory, module_name, false)],

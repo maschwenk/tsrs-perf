@@ -93,12 +93,24 @@ impl FS for OsFS {
         if tspath::is_network_path(path) {
             return false;
         }
+        #[cfg(target_os = "linux")]
+        match os_file_type_fast(path) {
+            FastFileType::Dir => return true,
+            FastFileType::File | FastFileType::Missing => return false,
+            FastFileType::Fallback => {}
+        }
         self.common.directory_exists(path)
     }
 
     fn file_exists(&self, path: &str) -> bool {
         if tspath::is_network_path(path) {
             return false;
+        }
+        #[cfg(target_os = "linux")]
+        match os_file_type_fast(path) {
+            FastFileType::File => return true,
+            FastFileType::Dir | FastFileType::Missing => return false,
+            FastFileType::Fallback => {}
         }
         self.common.file_exists(path)
     }
@@ -193,30 +205,143 @@ fn os_fs_realpath(path: &str) -> String {
     if tspath::is_network_path(orig) {
         return orig.to_string();
     }
-    let path = from_slash(path);
-    let Ok(path) = native_realpath(&path) else {
-        return orig.to_string();
+    #[cfg(target_os = "linux")]
+    let resolved = {
+        let Ok(path) = native_realpath(path) else {
+            return orig.to_string();
+        };
+        if tspath::is_network_path(&path) {
+            return orig.to_string();
+        }
+        if path.as_bytes().contains(&b'\\') { path.replace('\\', "/") } else { path }
     };
-    let Ok(path) = abs(&path) else {
-        return orig.to_string();
+    #[cfg(not(target_os = "linux"))]
+    let resolved = {
+        let path = from_slash(path);
+        let Ok(path) = native_realpath(&path) else {
+            return orig.to_string();
+        };
+        let Ok(path) = abs(&path) else {
+            return orig.to_string();
+        };
+        // A mapped drive may resolve to a network share. Keep using its local
+        // spelling so later accesses do not open the share directly.
+        if tspath::is_network_path(&path) {
+            return orig.to_string();
+        }
+        tspath::normalize_slashes(&path)
     };
-    // A mapped drive may resolve to a network share. Keep using its local
-    // spelling so later accesses do not open the share directly.
-    if tspath::is_network_path(&path) {
-        return orig.to_string();
-    }
-    tspath::normalize_slashes(&path)
+    resolved
 }
 
 fn from_slash(path: &str) -> String {
     if cfg!(windows) { path.replace('/', "\\") } else { path.to_string() }
 }
 
-// nativepath.Realpath: on Linux the kernel-resolved path (Go reads /proc/self/fd
-// after an O_PATH open, which is what realpath(3) computes); elsewhere
-// filepath.EvalSymlinks, which resolves symlinks without correcting case.
+#[cfg(target_os = "linux")]
+fn with_stack_cstr<T>(
+    path: &str,
+    f: impl FnOnce(&std::ffi::CStr) -> Result<T, rustix::io::Errno>,
+) -> Result<T, rustix::io::Errno> {
+    const STACK_LEN: usize = 512;
+    let bytes = path.as_bytes();
+    if bytes.len() < STACK_LEN {
+        let mut buf = [0u8; STACK_LEN];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        let Ok(cstr) = std::ffi::CStr::from_bytes_with_nul(&buf[..=bytes.len()]) else {
+            return Err(rustix::io::Errno::INVAL);
+        };
+        return f(cstr);
+    }
+    let Ok(cstring) = std::ffi::CString::new(bytes) else {
+        return Err(rustix::io::Errno::INVAL);
+    };
+    f(cstring.as_c_str())
+}
+
+#[cfg(target_os = "linux")]
+enum FastFileType {
+    Fallback,
+    Missing,
+    File,
+    Dir,
+}
+
+// Fast Linux path for `OsFS::file_exists` and `OsFS::directory_exists`: avoids `DirFS::join` heap
+// allocation, redundant `valid_path` scans, and rustix's small-buffer `CString` fallback on long paths.
+#[cfg(target_os = "linux")]
+fn os_file_type_fast(path: &str) -> FastFileType {
+    use rustix::fs::{AtFlags, CWD, FileType, StatxFlags};
+
+    let normalized = tspath::normalize_path_cow(path);
+    let bytes = normalized.as_bytes();
+    if bytes.first() != Some(&b'/') || bytes.get(1) == Some(&b'/') {
+        return FastFileType::Fallback;
+    }
+    let trimmed = if bytes.len() > 1 && bytes[bytes.len() - 1] == b'/' {
+        &normalized[..bytes.len() - 1]
+    } else {
+        &*normalized
+    };
+    match with_stack_cstr(trimmed, |cstr| {
+        rustix::fs::statx(CWD, cstr, AtFlags::empty(), StatxFlags::TYPE)
+    }) {
+        Ok(statx) => {
+            if FileType::from_raw_mode(statx.stx_mode.into()).is_dir() {
+                FastFileType::Dir
+            } else {
+                FastFileType::File
+            }
+        }
+        Err(rustix::io::Errno::NOSYS) => match fs::metadata(trimmed) {
+            Ok(md) if md.is_dir() => FastFileType::Dir,
+            Ok(_) => FastFileType::File,
+            Err(_) => FastFileType::Missing,
+        },
+        Err(_) => FastFileType::Missing,
+    }
+}
+
+// nativepath.Realpath: on Linux the kernel-resolved path via `O_PATH` + `/proc/self/fd/<fd>` (matching Go's
+// nativepath.Realpath instead of glibc's component-by-component `realpath(3)` readlink loop), falling back
+// to `fs::canonicalize` if `/proc/self/fd` is unavailable; elsewhere `filepath.EvalSymlinks`.
 #[cfg(target_os = "linux")]
 fn native_realpath(path: &str) -> io::Result<String> {
+    use rustix::fs::{CWD, Mode, OFlags};
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+
+    let fd = match with_stack_cstr(path, |cstr| {
+        rustix::fs::openat(CWD, cstr, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())
+    }) {
+        Ok(fd) => fd,
+        Err(
+            err @ (rustix::io::Errno::NOENT
+            | rustix::io::Errno::NOTDIR
+            | rustix::io::Errno::LOOP
+            | rustix::io::Errno::NAMETOOLONG
+            | rustix::io::Errno::INVAL),
+        ) => return Err(err.into()),
+        Err(_) => return Ok(fs::canonicalize(path)?.to_string_lossy().into_owned()),
+    };
+
+    let mut proc_buf = [0u8; 32];
+    let mut cursor = io::Cursor::new(&mut proc_buf[..]);
+    if write!(cursor, "/proc/self/fd/{}\0", fd.as_raw_fd()).is_ok() {
+        let len = cursor.position() as usize;
+        if let Ok(proc_cstr) = std::ffi::CStr::from_bytes_with_nul(&proc_buf[..len])
+            && let Ok(link) = rustix::fs::readlinkat(CWD, proc_cstr, Vec::with_capacity(256))
+        {
+            let bytes = link.into_bytes();
+            if bytes.first() == Some(&b'/') && !bytes.ends_with(b" (deleted)") {
+                return Ok(match String::from_utf8(bytes) {
+                    Ok(s) => s,
+                    Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+                });
+            }
+        }
+    }
+
     Ok(fs::canonicalize(path)?.to_string_lossy().into_owned())
 }
 
@@ -378,6 +503,7 @@ pub fn getwd() -> io::Result<String> {
 }
 
 // filepath.Abs
+#[cfg(not(target_os = "linux"))]
 fn abs(path: &str) -> io::Result<String> {
     if std::path::Path::new(path).is_absolute() {
         return Ok(clean(path));
@@ -524,7 +650,7 @@ impl DirFS<'_> {
             full.push(std::path::MAIN_SEPARATOR);
         }
         if cfg!(windows) {
-            full.push_str(&from_slash(name));
+            full.push_str(&name.replace('/', "\\"));
         } else {
             full.push_str(name);
         }
