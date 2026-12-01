@@ -1013,7 +1013,11 @@ impl Checker {
             }
         }
 
-        for left_prop in self.get_properties_of_type(left).iter().copied() {
+        let left_props = self.get_properties_of_type(left);
+        if left_props.len() > 16 && left_props.len() > members.len() {
+            members.reserve_total(left_props.len());
+        }
+        for left_prop in left_props.iter().copied() {
             if skipped_private_members.contains(left_prop.name())
                 || !Self::is_spreadable_property(left_prop)
             {

@@ -959,6 +959,83 @@ impl SymbolMap {
         }
     }
 
+    fn insert_hashed(&mut self, name: &'static str, hash: u32, symbol: P<Symbol>) {
+        debug_assert_eq!(hash, hash_name(name));
+        let table = std::ptr::from_ref(self) as usize;
+        if let Some(i) = if self.extra.may_contain(hash) { self.search(name, hash) } else { None } {
+            self.entries[i].set_symbol(name, symbol, table);
+            return;
+        }
+        let i = self.entries.len();
+        if i == self.entries.capacity() && i >= 8 {
+            self.entries.reserve_exact(i / 2);
+        } else if i == self.entries.capacity() && i < 2 {
+            self.entries.reserve_exact(1);
+        }
+        self.entries.push(SymbolMapEntry::new(name, symbol, KeyPrint::of(name, hash), table));
+        self.extra.add_to_filter(hash);
+        if let Some(index) = self.extra.get_mut() {
+            let entries = &self.entries;
+            index.insert_unique(index_hash(hash), i as u32, |&m| {
+                index_hash(hash_name(entries[m as usize].key()))
+            });
+        } else if self.entries.len() > SYMBOL_TABLE_LINEAR_MAX {
+            self.build_index();
+        }
+    }
+
+    fn reserve_total(&mut self, total: usize) {
+        if total > self.entries.capacity() {
+            self.entries.set_capacity(total);
+        }
+        if total > SYMBOL_TABLE_LINEAR_MAX {
+            if let Some(index) = self.extra.get_mut() {
+                if total > index.capacity() {
+                    let entries = &self.entries;
+                    index.reserve(total - index.len(), |&m| {
+                        index_hash(hash_name(entries[m as usize].key()))
+                    });
+                }
+            } else {
+                let len = self.entries.len();
+                let mut index = HashTable::with_capacity(total);
+                for j in 0..len {
+                    index.insert_unique(index_hash(self.entry_hash(j)), j as u32, |&m| {
+                        index_hash(self.entry_hash(m as usize))
+                    });
+                }
+                self.extra = ExtraSlot::boxed(index);
+            }
+        }
+    }
+
+    fn insert_inherited(&mut self, name: &'static str, symbol: P<Symbol>) {
+        let table = std::ptr::from_ref(self) as usize;
+        let hash = hash_name(name);
+        if let Some(i) = if self.extra.may_contain(hash) { self.search(name, hash) } else { None } {
+            if !self.entries[i].symbol().flags().intersects(SymbolFlags::Value) {
+                self.entries[i].set_symbol(name, symbol, table);
+            }
+            return;
+        }
+        let i = self.entries.len();
+        if i == self.entries.capacity() && i >= 8 {
+            self.entries.reserve_exact(i / 2);
+        } else if i == self.entries.capacity() && i < 2 {
+            self.entries.reserve_exact(1);
+        }
+        self.entries.push(SymbolMapEntry::new(name, symbol, KeyPrint::of(name, hash), table));
+        self.extra.add_to_filter(hash);
+        if let Some(index) = self.extra.get_mut() {
+            let entries = &self.entries;
+            index.insert_unique(index_hash(hash), i as u32, |&m| {
+                index_hash(hash_name(entries[m as usize].key()))
+            });
+        } else if self.entries.len() > SYMBOL_TABLE_LINEAR_MAX {
+            self.build_index();
+        }
+    }
+
     /// The index of a linear table that has grown past `SYMBOL_TABLE_LINEAR_MAX` entries.
     #[cold]
     #[inline(never)]
@@ -1008,6 +1085,13 @@ impl<'a> HashedName<'a> {
     #[inline]
     pub fn new(name: &'a str) -> HashedName<'a> {
         HashedName { name, hash: hash_name(name) }
+    }
+
+    /// Reconstructs a `HashedName` from a name and a hash previously returned by `HashedName::new(name).hash()`.
+    #[inline]
+    pub fn from_parts(name: &'a str, hash: u32) -> HashedName<'a> {
+        debug_assert_eq!(hash, hash_name(name));
+        HashedName { name, hash }
     }
 
     /// The name's 32-bit hash (the one symbol tables use).
@@ -1108,6 +1192,24 @@ impl SymbolTable {
     #[inline]
     pub fn set(&self, name: &'static str, symbol: P<Symbol>) {
         self.0.borrow_mut().insert(name, symbol);
+    }
+
+    /// `set` using a precomputed `HashedName::new(name).hash()`.
+    #[inline]
+    pub fn set_hashed(&self, name: &'static str, hash: u32, symbol: P<Symbol>) {
+        self.0.borrow_mut().insert_hashed(name, hash, symbol);
+    }
+
+    /// Ensures the table can hold at least `total` entries (and its hash index if past the linear threshold)
+    /// without intermediate reallocations or rehashes.
+    pub fn reserve_total(&self, total: usize) {
+        self.0.borrow_mut().reserve_total(total);
+    }
+
+    /// Inserts `symbol` under `name` if no entry exists or the existing entry is not a value symbol.
+    #[inline]
+    pub fn insert_inherited(&self, name: &'static str, symbol: P<Symbol>) {
+        self.0.borrow_mut().insert_inherited(name, symbol);
     }
 
     pub fn delete(&self, name: &str) {
