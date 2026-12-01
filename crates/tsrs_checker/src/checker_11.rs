@@ -13,6 +13,9 @@ use tsrs_diagnostics::Message;
 
 impl Checker {
     // checker.go:21769
+    // notes/mem-lazy.md L6: allocate property caches on first store and avoid copying non-partial entries of
+    // the non-augmented cache into the augmented one (an augmented lookup that misses reads them from the
+    // non-augmented cache, which returns the exact same symbol without changing types, symbols or counters).
     #[cfg_attr(feature = "site-counts", track_caller)]
     pub(crate) fn get_union_or_intersection_property(
         &mut self,
@@ -20,82 +23,128 @@ impl Checker {
         name: &str,
         skip_object_function_property_augment: bool,
     ) -> Option<P<Symbol>> {
-        if self.lazy_prop_cache {
-            return self.get_union_or_intersection_property_lazy_cache(
-                t,
-                name,
-                skip_object_function_property_augment,
-            );
-        }
-        let cache = t
-            .as_union_or_intersection_type()
-            .property_cache_for_write(skip_object_function_property_augment);
-        if let Some(prop) = cache.lookup(name) {
-            return Some(prop);
-        }
-        let prop = self.create_union_or_intersection_property(
+        self.get_union_or_intersection_property_hashed(
             t,
             name,
+            HashedName::new(name),
+            skip_object_function_property_augment,
+        )
+    }
+
+    #[cfg_attr(feature = "site-counts", track_caller)]
+    pub(crate) fn get_union_or_intersection_property_hashed(
+        &mut self,
+        t: P<Type>,
+        name: &str,
+        key: HashedName<'_>,
+        skip_object_function_property_augment: bool,
+    ) -> Option<P<Symbol>> {
+        let d = t.as_union_or_intersection_type();
+        if let Some(prop) = d
+            .property_cache(skip_object_function_property_augment)
+            .and_then(|c| c.lookup_hashed(key))
+        {
+            return Some(prop);
+        }
+        if !skip_object_function_property_augment
+            && let Some(prop) = d.property_cache(true).and_then(|c| c.lookup_hashed(key))
+            && !prop.check_flags().intersects(CheckFlags::Partial)
+        {
+            if self.lazy_prop_cache {
+                self.lazy_member_stats.prop_cache_shared_hits += 1;
+            }
+            return Some(prop);
+        }
+        let prop = self.create_union_or_intersection_property_worker(
+            t,
+            name,
+            key,
             skip_object_function_property_augment,
         );
         if let Some(prop) = prop {
             // The caches are only looked up by name, so the key can be the property's own name when it is the same
             // text (it is for every property this creates), and both caches can share one copy otherwise.
-            let key = if prop.name() == name { prop.name() } else { alloc_str(name) };
-            cache.set(key, prop);
-            // Propagate an entry from the non-augmented cache to the augmented cache unless the property is partial.
-            if skip_object_function_property_augment
+            let stored_key = if prop.name() == name { prop.name() } else { alloc_str(name) };
+            d.property_cache_for_write(skip_object_function_property_augment).set_hashed(
+                stored_key,
+                key.hash(),
+                prop,
+            );
+            if self.lazy_prop_cache
+                && skip_object_function_property_augment
                 && !prop.check_flags().intersects(CheckFlags::Partial)
-            {
-                let augmented_cache =
-                    t.as_union_or_intersection_type().property_cache_for_write(false);
-                if augmented_cache.lookup(name).is_none() {
-                    augmented_cache.set(key, prop);
-                }
-            }
-        }
-        prop
-    }
-
-    // notes/mem-lazy.md L6: the same lookups without allocating a cache before there is something to store, and
-    // without copying non-partial entries of the non-augmented cache into the augmented one: an augmented lookup
-    // that misses reads them from the non-augmented cache, which is what the copy would have given it.
-    #[cfg_attr(feature = "site-counts", track_caller)]
-    fn get_union_or_intersection_property_lazy_cache(
-        &mut self,
-        t: P<Type>,
-        name: &str,
-        skip_object_function_property_augment: bool,
-    ) -> Option<P<Symbol>> {
-        let d = t.as_union_or_intersection_type();
-        if let Some(prop) =
-            d.property_cache(skip_object_function_property_augment).and_then(|c| c.lookup(name))
-        {
-            return Some(prop);
-        }
-        if !skip_object_function_property_augment
-            && let Some(prop) = d.property_cache(true).and_then(|c| c.lookup(name))
-            && !prop.check_flags().intersects(CheckFlags::Partial)
-        {
-            self.lazy_member_stats.prop_cache_shared_hits += 1;
-            return Some(prop);
-        }
-        let prop = self.create_union_or_intersection_property(
-            t,
-            name,
-            skip_object_function_property_augment,
-        );
-        if let Some(prop) = prop {
-            let key = if prop.name() == name { prop.name() } else { alloc_str(name) };
-            d.property_cache_for_write(skip_object_function_property_augment).set(key, prop);
-            if skip_object_function_property_augment
-                && !prop.check_flags().intersects(CheckFlags::Partial)
-                && d.property_cache(false).is_none_or(|c| c.lookup(name).is_none())
+                && d.property_cache(false).is_none_or(|c| c.lookup_hashed(key).is_none())
             {
                 self.lazy_member_stats.prop_cache_copies_avoided += 1;
             }
         }
         prop
+    }
+
+    fn apply_union_or_intersection_prop_flags(
+        &mut self,
+        prop: P<Symbol>,
+        is_union: bool,
+        optional_flag: &mut SymbolFlags,
+        check_flags: &mut CheckFlags,
+        synthetic_flag: &mut CheckFlags,
+    ) {
+        let modifiers = get_declaration_modifier_flags_from_symbol(prop);
+        // tsrs: a declared symbol without a set accessor has its read modifiers for writes.
+        let write_modifiers = if prop.check_flags().intersects(CheckFlags::Synthetic)
+            || prop.flags().intersects(SymbolFlags::SetAccessor)
+        {
+            get_declaration_modifier_flags_from_symbol_ex(prop, true /*isWrite*/)
+        } else {
+            modifiers
+        };
+        if prop.flags().intersects(SymbolFlags::ClassMember) {
+            if is_union {
+                *optional_flag |= prop.flags() & SymbolFlags::Optional;
+            } else {
+                *optional_flag &= prop.flags();
+            }
+        }
+        let has_call_decl = prop.declarations().iter().any(|&d| ast::is_call_expression(d));
+        if is_union {
+            if (!check_flags.intersects(CheckFlags::Readonly) || has_call_decl)
+                && self.is_readonly_symbol_with_modifiers(prop, || modifiers)
+            {
+                *check_flags |= CheckFlags::Readonly;
+            }
+        } else if (check_flags.intersects(CheckFlags::Readonly) || has_call_decl)
+            && !self.is_readonly_symbol_with_modifiers(prop, || modifiers)
+        {
+            *check_flags &= !CheckFlags::Readonly;
+        }
+        if modifiers.intersects(ModifierFlags::Protected)
+            && !modifiers.intersects(ModifierFlags::Public)
+        {
+            *check_flags |= CheckFlags::ContainsProtected;
+        } else if modifiers.intersects(ModifierFlags::Private)
+            && !modifiers.intersects(ModifierFlags::Public)
+        {
+            *check_flags |= CheckFlags::ContainsPrivate;
+        } else {
+            *check_flags |= CheckFlags::ContainsPublic;
+        }
+        if write_modifiers.intersects(ModifierFlags::Protected)
+            && !write_modifiers.intersects(ModifierFlags::Public)
+        {
+            *check_flags |= CheckFlags::ContainsWriteProtected;
+        } else if write_modifiers.intersects(ModifierFlags::Private)
+            && !write_modifiers.intersects(ModifierFlags::Public)
+        {
+            *check_flags |= CheckFlags::ContainsWritePrivate;
+        } else {
+            *check_flags |= CheckFlags::ContainsWritePublic;
+        }
+        if modifiers.intersects(ModifierFlags::Static) {
+            *check_flags |= CheckFlags::ContainsStatic;
+        }
+        if !is_prototype_property(prop) {
+            *synthetic_flag = CheckFlags::SyntheticProperty;
+        }
     }
 
     // checker.go:21793
@@ -106,8 +155,25 @@ impl Checker {
         name: &str,
         skip_object_function_property_augment: bool,
     ) -> Option<P<Symbol>> {
+        self.create_union_or_intersection_property_worker(
+            containing_type,
+            name,
+            HashedName::new(name),
+            skip_object_function_property_augment,
+        )
+    }
+
+    #[cfg_attr(feature = "site-counts", track_caller)]
+    fn create_union_or_intersection_property_worker(
+        &mut self,
+        containing_type: P<Type>,
+        name: &str,
+        key: HashedName<'_>,
+        skip_object_function_property_augment: bool,
+    ) -> Option<P<Symbol>> {
         let mut prop_flags = SymbolFlags::None;
         let mut single_prop: Option<P<Symbol>> = None;
+        let mut single_prop_pending = false;
         let mut prop_set: CheckerOrderedSet<P<Symbol>> = CheckerOrderedSet::default();
         let mut index_types: Vec<P<Type>> = Vec::new();
         let is_union = containing_type.flags().intersects(TypeFlags::Union);
@@ -120,7 +186,6 @@ impl Checker {
         }
         let mut synthetic_flag = CheckFlags::SyntheticMethod;
         let mut merged_instantiations = false;
-        let key = HashedName::new(name);
         for &current in containing_type.types() {
             let t = self.get_apparent_type(current);
             if !self.is_error_type(t) && !t.flags().intersects(TypeFlags::Never) {
@@ -128,6 +193,25 @@ impl Checker {
                     match self.try_resolved_property(t, key, skip_object_function_property_augment)
                     {
                         Some(prop) => prop,
+                        None if t.flags().intersects(TypeFlags::Intersection)
+                            && t.object_flags_lazy()
+                                .intersects(ObjectFlags::IsNeverIntersectionComputed)
+                            && !t
+                                .object_flags_lazy()
+                                .intersects(ObjectFlags::IsNeverIntersection)
+                            && t.as_intersection_type().resolved_apparent_type() == Some(t) =>
+                        {
+                            let p = self.get_property_of_union_or_intersection_type_hashed(
+                                t, name, key, true,
+                            );
+                            if p.is_some() || skip_object_function_property_augment {
+                                p
+                            } else {
+                                self.get_property_of_union_or_intersection_type_hashed(
+                                    t, name, key, false,
+                                )
+                            }
+                        }
                         None => self.get_property_of_type_ex(
                             t,
                             name,
@@ -136,31 +220,32 @@ impl Checker {
                         ),
                     };
                 if let Some(prop) = prop {
-                    let modifiers = get_declaration_modifier_flags_from_symbol(prop);
-                    // tsrs: a declared symbol without a set accessor has its read modifiers for writes.
-                    let write_modifiers = if prop.check_flags().intersects(CheckFlags::Synthetic)
-                        || prop.flags().intersects(SymbolFlags::SetAccessor)
-                    {
-                        get_declaration_modifier_flags_from_symbol_ex(prop, true /*isWrite*/)
-                    } else {
-                        modifiers
-                    };
-                    if prop.flags().intersects(SymbolFlags::ClassMember) {
-                        if is_union {
-                            optional_flag |= prop.flags() & SymbolFlags::Optional;
-                        } else {
-                            optional_flag &= prop.flags();
-                        }
-                    }
                     if single_prop.is_none() {
                         single_prop = Some(prop);
                         prop_flags = tsrs_core::or_else(
                             prop.flags() & SymbolFlags::Accessor,
                             SymbolFlags::Property,
                         );
+                        if !check_flags.intersects(CheckFlags::Partial)
+                            && index_types.is_empty()
+                            && !prop.declarations().iter().any(|&d| ast::is_call_expression(d))
+                        {
+                            single_prop_pending = true;
+                            continue;
+                        }
                     } else if let Some(sp) = single_prop
                         && prop != sp
                     {
+                        if single_prop_pending {
+                            single_prop_pending = false;
+                            self.apply_union_or_intersection_prop_flags(
+                                sp,
+                                is_union,
+                                &mut optional_flag,
+                                &mut check_flags,
+                                &mut synthetic_flag,
+                            );
+                        }
                         let is_instantiation =
                             self.get_target_symbol(prop) == self.get_target_symbol(sp);
                         // If the symbols are instances of one another with identical types - consider the symbols
@@ -201,43 +286,27 @@ impl Checker {
                             prop_flags =
                                 (prop_flags & !SymbolFlags::Accessor) | SymbolFlags::Property;
                         }
+                    } else if single_prop_pending {
+                        continue;
                     }
-                    if is_union && self.is_readonly_symbol_with_modifiers(prop, || modifiers) {
-                        check_flags |= CheckFlags::Readonly;
-                    } else if !is_union
-                        && !self.is_readonly_symbol_with_modifiers(prop, || modifiers)
-                    {
-                        check_flags &= !CheckFlags::Readonly;
-                    }
-                    if modifiers.intersects(ModifierFlags::Protected)
-                        && !modifiers.intersects(ModifierFlags::Public)
-                    {
-                        check_flags |= CheckFlags::ContainsProtected;
-                    } else if modifiers.intersects(ModifierFlags::Private)
-                        && !modifiers.intersects(ModifierFlags::Public)
-                    {
-                        check_flags |= CheckFlags::ContainsPrivate;
-                    } else {
-                        check_flags |= CheckFlags::ContainsPublic;
-                    }
-                    if write_modifiers.intersects(ModifierFlags::Protected)
-                        && !write_modifiers.intersects(ModifierFlags::Public)
-                    {
-                        check_flags |= CheckFlags::ContainsWriteProtected;
-                    } else if write_modifiers.intersects(ModifierFlags::Private)
-                        && !write_modifiers.intersects(ModifierFlags::Public)
-                    {
-                        check_flags |= CheckFlags::ContainsWritePrivate;
-                    } else {
-                        check_flags |= CheckFlags::ContainsWritePublic;
-                    }
-                    if modifiers.intersects(ModifierFlags::Static) {
-                        check_flags |= CheckFlags::ContainsStatic;
-                    }
-                    if !is_prototype_property(prop) {
-                        synthetic_flag = CheckFlags::SyntheticProperty;
-                    }
+                    self.apply_union_or_intersection_prop_flags(
+                        prop,
+                        is_union,
+                        &mut optional_flag,
+                        &mut check_flags,
+                        &mut synthetic_flag,
+                    );
                 } else if is_union {
+                    if single_prop_pending {
+                        single_prop_pending = false;
+                        self.apply_union_or_intersection_prop_flags(
+                            single_prop.unwrap(),
+                            is_union,
+                            &mut optional_flag,
+                            &mut check_flags,
+                            &mut synthetic_flag,
+                        );
+                    }
                     let mut index_info: Option<P<IndexInfo>> = None;
                     if !is_late_bound_name(name) {
                         index_info = self.get_applicable_index_info_for_name(t, name);
@@ -272,6 +341,9 @@ impl Checker {
             // No property was found
             return None;
         };
+        if single_prop_pending {
+            return Some(single_prop);
+        }
         if (!Self::has_common_declaration(&prop_set.values) || prop_set.values.is_empty())
             && (check_flags.intersects(CheckFlags::Partial) || !prop_set.values.is_empty())
             && check_flags.intersects(
@@ -463,6 +535,99 @@ impl NameCounts {
             }
         }
     }
+
+    /// Counts all lists except `skip_idx`, returning the number of distinct entries seen before `skip_idx`.
+    pub fn count_lists_except(&mut self, skip_idx: usize, total: usize) -> usize {
+        self.entries.clear();
+        let size = (total * 2).max(16).next_power_of_two();
+        self.table.clear();
+        self.table.resize(size, 0);
+        let mask = size - 1;
+        let mut before_skip = 0;
+        for (list_idx, &list) in self.lists.iter().enumerate() {
+            if list_idx == skip_idx {
+                before_skip = self.entries.len();
+                continue;
+            }
+            for prop in list {
+                let name = prop.name();
+                let hash = HashedName::new(name).hash();
+                let mut i = hash as usize & mask;
+                loop {
+                    let slot = self.table[i];
+                    if slot == 0 {
+                        self.entries.push((name, hash, 1));
+                        self.table[i] = self.entries.len() as u32;
+                        break;
+                    }
+                    let entry = &mut self.entries[slot as usize - 1];
+                    if entry.1 == hash && (std::ptr::eq(entry.0, name) || entry.0 == name) {
+                        entry.2 += 1;
+                        break;
+                    }
+                    i = (i + 1) & mask;
+                }
+            }
+        }
+        before_skip
+    }
+}
+
+/// Pooled open-addressing set of property names for `get_properties_of_union_or_intersection_type`, using
+/// `HashedName` and pointer-equality fast paths instead of allocating a fresh `FxHashSet<&str>` per call.
+#[derive(Default)]
+pub struct NameSet {
+    entries: Vec<(&'static str, u32)>,
+    table: Vec<u32>,
+}
+
+impl NameSet {
+    pub fn reset(&mut self, expected: usize) {
+        self.entries.clear();
+        let size = (expected * 2).max(16).next_power_of_two();
+        self.table.clear();
+        self.table.resize(size, 0);
+    }
+
+    #[inline]
+    pub fn insert(&mut self, name: &'static str) -> Option<u32> {
+        if self.entries.len() * 2 >= self.table.len() {
+            self.grow();
+        }
+        let hash = HashedName::new(name).hash();
+        let mask = self.table.len() - 1;
+        let mut i = hash as usize & mask;
+        loop {
+            let slot = self.table[i];
+            if slot == 0 {
+                self.entries.push((name, hash));
+                self.table[i] = self.entries.len() as u32;
+                return Some(hash);
+            }
+            let &(existing_name, existing_hash) = &self.entries[slot as usize - 1];
+            if existing_hash == hash && (std::ptr::eq(existing_name, name) || existing_name == name)
+            {
+                return None;
+            }
+            i = (i + 1) & mask;
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self) {
+        let new_size = (self.table.len() * 2).max(16);
+        self.table.clear();
+        self.table.resize(new_size, 0);
+        let mask = new_size - 1;
+        for (idx, &(_, hash)) in self.entries.iter().enumerate() {
+            let mut i = hash as usize & mask;
+            while self.table[i] != 0 {
+                i = (i + 1) & mask;
+            }
+            self.table[i] = idx as u32 + 1;
+        }
+    }
 }
 
 /**
@@ -558,8 +723,13 @@ impl Checker {
             .union(TypeFlags::NonPrimitive)
             .union(TypeFlags::Index)
             .union(TypeFlags::Unknown);
-        if !t.flags().intersects(SLOW) && !t.object_flags().intersects(ObjectFlags::Mapped) {
-            return t;
+        if !t.flags().intersects(SLOW) {
+            if !t.object_flags().intersects(ObjectFlags::Mapped) {
+                return t;
+            }
+            if let Some(resolved) = t.as_mapped_type().resolved_apparent_type.get() {
+                return resolved;
+            }
         }
         self.get_apparent_type_worker(t)
     }
@@ -703,6 +873,11 @@ impl Checker {
         {
             return t;
         }
+        if flags.intersects(TypeFlags::Union)
+            && let Some(reduced_type) = t.as_union_type().resolved_reduced_type()
+        {
+            return reduced_type;
+        }
         // An intersection whose never-reduction is already known (the worker's answer without computing anything).
         if flags.intersects(TypeFlags::Intersection)
             && t.object_flags().intersects(ObjectFlags::IsNeverIntersectionComputed)
@@ -788,11 +963,141 @@ impl Checker {
         let mut counts = self.name_counts_pool.pop().unwrap_or_default();
         counts.lists.clear();
         let mut total = 0;
-        for (i, &t) in types.iter().enumerate() {
+        let mut non_empty = 0usize;
+        let mut big_list_idx = 0usize;
+        let mut big_type_idx = 0usize;
+        let mut big_len = 0usize;
+        for (i, &ct) in types.iter().enumerate() {
             if Some(i) != skipped {
-                let props = self.get_properties_of_type(t);
-                total += props.len();
+                let props = self.get_properties_of_type(ct);
+                let len = props.len();
+                if len > 0 {
+                    non_empty += 1;
+                    if len > big_len {
+                        big_len = len;
+                        big_list_idx = counts.lists.len();
+                        big_type_idx = i;
+                    }
+                }
+                total += len;
                 counts.lists.push(props);
+            }
+        }
+        if skipped.is_none() && non_empty <= 1 {
+            self.name_counts_pool.push(counts);
+            return false;
+        }
+        let big_members = if skipped.is_none() && big_len >= 16 && big_len > total - big_len {
+            let rt = self.get_reduced_apparent_type(types[big_type_idx]);
+            if rt.flags() == TypeFlags::Object
+                && rt.object_flags_lazy().intersects(ObjectFlags::MembersResolved)
+                && !rt.symbol().is_some_and(|s| s.flags().intersects(SymbolFlags::ValueModule))
+            {
+                rt.as_structured_type().members()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(big_members) = big_members {
+            if non_empty == 2 {
+                let other_idx = counts
+                    .lists
+                    .iter()
+                    .enumerate()
+                    .find_map(|(idx, l)| (idx != big_list_idx && !l.is_empty()).then_some(idx))
+                    .unwrap();
+                let other = counts.lists[other_idx];
+                if other_idx < big_list_idx {
+                    let mut result = false;
+                    for &prop in other {
+                        let prop_name = prop.name();
+                        let key = HashedName::new(prop_name);
+                        if big_members.lookup_hashed(key).is_some_and(|s| self.symbol_is_value(s))
+                            && let Some(combined) = self
+                                .get_property_of_union_or_intersection_type_hashed(
+                                    t, prop_name, key,
+                                    true, /*skipObjectFunctionPropertyAugment*/
+                                )
+                            && self.is_never_reduced_property(combined)
+                        {
+                            result = true;
+                            break;
+                        }
+                    }
+                    self.name_counts_pool.push(counts);
+                    return result;
+                }
+                let mut single_match: Option<(&'static str, u32)> = None;
+                let mut multi_match = false;
+                for &prop in other {
+                    let prop_name = prop.name();
+                    let key = HashedName::new(prop_name);
+                    if big_members.lookup_hashed(key).is_some_and(|s| self.symbol_is_value(s)) {
+                        if single_match.is_some() {
+                            multi_match = true;
+                            break;
+                        }
+                        single_match = Some((prop_name, key.hash()));
+                    }
+                }
+                if !multi_match {
+                    let result = single_match.is_some_and(|(prop_name, hash)| {
+                        self.get_property_of_union_or_intersection_type_hashed(
+                            t,
+                            prop_name,
+                            HashedName::from_parts(prop_name, hash),
+                            true, /*skipObjectFunctionPropertyAugment*/
+                        )
+                        .is_some_and(|combined| self.is_never_reduced_property(combined))
+                    });
+                    self.name_counts_pool.push(counts);
+                    return result;
+                }
+            } else {
+                let before_big = counts.count_lists_except(big_list_idx, total - big_len);
+                let mut overlaps = 0usize;
+                let mut after_big_hits = 0usize;
+                for i in 0..counts.entries.len() {
+                    let (name, hash, _) = counts.entries[i];
+                    if big_members
+                        .lookup_hashed(HashedName::from_parts(name, hash))
+                        .is_some_and(|s| self.symbol_is_value(s))
+                    {
+                        counts.entries[i].2 += 1;
+                        if i >= before_big {
+                            after_big_hits += 1;
+                        }
+                    }
+                    if counts.entries[i].2 > 1 {
+                        overlaps += 1;
+                    }
+                }
+                if overlaps == 0 {
+                    self.name_counts_pool.push(counts);
+                    return false;
+                }
+                if after_big_hits == 0 || overlaps == 1 {
+                    let mut result = false;
+                    for &(prop_name, hash, count) in &counts.entries {
+                        if count > 1
+                            && let Some(prop) = self
+                                .get_property_of_union_or_intersection_type_hashed(
+                                    t,
+                                    prop_name,
+                                    HashedName::from_parts(prop_name, hash),
+                                    true, /*skipObjectFunctionPropertyAugment*/
+                                )
+                            && self.is_never_reduced_property(prop)
+                        {
+                            result = true;
+                            break;
+                        }
+                    }
+                    self.name_counts_pool.push(counts);
+                    return result;
+                }
             }
         }
         counts.count_lists(total);
@@ -816,10 +1121,13 @@ impl Checker {
         // Check if any property appears in more than one constituent type and reduces to 'never'.
         // Go in the order the properties were found so the combined properties are created in the same order every time.
         let mut result = false;
-        for &(prop_name, _, count) in &counts.entries {
+        for &(prop_name, hash, count) in &counts.entries {
             if count > 1
-                && let Some(prop) = self.get_property_of_union_or_intersection_type(
-                    t, prop_name, true, /*skipObjectFunctionPropertyAugment*/
+                && let Some(prop) = self.get_property_of_union_or_intersection_type_hashed(
+                    t,
+                    prop_name,
+                    HashedName::from_parts(prop_name, hash),
+                    true, /*skipObjectFunctionPropertyAugment*/
                 )
                 && self.is_never_reduced_property(prop)
             {
@@ -866,9 +1174,15 @@ impl Checker {
     // checker.go:22256
     #[inline]
     pub fn get_reduced_apparent_type(&mut self, t: P<Type>) -> P<Type> {
-        // An object type other than a mapped type is its own reduced and apparent type (most property lookups).
-        if t.flags() == TypeFlags::Object && !t.object_flags().intersects(ObjectFlags::Mapped) {
-            return t;
+        // An object type other than a mapped type (or a mapped type whose apparent type is itself) is its own
+        // reduced and apparent type (most property lookups).
+        if t.flags() == TypeFlags::Object {
+            if !t.object_flags().intersects(ObjectFlags::Mapped) {
+                return t;
+            }
+            if t.as_mapped_type().resolved_apparent_type.get() == Some(t) {
+                return t;
+            }
         }
         self.get_reduced_apparent_type_worker(t)
     }
@@ -1185,29 +1499,27 @@ impl Checker {
             .is_some_and(|c| c.flags().intersects(SymbolFlags::Class | SymbolFlags::Interface));
         if is_class_or_interface_container {
             let container = container.unwrap();
-            result.extend((0..n).filter_map(|i| {
+            let mut rest_members: Vec<P<Symbol>> = Vec::new();
+            for i in 0..n {
                 let (id, symbol) = members.entry(i);
-                if self.is_named_member(symbol, id)
-                    && Self::is_declaration_contained_by(symbol, container)
-                {
-                    Some(symbol)
-                } else {
-                    None
+                if self.is_named_member(symbol, id) {
+                    if Self::is_declaration_contained_by(symbol, container) {
+                        result.push(symbol);
+                    } else {
+                        rest_members.push(symbol);
+                    }
                 }
-            }));
-            contained_count = result.len();
-        }
-        result.extend((0..n).filter_map(|i| {
-            let (id, symbol) = members.entry(i);
-            if self.is_named_member(symbol, id)
-                && (!is_class_or_interface_container
-                    || !Self::is_declaration_contained_by(symbol, container.unwrap()))
-            {
-                Some(symbol)
-            } else {
-                None
             }
-        }));
+            contained_count = result.len();
+            result.extend_from_slice(&rest_members);
+        } else {
+            for i in 0..n {
+                let (id, symbol) = members.entry(i);
+                if self.is_named_member(symbol, id) {
+                    result.push(symbol);
+                }
+            }
+        }
         let (contained, rest) = result.split_at_mut(contained_count);
         self.sort_symbols(contained);
         self.sort_symbols(rest);

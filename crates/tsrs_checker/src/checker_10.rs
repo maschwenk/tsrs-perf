@@ -543,16 +543,24 @@ impl Checker {
         symbols: Option<P<SymbolTable>>,
         base_symbols: &[P<Symbol>],
     ) -> Option<P<SymbolTable>> {
+        if base_symbols.is_empty() {
+            return symbols;
+        }
         let mut symbols = symbols;
-        for &base in base_symbols {
-            if !is_static_private_identifier_property(base) {
-                let s = symbols.and_then(|table| table.lookup(base.name()));
-                if s.is_none() || !s.unwrap().flags().intersects(SymbolFlags::Value) {
-                    if symbols.is_none() {
-                        symbols = Some(SymbolTable::new());
-                    }
-                    symbols.unwrap().set(base.name(), base);
+        if let Some(table) = symbols {
+            table.reserve_total(table.len() + base_symbols.len());
+            for &base in base_symbols {
+                if !is_static_private_identifier_property(base) {
+                    table.insert_inherited(base.name(), base);
                 }
+            }
+            return symbols;
+        }
+        for (idx, &base) in base_symbols.iter().enumerate() {
+            if !is_static_private_identifier_property(base) {
+                let table = *symbols
+                    .get_or_insert_with(|| SymbolTable::with_capacity(base_symbols.len() - idx));
+                table.insert_inherited(base.name(), base);
             }
         }
         symbols
@@ -2560,6 +2568,14 @@ impl Checker {
         };
         if Self::is_mapped_type_with_keyof_constraint_declaration(t) {
             // We have a { [P in keyof T]: X }
+            if modifiers_type.flags().intersects(TypeFlags::Object)
+                && modifiers_type.object_flags_lazy().intersects(ObjectFlags::MembersResolved)
+            {
+                let n = modifiers_type.as_structured_type().properties().len();
+                if n > 16 {
+                    state.members.reserve_total(n);
+                }
+            }
             self.for_each_mapped_type_property_key_type_and_index_signature_key_type(
                 modifiers_type,
                 include,
@@ -2570,6 +2586,12 @@ impl Checker {
             );
         } else {
             let lower_bound = self.get_lower_bound_of_key_type(constraint_type);
+            if lower_bound.flags().intersects(TypeFlags::Union) {
+                let n = lower_bound.types().len();
+                if n > 16 {
+                    state.members.reserve_total(n);
+                }
+            }
             for_each_type(self, lower_bound, |c, key_type| {
                 mapped_type_add_member_for_key_type(c, &mut state, key_type);
             });
@@ -3745,8 +3767,27 @@ impl Checker {
         name: &str,
         skip_object_function_property_augment: bool,
     ) -> Option<P<Symbol>> {
-        let prop =
-            self.get_union_or_intersection_property(t, name, skip_object_function_property_augment);
+        self.get_property_of_union_or_intersection_type_hashed(
+            t,
+            name,
+            HashedName::new(name),
+            skip_object_function_property_augment,
+        )
+    }
+
+    pub(crate) fn get_property_of_union_or_intersection_type_hashed(
+        &mut self,
+        t: P<Type>,
+        name: &str,
+        key: HashedName<'_>,
+        skip_object_function_property_augment: bool,
+    ) -> Option<P<Symbol>> {
+        let prop = self.get_union_or_intersection_property_hashed(
+            t,
+            name,
+            key,
+            skip_object_function_property_augment,
+        );
         // We need to filter out partial properties in union types
         if prop.is_some_and(|p| p.check_flags().intersects(CheckFlags::ReadPartial)) {
             return None;

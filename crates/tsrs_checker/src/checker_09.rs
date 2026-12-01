@@ -2085,8 +2085,9 @@ impl Checker {
         {
             return cached;
         }
-        let members = SymbolTable::new();
-        for prop in self.get_properties_of_object_type(t).iter().copied() {
+        let props = self.get_properties_of_object_type(t);
+        let members = SymbolTable::with_capacity(props.len());
+        for prop in props.iter().copied() {
             let widened = self.get_widened_property(prop, context);
             members.set(prop.name(), widened);
         }
@@ -2715,28 +2716,79 @@ impl Checker {
     ) -> &'static [P<Symbol>] {
         let d = t.as_union_or_intersection_type();
         if d.resolved_properties().is_none() {
-            let mut checked: FxHashSet<&'static str> = FxHashSet::default();
+            let is_union = t.flags().intersects(TypeFlags::Union);
+            let is_intersection = t.flags().intersects(TypeFlags::Intersection);
+            let types = d.types.get();
             let mut props: Vec<P<Symbol>> = Vec::new();
-            for &current in d.types.get() {
-                props.extend(self.get_properties_of_type(current).iter().filter_map(|&prop| {
-                    if checked.insert(prop.name()) {
-
-                        self.get_property_of_union_or_intersection_type(
-                            t,
-                            prop.name(),
-                            t.flags().intersects(TypeFlags::Intersection), /*skipObjectFunctionPropertyAugment*/
-                        )
-                    } else {
-                        None
+            let mut checked: Option<crate::checker_11::NameSet> = None;
+            let mut first_props: Option<&'static [P<Symbol>]> = None;
+            for &current in types {
+                let current_props = self.get_properties_of_type(current);
+                if !current_props.is_empty() {
+                    if is_intersection && current_props.len() > 16 {
+                        let cache = d.property_cache_for_write(true);
+                        let target = if cache.len() <= 32 {
+                            cache.len() + current_props.len()
+                        } else {
+                            current_props.len()
+                        };
+                        if target > cache.len() {
+                            cache.reserve_total(target);
+                        }
                     }
-                }));
+                    let unique_names = first_props.is_none()
+                        && checked.is_none()
+                        && current
+                            .symbol()
+                            .is_none_or(|s| !s.flags().intersects(SymbolFlags::ValueModule));
+                    if unique_names {
+                        first_props = Some(current_props);
+                        props.reserve(current_props.len());
+                        for &prop in current_props {
+                            if let Some(p) = self.get_property_of_union_or_intersection_type(
+                                t,
+                                prop.name(),
+                                is_intersection, /*skipObjectFunctionPropertyAugment*/
+                            ) {
+                                props.push(p);
+                            }
+                        }
+                    } else {
+                        let set = checked.get_or_insert_with(|| {
+                            let mut s = self.name_set_pool.pop().unwrap_or_default();
+                            let prev_len = first_props.map_or(0, <[P<Symbol>]>::len);
+                            s.reset(prev_len + current_props.len());
+                            if let Some(prev) = first_props {
+                                for &prop in prev {
+                                    let _ = s.insert(prop.name());
+                                }
+                            }
+                            s
+                        });
+                        for &prop in current_props {
+                            let name = prop.name();
+                            if let Some(hash) = set.insert(name)
+                                && let Some(p) = self
+                                    .get_property_of_union_or_intersection_type_hashed(
+                                        t,
+                                        name,
+                                        HashedName::from_parts(name, hash),
+                                        is_intersection, /*skipObjectFunctionPropertyAugment*/
+                                    )
+                            {
+                                props.push(p);
+                            }
+                        }
+                    }
+                }
                 // The properties of a union type are those that are present in all constituent types, so
                 // we only need to check the properties of the first type without index signature
-                if t.flags().intersects(TypeFlags::Union)
-                    && self.get_index_infos_of_type(current).is_empty()
-                {
+                if is_union && self.get_index_infos_of_type(current).is_empty() {
                     break;
                 }
+            }
+            if let Some(set) = checked {
+                self.name_set_pool.push(set);
             }
             d.set_resolved_properties(Some(alloc_vec(props)));
         }
@@ -2881,7 +2933,8 @@ impl Checker {
     /// with resolved members and no module symbol, so that `get_property_of_type` answers from the table alone.
     pub(crate) fn resolved_property_source(&self, t: P<Type>) -> Option<ResolvedPropertySource> {
         if t.flags() != TypeFlags::Object
-            || t.object_flags().intersects(ObjectFlags::Mapped)
+            || (t.object_flags().intersects(ObjectFlags::Mapped)
+                && t.as_mapped_type().resolved_apparent_type.get() != Some(t))
             || !t.object_flags_lazy().intersects(ObjectFlags::MembersResolved)
             || t.symbol().is_some_and(|s| s.flags().intersects(SymbolFlags::ValueModule))
         {
@@ -2930,7 +2983,8 @@ impl Checker {
         skip_object_function_property_augment: bool,
     ) -> Option<Option<P<Symbol>>> {
         if t.flags() != TypeFlags::Object
-            || t.object_flags().intersects(ObjectFlags::Mapped)
+            || (t.object_flags().intersects(ObjectFlags::Mapped)
+                && t.as_mapped_type().resolved_apparent_type.get() != Some(t))
             || !t.object_flags_lazy().intersects(ObjectFlags::MembersResolved)
             || t.symbol().is_some_and(|s| s.flags().intersects(SymbolFlags::ValueModule))
         {
@@ -3187,6 +3241,38 @@ impl Checker {
         let index_infos = self.get_index_infos_of_type(t);
         if index_infos.is_empty() {
             return None; // most types: the name's literal type is not needed
+        }
+        // Fast path when every index signature has a primitive key type (`string`, `number`, or `symbol`):
+        // avoids allocating or looking up a string literal type for `name`.
+        let mut string_info: Option<P<IndexInfo>> = None;
+        let mut number_info: Option<P<IndexInfo>> = None;
+        let mut all_primitive = true;
+        for &info in index_infos {
+            let key = info.key_type();
+            if key == self.string_type {
+                if string_info.is_some() {
+                    all_primitive = false;
+                    break;
+                }
+                string_info = Some(info);
+            } else if key == self.number_type {
+                if number_info.is_some() {
+                    all_primitive = false;
+                    break;
+                }
+                number_info = Some(info);
+            } else if key != self.es_symbol_type {
+                all_primitive = false;
+                break;
+            }
+        }
+        if all_primitive {
+            if let Some(num_info) = number_info
+                && is_numeric_literal_name(name)
+            {
+                return Some(num_info);
+            }
+            return string_info;
         }
         let key_type = self.get_string_literal_type(name);
         self.find_applicable_index_info(index_infos, key_type)

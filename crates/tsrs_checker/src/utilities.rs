@@ -463,40 +463,72 @@ impl Checker {
     /// file of the program indexed, `compare_symbols` orders by (a first declaration, its file's index, its position,
     /// name, id), lexicographically. False (nothing sorted) when a declaration's file has no index.
     fn sort_symbols_by_key(&mut self, symbols: &mut [P<Symbol>]) -> bool {
-        let mut keyed: Vec<(bool, usize, tsrs_core::TextPos, &'static str, P<Symbol>)> =
-            Vec::with_capacity(symbols.len());
-        for &symbol in symbols.iter() {
+        let mut keyed = std::mem::take(&mut self.sort_symbols_buf);
+        keyed.clear();
+        keyed.reserve(symbols.len());
+        let mut last_parent: Option<P<Node>> = None;
+        let mut last_file: tsrs_core::ptr::PKey = 0;
+        let mut last_index: usize = 0;
+        let mut strictly_sorted = true;
+        let mut prev_key: u64 = 0;
+        for (i, &symbol) in symbols.iter().enumerate() {
             let key = match symbol.declarations().first() {
                 Some(&d) => {
-                    let (file, index) = self.source_file_and_index_of_node(d);
+                    let (file, index) = if let Some(parent) = d.parent() {
+                        if Some(parent) == last_parent {
+                            (last_file, last_index)
+                        } else {
+                            let (file, index) = self.source_file_and_index_of_node(parent);
+                            last_parent = Some(parent);
+                            last_file = file;
+                            last_index = index;
+                            (file, index)
+                        }
+                    } else {
+                        self.source_file_and_index_of_node(d)
+                    };
                     // Index 0 is also what a file without one gets.
                     if file == 0
                         || index == 0
                             && ast::get_source_file_of_node(d)
                                 .is_none_or(|s| !self.file_index_map.contains_key(&s))
                     {
+                        self.sort_symbols_buf = keyed;
                         return false;
                     }
-                    (false, index, d.pos())
+                    let Ok(idx32) = u32::try_from(index) else {
+                        self.sort_symbols_buf = keyed;
+                        return false;
+                    };
+                    if idx32 == u32::MAX {
+                        self.sort_symbols_buf = keyed;
+                        return false;
+                    }
+                    (u64::from(idx32) << 32) | u64::from(d.pos().order_key())
                 }
-                None => (true, 0, tsrs_core::TextPos::Synthetic),
+                None => u64::MAX,
             };
-            keyed.push((key.0, key.1, key.2, symbol.name(), symbol));
+            if i > 0 && key <= prev_key {
+                strictly_sorted = false;
+            }
+            prev_key = key;
+            keyed.push((key, symbol));
         }
-        // The id last, and only for a tie (getting it assigns one, as in `compare_symbols_worker`).
-        keyed.sort_by(|a, b| {
-            (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)).then_with(|| compare_names(a.3, b.3)).then_with(
-                || {
-                    if a.4 == b.4 {
+        if !strictly_sorted {
+            // The id last, and only for a tie (getting it assigns one, as in `compare_symbols_worker`).
+            keyed.sort_by(|a, b| {
+                a.0.cmp(&b.0).then_with(|| compare_names(a.1.name(), b.1.name())).then_with(|| {
+                    if a.1 == b.1 {
                         return Ordering::Equal;
                     }
-                    ast::get_symbol_id(a.4).0.cmp(&ast::get_symbol_id(b.4).0)
-                },
-            )
-        });
-        for (slot, k) in symbols.iter_mut().zip(keyed) {
-            *slot = k.4;
+                    ast::get_symbol_id(a.1).0.cmp(&ast::get_symbol_id(b.1).0)
+                })
+            });
+            for (slot, &(_, sym)) in symbols.iter_mut().zip(keyed.iter()) {
+                *slot = sym;
+            }
         }
+        self.sort_symbols_buf = keyed;
         true
     }
 
