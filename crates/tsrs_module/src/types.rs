@@ -36,6 +36,13 @@ pub trait Resolver: Send + Sync {
         redirected_reference: Option<&dyn ResolvedProjectReference>,
     ) -> (P<ResolvedTypeReferenceDirective>, Vec<DiagAndArgs>);
     fn get_resolution_data(&self) -> P<ResolutionData>;
+    fn get_package_scope_for_path(
+        &self,
+        directory: &str,
+        host: &dyn ResolutionHost,
+    ) -> Option<P<crate::packagejson::InfoCacheEntry>> {
+        self.get_resolution_data().get().new_resolver(host).get_package_scope_for_path(directory)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

@@ -548,6 +548,10 @@ pub fn get_normalized_absolute_path(file_name: &str, current_directory: &str) ->
         return simple_normalized.to_string();
     }
 
+    get_normalized_absolute_path_slow(&file_name, root_length)
+}
+
+fn get_normalized_absolute_path_slow(file_name: &str, root_length: usize) -> String {
     let fb = file_name.as_bytes();
     let length = fb.len();
     let root = &file_name[..root_length];
@@ -647,12 +651,12 @@ pub fn get_normalized_absolute_path(file_name: &str, current_directory: &str) ->
         return normalized;
     }
     if length > root_length {
-        return remove_trailing_directory_separators(&file_name).to_string();
+        return remove_trailing_directory_separators(file_name).to_string();
     }
     if length == root_length {
-        return ensure_trailing_directory_separator(&file_name);
+        return ensure_trailing_directory_separator(file_name);
     }
-    file_name
+    file_name.to_string()
 }
 
 fn simple_normalize_path(path: &str) -> Option<std::borrow::Cow<'_, str>> {
@@ -662,14 +666,22 @@ fn simple_normalize_path(path: &str) -> Option<std::borrow::Cow<'_, str>> {
         return Some(Cow::Borrowed(path));
     }
     // Some paths only require cleanup of `/./` or leading `./`
+    if !path.contains("/./") {
+        let trimmed = path.strip_prefix("./")?;
+        if !has_relative_path_segment(trimmed) && !trimmed.starts_with('/') {
+            return Some(Cow::Borrowed(trimmed));
+        }
+        return None;
+    }
     let simplified = path.replace("/./", "/");
-    let trimmed = simplified.strip_prefix("./").unwrap_or(&simplified);
-    if trimmed != path
-        && !has_relative_path_segment(trimmed)
-        && !(trimmed != simplified && trimmed.starts_with('/'))
-    {
-        // If we trimmed a leading "./" and the path now starts with "/", we changed the meaning
-        return Some(Cow::Owned(trimmed.to_string()));
+    if let Some(trimmed) = simplified.strip_prefix("./") {
+        if !has_relative_path_segment(trimmed) && !trimmed.starts_with('/') {
+            return Some(Cow::Owned(trimmed.to_string()));
+        }
+        return None;
+    }
+    if !has_relative_path_segment(&simplified) {
+        return Some(Cow::Owned(simplified));
     }
     None
 }
@@ -747,7 +759,7 @@ pub fn normalize_path(path: &str) -> String {
     if let Some(normalized) = simple_normalize_path(path) {
         return normalized.into_owned();
     }
-    let mut normalized = get_normalized_absolute_path(path, "");
+    let mut normalized = get_normalized_absolute_path_slow(path, get_root_length(path));
     if !normalized.is_empty() && has_trailing_directory_separator(path) {
         normalized = ensure_trailing_directory_separator(&normalized);
     }
@@ -1375,7 +1387,7 @@ impl Path {
 }
 
 pub fn has_extension(file_name: &str) -> bool {
-    get_base_file_name(file_name).contains('.')
+    get_base_file_name_cow(file_name).contains('.')
 }
 
 /// Go `(volume, rest, ok)` -> `Some((volume, rest))`; on failure the rest is the whole path.

@@ -5,10 +5,11 @@ pub enum PathBuffer {
     Extension,
     Suffix,
     PackageJson,
+    NodeModules,
 }
 
 thread_local! {
-    static PATHS: [Cell<String>; 3] = const { [const { Cell::new(String::new()) }; 3] };
+    static PATHS: [Cell<String>; 4] = const { [const { Cell::new(String::new()) }; 4] };
 }
 
 // Like oxc-resolver's scratch paths, keep capacity across requests on each worker. Take the buffer out before

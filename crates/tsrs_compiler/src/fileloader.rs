@@ -1049,11 +1049,10 @@ pub(crate) fn source_file_meta_data(
         };
     }
 
-    let package_json_scope = resolver
-        .get_resolution_data()
-        .get()
-        .new_resolver(project_references.host)
-        .get_package_scope_for_path(&tspath::get_directory_path_cow(file_name));
+    let package_json_scope = resolver.get_package_scope_for_path(
+        &tspath::get_directory_path_cow(file_name),
+        project_references.host,
+    );
     let module_resolution_kind =
         opts.config.compiler_options().unwrap().get_module_resolution_kind();
 
@@ -1935,22 +1934,25 @@ fn source_file_from_reference(
     reference_text: &str,
 ) -> (String, Option<SourceFileFromReferenceDiagnostic>) {
     let allow_non_ts_extensions = options.allow_non_ts_extensions.is_true();
-    let diagnostic_file_name = tspath::normalize_slashes(reference_text);
     if tspath::is_network_path(file_name) {
         return (
             String::new(),
             Some(SourceFileFromReferenceDiagnostic {
                 message: &diagnostics::NETWORK_PATH_0_IS_NOT_SUPPORTED,
-                args: vec![diagnostic_file_name],
+                args: vec![tspath::normalize_slashes(reference_text)],
             }),
         );
     }
     if tspath::has_extension(file_name) {
-        let canonical_file_name =
-            tspath::get_canonical_file_name(file_name, fs.use_case_sensitive_file_names());
+        let canonical_file_name = if fs.use_case_sensitive_file_names() {
+            std::borrow::Cow::Borrowed(file_name)
+        } else {
+            std::borrow::Cow::Owned(tspath::to_file_name_lower_case(file_name))
+        };
         if !allow_non_ts_extensions
             && !is_supported_extension(supported_extensions_with_json, &canonical_file_name)
         {
+            let diagnostic_file_name = tspath::normalize_slashes(reference_text);
             if tspath::has_js_file_extension(&canonical_file_name) {
                 return (
                     String::new(),
@@ -1974,7 +1976,7 @@ fn source_file_from_reference(
                 String::new(),
                 Some(SourceFileFromReferenceDiagnostic {
                     message: &diagnostics::FILE_0_NOT_FOUND,
-                    args: vec![diagnostic_file_name],
+                    args: vec![tspath::normalize_slashes(reference_text)],
                 }),
             );
         }
@@ -1990,10 +1992,11 @@ fn source_file_from_reference(
             String::new(),
             Some(SourceFileFromReferenceDiagnostic {
                 message: &diagnostics::FILE_0_NOT_FOUND,
-                args: vec![diagnostic_file_name],
+                args: vec![tspath::normalize_slashes(reference_text)],
             }),
         );
     }
+    let diagnostic_file_name = tspath::normalize_slashes(reference_text);
 
     if let Some(result) = supported_extensions[0].iter().find_map(|ext| {
         let candidate = format!("{file_name}{ext}");
