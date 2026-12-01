@@ -1565,13 +1565,12 @@ pub struct Checker {
     pub(crate) skip_direct_inference_nodes: Set<P<Node>>,
     pub(crate) ctx: Option<Context>, // Go nil until checkSourceFile
     pub(crate) active_mappers: Vec<P<TypeMapper>>,
-    pub(crate) active_type_mappers_caches: Vec<PackedMap<CacheHashKey, P<Type>>>,
+    pub(crate) active_type_mappers_caches: Vec<ActiveMapperCache>,
     // Mappers and inference contexts `getConditionalType` made, recycled when it returns (notes/mem-recycle.md).
     pub(crate) scratch_mappers: Vec<P<TypeMapper>>,
     pub(crate) scratch_contexts: Vec<P<InferenceContext>>,
     /// `getTailRecursionRoot` mappers with the type-argument lists made for them, recycled with `scratch_mappers`.
     pub(crate) scratch_mapper_lists: Vec<(P<TypeMapper>, &'static [P<Type>])>,
-    pub(crate) free_type_mapper_caches: Vec<PackedMap<CacheHashKey, P<Type>>>, // Rust-only: cleared maps for reuse (Go keeps them in the slice capacity)
     pub(crate) free_type_lists: Vec<Vec<P<Type>>>, // Rust-only: empty buffers for `instantiate_types_changed`
     pub(crate) free_strings: Vec<String>, // Rust-only: empty buffers for text built and dropped in one call
     pub(crate) free_name_sets: Vec<FxHashSet<&'static str>>, // Rust-only: empty sets for names seen during one walk
@@ -1995,7 +1994,6 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         scratch_mappers: Vec::new(),
         scratch_contexts: Vec::new(),
         scratch_mapper_lists: Vec::new(),
-        free_type_mapper_caches: Vec::new(),
         free_type_lists: Vec::new(),
         free_strings: Vec::new(),
         free_name_sets: Vec::new(),
@@ -2572,7 +2570,6 @@ impl Checker {
             scratch_mappers: Vec::new(),
             scratch_contexts: Vec::new(),
             scratch_mapper_lists: Vec::new(),
-            free_type_mapper_caches: Vec::new(),
             free_type_lists: Vec::new(),
             free_strings: Vec::new(),
             free_name_sets: Vec::new(),

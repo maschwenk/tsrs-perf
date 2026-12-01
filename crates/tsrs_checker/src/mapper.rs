@@ -302,78 +302,111 @@ impl TypeMapper {
         self.second.set(self.second.get() | ESCAPED);
     }
 
-    pub(crate) fn map(&self, c: &mut Checker, t: P<Type>) -> P<Type> {
-        let mut ordered = false;
-        match self.data_with_array_order(&mut ordered) {
-            TypeMapperData::Simple { source, target } => {
-                if t == source {
-                    target
-                } else {
-                    t
+    /// Leaf fast path for the common pure mapper kinds (no `Checker` access, so no callee-saved register spills).
+    #[inline]
+    fn try_map_pure(&self, t: P<Type>) -> Option<P<Type>> {
+        match self.first & TAG_MASK {
+            TAG_SIMPLE => match self.data() {
+                TypeMapperData::Simple { source, target } => {
+                    Some(if t == source { target } else { t })
                 }
-            }
-            TypeMapperData::Array { sources, targets } => {
-                if ordered {
-                    return match sources.binary_search_by_key(&t.id, |source| source.id) {
-                        Ok(i) if sources[i] == t => targets[i],
-                        _ => t,
-                    };
-                }
-                if let Some(result) = sources
-                    .iter()
-                    .enumerate()
-                    .find_map(|(i, s)| if t == *s { Some(targets[i]) } else { None })
-                {
-                    return result;
-                }
-                t
-            }
-            TypeMapperData::ArrayToSingle { sources, target } => {
-                if sources.contains(&t) {
-                    target
-                } else {
-                    t
-                }
-            }
-            TypeMapperData::Deferred { data } => {
-                if let Some(result) = data
-                    .sources
-                    .iter()
-                    .enumerate()
-                    .find_map(|(i, s)| if t == *s { Some(data.targets[i](c)) } else { None })
-                {
-                    return result;
-                }
-                t
-            }
-            TypeMapperData::Function { f } => f(c, t),
-            TypeMapperData::Merged { m1, m2 } => {
-                let t1 = m1.map(c, t);
-                m2.map(c, t1)
-            }
-            TypeMapperData::Composite { m1, m2 } => {
-                let t1 = m1.map(c, t);
-                if t1 != t {
-                    return c.instantiate_type(t1, Some(m2));
-                }
-                m2.map(c, t)
-            }
-            TypeMapperData::Inference { n, fixing } => {
-                let inferences = n.inferences.get();
-                if let Some((i, inference)) = inferences
-                    .iter()
-                    .enumerate()
-                    .find(|(_, inference)| Some(t) == inference.type_parameter.get())
-                {
-                    if fixing && !inference.is_fixed.get() {
-                        // Before committing to an inference, infer from the collected intra-expression sites.
-                        c.infer_from_intra_expression_sites(n);
-                        clear_cached_inferences(n.inferences.get());
-                        inference.is_fixed.set(true);
+                _ => unreachable!(),
+            },
+            TAG_ARRAY => match self.data() {
+                TypeMapperData::Array { sources, targets } => {
+                    for (i, &s) in sources.iter().enumerate() {
+                        if t == s {
+                            return Some(targets[i]);
+                        }
                     }
-                    return c.get_inferred_type(n, i);
+                    Some(t)
                 }
-                t
+                _ => unreachable!(),
+            },
+            TAG_ARRAY_TO_SINGLE => match self.data() {
+                TypeMapperData::ArrayToSingle { sources, target } => {
+                    Some(if sources.contains(&t) { target } else { t })
+                }
+                _ => unreachable!(),
+            },
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn map(&self, c: &mut Checker, t: P<Type>) -> P<Type> {
+        if let Some(r) = self.try_map_pure(t) {
+            return r;
+        }
+        self.map_slow(c, t)
+    }
+
+    #[inline(never)]
+    fn map_slow(&self, c: &mut Checker, mut t: P<Type>) -> P<Type> {
+        let mut cur: &TypeMapper = self;
+        loop {
+            if let Some(r) = cur.try_map_pure(t) {
+                return r;
+            }
+            let mut ordered = false;
+            match cur.data_with_array_order(&mut ordered) {
+                TypeMapperData::Simple { source, target } => {
+                    return if t == source { target } else { t };
+                }
+                TypeMapperData::Array { sources, targets } => {
+                    if ordered {
+                        return match sources.binary_search_by_key(&t.id, |source| source.id) {
+                            Ok(i) if sources[i] == t => targets[i],
+                            _ => t,
+                        };
+                    }
+                    for (i, &s) in sources.iter().enumerate() {
+                        if t == s {
+                            return targets[i];
+                        }
+                    }
+                    return t;
+                }
+                TypeMapperData::ArrayToSingle { sources, target } => {
+                    return if sources.contains(&t) { target } else { t };
+                }
+                TypeMapperData::Deferred { data } => {
+                    for (i, &s) in data.sources.iter().enumerate() {
+                        if t == s {
+                            return data.targets[i](c);
+                        }
+                    }
+                    return t;
+                }
+                TypeMapperData::Function { f } => return f(c, t),
+                TypeMapperData::Merged { m1, m2 } => {
+                    t = m1.map(c, t);
+                    cur = m2.get();
+                }
+                TypeMapperData::Composite { m1, m2 } => {
+                    let t1 = m1.map(c, t);
+                    if t1 != t {
+                        return c.instantiate_type(t1, Some(m2));
+                    }
+                    cur = m2.get();
+                }
+                TypeMapperData::Inference { n, fixing } => {
+                    let inferences = n.inferences.get();
+                    if let Some((i, inference)) = inferences
+                        .iter()
+                        .enumerate()
+                        .find(|(_, inference)| Some(t) == inference.type_parameter.get())
+                    {
+                        if fixing && !inference.is_fixed.get() {
+                            // Before committing to an inference, infer from the collected intra-expression sites.
+                            c.infer_from_intra_expression_sites(n);
+                            clear_cached_inferences(n.inferences.get());
+                            inference.is_fixed.set(true);
+                        }
+                        return c.get_inferred_type(n, i);
+                    }
+                    return t;
+                }
             }
         }
     }

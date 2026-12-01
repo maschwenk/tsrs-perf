@@ -1656,24 +1656,27 @@ impl Checker {
             return self.error_type;
         }
         let index = self.find_active_mapper(m);
-        // A mapper that was not active gets a cleared cache, and nothing is stored in it for this call (the result is
-        // stored only when the mapper was already active), so its lookup can only miss: no key is built for it.
-        let key = if let Some(index) = index {
-            let key = active_mapper_cache_key(t, alias);
-            if let Some(cached_type) = self.active_type_mappers_caches[index].get(&key) {
+        // A mapper that was not active gets an empty cache, and nothing is stored in it for this call (the result is
+        // stored only when the mapper was already active), so its lookup can only miss.
+        let mut aliased_key = None;
+        if let Some(index) = index {
+            let cached = if let Some(alias) = alias {
+                let k = active_mapper_aliased_key(t, alias);
+                aliased_key = Some(k);
+                self.active_type_mappers_caches[index].get_aliased(&k)
+            } else {
+                self.active_type_mappers_caches[index].get_unaliased(t)
+            };
+            if let Some(cached_type) = cached {
                 crate::sitecount::hit("active mapper cache (instantiateTypeWithAlias)", "hit");
                 return cached_type;
             }
-            Some(key)
         } else {
             self.push_active_mapper(m);
             debug_assert!(
-                self.active_type_mappers_caches
-                    .last()
-                    .is_some_and(super::packedmap::PackedMap::is_empty)
+                self.active_type_mappers_caches[self.active_mappers.len() - 1].is_empty()
             );
-            None
-        };
+        }
         crate::sitecount::hit(
             "active mapper cache (instantiateTypeWithAlias)",
             if index.is_none() { "miss (new mapper)" } else { "miss (active mapper)" },
@@ -1683,39 +1686,26 @@ impl Checker {
         crate::sitecount::hit("instantiation", type_kind_label(t.flags(), t.object_flags()));
         self.instantiation_stack.push(t);
         let result = self.instantiate_type_worker(t, m, alias);
-        match key {
-            None => self.pop_active_mapper(),
-            Some(key) => {
-                self.active_type_mappers_caches[index.unwrap()].insert(key, result);
+        if let Some(index) = index {
+            if let Some(k) = aliased_key {
+                self.active_type_mappers_caches[index].insert_aliased(k, result);
+            } else {
+                self.active_type_mappers_caches[index].insert_unaliased(t, result);
             }
+        } else {
+            self.pop_active_mapper();
         }
         self.instantiation_stack.pop();
         result
     }
 }
 
-/// The high word of an active mapper cache key without an alias (any constant; see `active_mapper_cache_key`).
-const ACTIVE_MAPPER_TYPE_KEY: u64 = 0x7f4a_7c15_9e37_79b9;
-
-/// The key of `t` (instantiated with `alias`) in an active mapper's cache (Go `instantiateTypeWithAlias`).
-///
-/// Go hashes `write_type` + `write_alias` with xxh3-128 and only compares keys for equality, and these caches are
-/// private to this function. Without an alias the key is the type id itself, spread by an odd multiplier (a
-/// bijection, so two ids never share a key) under a fixed high word; an xxh3 key of an aliased instantiation
-/// matches one of these with the same 2^-128 odds as two xxh3 keys match each other.
-#[inline]
-fn active_mapper_cache_key(t: P<Type>, alias: Option<P<TypeAlias>>) -> CacheHashKey {
-    if alias.is_none() {
-        CacheHashKey {
-            hi: ACTIVE_MAPPER_TYPE_KEY,
-            lo: u64::from(t.id.0).wrapping_mul(0x9e37_79b9_7f4a_7c15),
-        }
-    } else {
-        let mut b = KeyBuilder::default();
-        b.write_type(t);
-        b.write_alias(alias);
-        b.hash()
-    }
+#[inline(never)]
+fn active_mapper_aliased_key(t: P<Type>, alias: P<TypeAlias>) -> CacheHashKey {
+    let mut b = KeyBuilder::default();
+    b.write_type(t);
+    b.write_alias(Some(alias));
+    b.hash()
 }
 
 impl Checker {
@@ -1793,33 +1783,31 @@ impl Checker {
     // checker.go:22571
     fn push_active_mapper(&mut self, mapper: P<TypeMapper>) {
         self.active_mappers.push(mapper);
-        // Go reuses a cleared map left in the slice capacity by popActiveMapper (here: a pool of cleared maps).
-        let cache = self.free_type_mapper_caches.pop().unwrap_or_default();
-        self.active_type_mappers_caches.push(cache);
+        // Keep caches in place up to high-water depth (Go reuses cleared maps in slice capacity).
+        if self.active_type_mappers_caches.len() < self.active_mappers.len() {
+            self.active_type_mappers_caches.push(ActiveMapperCache::default());
+        }
     }
 
     // checker.go:22586
     fn pop_active_mapper(&mut self) {
         self.active_mappers.pop();
-        // Go clears the map and leaves it in the list for later reuse.
-        let mut cache = self.active_type_mappers_caches.pop().unwrap();
-        if cache.capacity() > 64 && cache.capacity() > 4 * cache.len() {
-            // A table one large instantiation grew is not worth clearing (clearing touches every bucket).
-            cache = PackedMap::default();
-        } else {
-            cache.clear();
-        }
-        self.free_type_mapper_caches.push(cache);
+        self.active_type_mappers_caches[self.active_mappers.len()].clear();
     }
 
     // checker.go:22596
+    #[inline]
     fn find_active_mapper(&self, mapper: P<TypeMapper>) -> Option<usize> {
+        let len = self.active_mappers.len();
+        if len > 0 && self.active_mappers[len - 1] == mapper {
+            return Some(len - 1);
+        }
         find_last_index(&self.active_mappers, |&m| m == mapper)
     }
 
     // checker.go:22600
     pub(crate) fn clear_active_mapper_caches(&mut self) {
-        for cache in &mut self.active_type_mappers_caches {
+        for cache in &mut self.active_type_mappers_caches[..self.active_mappers.len()] {
             cache.clear();
         }
     }
@@ -2063,6 +2051,7 @@ impl Checker {
     // InstantiationExpressionType (ObjectFlagsInstantiationExpressionType)
     // MappedType (ObjectFlagsMapped)
     // checker.go:22729
+    #[inline(never)]
     fn get_object_type_instantiation(
         &mut self,
         t: P<Type>,
@@ -2131,12 +2120,23 @@ impl Checker {
         // We are instantiating an anonymous type that has one or more type parameters in scope. Apply the
         // mapper to the type parameters to produce the effective list of type arguments, and compute the
         // instantiation cache key from the type IDs of the type arguments.
-        let mut type_arguments = self.free_type_lists.pop().unwrap_or_default();
-        type_arguments.extend(
-            type_parameters
-                .iter()
-                .map(|&tp| self.map_type_with_composite_mapper(tp, t.mapper(), m.unwrap())),
-        );
+        let mut stack_args = [t; 4];
+        let mut heap_args: Option<Vec<P<Type>>> = None;
+        let type_arguments: &[P<Type>] = if type_parameters.len() <= stack_args.len() {
+            for (dst, &tp) in stack_args.iter_mut().zip(type_parameters) {
+                *dst = self.map_type_with_composite_mapper(tp, t.mapper(), m.unwrap());
+            }
+            &stack_args[..type_parameters.len()]
+        } else {
+            let mut v = self.free_type_lists.pop().unwrap_or_default();
+            v.extend(
+                type_parameters
+                    .iter()
+                    .map(|&tp| self.map_type_with_composite_mapper(tp, t.mapper(), m.unwrap())),
+            );
+            heap_args = Some(v);
+            heap_args.as_deref().unwrap()
+        };
         let pending =
             if alias.is_none() { self.instantiate_type_alias_pending(t.alias(), m) } else { None };
         let new_alias = AliasArg::given_or_pending(alias, pending.as_ref());
@@ -2147,24 +2147,33 @@ impl Checker {
             "object type instantiation of an interface target"
         );
         let key = get_type_instantiation_key(
-            &type_arguments,
+            type_arguments,
             new_alias,
             t.object_flags().intersects(ObjectFlags::SingleSignatureType),
         );
         // Shared graph: a fork's table for a frozen target holds only what the fork added; the seed's
         // entries are read through.
-        let from_seed = self.object_type_instantiations.base_get(&target).and_then(|m| m.get(&key));
-        let instantiations =
-            self.object_type_instantiations.own.entry(target).or_insert_with(|| {
+        let (had_own, mut result) = match self.object_type_instantiations.own.get(&target) {
+            Some(instantiations) => (true, instantiations.get(&key)),
+            None => (false, None),
+        };
+        if result.is_none() {
+            result = self.object_type_instantiations.base_get(&target).and_then(|m| m.get(&key));
+            if !had_own {
                 let initial_key =
                     get_type_instantiation_key(type_parameters, target.alias().into(), false);
-                PackedMap::from_one(initial_key, target)
-            });
-        let mut result = instantiations.get(&key).or(from_seed);
+                self.object_type_instantiations
+                    .own
+                    .insert(target, PackedMap::from_one(initial_key, target));
+                if result.is_none() && key == initial_key {
+                    result = Some(target);
+                }
+            }
+        }
         if result.is_none() {
             let too_complex_before = self.too_complex_reports;
             let new_alias = new_alias.alias();
-            let mut new_mapper = new_type_mapper(type_parameters, alloc_slice(&type_arguments));
+            let mut new_mapper = new_type_mapper(type_parameters, alloc_slice(type_arguments));
             if target.object_flags().intersects(ObjectFlags::SingleSignatureType)
                 && let Some(m) = m
             {
@@ -2223,7 +2232,9 @@ impl Checker {
             }
             result = Some(r);
         }
-        self.free_type_list(type_arguments);
+        if let Some(v) = heap_args {
+            self.free_type_list(v);
+        }
         result.unwrap()
     }
 
@@ -2399,24 +2410,30 @@ impl Checker {
             // mapper to the type parameters to produce the effective list of type arguments, and compute the
             // instantiation cache key from the type IDs of the type arguments.
             let outer_type_parameters = root.outer_type_parameters.get();
-            let mut type_arguments = self.free_type_lists.pop().unwrap_or_default();
-            type_arguments.reserve(outer_type_parameters.len());
-            for &tp in outer_type_parameters {
-                // With m1, this is what the composite mapper's Map does.
-                let mapped = match m1 {
-                    Some(m1) => {
-                        let t1 = m1.map(self, tp);
-                        if t1 == tp {
-                            mapper.map(self, tp)
-                        } else {
-                            self.instantiate_type(t1, Some(mapper))
-                        }
-                    }
-                    None => mapper.map(self, tp),
-                };
-                type_arguments.push(mapped);
-            }
-            let key = get_conditional_type_key(&type_arguments, alias, for_constraint);
+            let map_tp = |c: &mut Checker, tp: P<Type>| match m1 {
+                Some(m1) => {
+                    let t1 = m1.map(c, tp);
+                    if t1 == tp { mapper.map(c, tp) } else { c.instantiate_type(t1, Some(mapper)) }
+                }
+                None => mapper.map(c, tp),
+            };
+            let mut stack_args = [t; 4];
+            let mut heap_args: Option<Vec<P<Type>>> = None;
+            let type_arguments: &[P<Type>] = if outer_type_parameters.len() <= stack_args.len() {
+                for (dst, &tp) in stack_args.iter_mut().zip(outer_type_parameters) {
+                    *dst = map_tp(self, tp);
+                }
+                &stack_args[..outer_type_parameters.len()]
+            } else {
+                let mut v = self.free_type_lists.pop().unwrap_or_default();
+                v.reserve(outer_type_parameters.len());
+                for &tp in outer_type_parameters {
+                    v.push(map_tp(self, tp));
+                }
+                heap_args = Some(v);
+                heap_args.as_deref().unwrap()
+            };
+            let key = get_conditional_type_key(type_arguments, alias, for_constraint);
             let mut result = root.instantiations.get(&key);
             if result.is_none() {
                 let too_complex_before = self.too_complex_reports;
@@ -2425,7 +2442,7 @@ impl Checker {
                 });
                 let mut census_fan_out: Option<usize> = None;
                 let mut census_nevers = 0u64;
-                let type_argument_list = tsrs_core::alloc_slice_recycled(&type_arguments);
+                let type_argument_list = tsrs_core::alloc_slice_recycled(type_arguments);
                 let new_mapper = new_type_mapper(outer_type_parameters, type_argument_list);
                 let check_type = root.check_type.get().unwrap();
                 let mut distribution_type: Option<P<Type>> = None;
@@ -2513,7 +2530,9 @@ impl Checker {
                     }
                 }
             }
-            self.free_type_list(type_arguments);
+            if let Some(v) = heap_args {
+                self.free_type_list(v);
+            }
             return result.unwrap();
         }
         t
