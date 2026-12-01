@@ -1,60 +1,74 @@
 use crate::*;
 
 // Non-function declarations in diagnostics.go (hand-ported in types.rs):
-//   type GetSymbolAccessibilityDiagnostic (diagnostics.go:10)
 //   type SymbolAccessibilityDiagnostic (diagnostics.go:12)
 
-// The `wrap*DiagnosticSelector` functions return a `GetSymbolAccessibilityDiagnostic` (`Rc<dyn Fn>`) that captures
-// the selector, so the selector is `Fn + 'static` (Go passes named functions and one closure).
+// Diagnostic selectors are evaluated lazily from `DiagnosticContext` when an accessibility error is reported,
+// avoiding per-node closure allocations.
 
 // diagnostics.go:18
-pub fn wrap_simple_diagnostic_selector(
+fn simple_diagnostic(
     node: P<Node>,
-    selector: impl Fn(P<Node>, &SymbolAccessibilityResult) -> Option<&'static Message> + 'static,
-) -> GetSymbolAccessibilityDiagnostic {
-    Rc::new(move |symbol_accessibility_result: &SymbolAccessibilityResult| {
-        let diagnostic_message = selector(node, symbol_accessibility_result)?;
-        Some(P::new(SymbolAccessibilityDiagnostic {
-            error_node: Some(node),
-            diagnostic_message,
-            type_name: ast::get_name_of_declaration(node),
-        }))
+    diagnostic_message: Option<&'static Message>,
+) -> Option<SymbolAccessibilityDiagnostic> {
+    let diagnostic_message = diagnostic_message?;
+    Some(SymbolAccessibilityDiagnostic {
+        error_node: Some(node),
+        diagnostic_message,
+        type_name: ast::get_name_of_declaration(node),
     })
 }
 
 // diagnostics.go:32
-pub fn wrap_named_diagnostic_selector(
+fn named_diagnostic(
     node: P<Node>,
-    selector: impl Fn(P<Node>, &SymbolAccessibilityResult) -> &'static Message + 'static,
-) -> GetSymbolAccessibilityDiagnostic {
-    Rc::new(move |symbol_accessibility_result: &SymbolAccessibilityResult| {
-        let diagnostic_message = selector(node, symbol_accessibility_result);
-        let name = ast::get_name_of_declaration(node);
-        Some(P::new(SymbolAccessibilityDiagnostic {
-            error_node: name,
-            diagnostic_message,
-            type_name: name,
-        }))
-    })
+    diagnostic_message: &'static Message,
+) -> SymbolAccessibilityDiagnostic {
+    let name = ast::get_name_of_declaration(node);
+    SymbolAccessibilityDiagnostic { error_node: name, diagnostic_message, type_name: name }
 }
 
 // diagnostics.go:47
-pub fn wrap_fallback_error_diagnostic_selector(
+fn fallback_error_diagnostic(
     node: P<Node>,
-    selector: impl Fn(P<Node>, &SymbolAccessibilityResult) -> &'static Message + 'static,
-) -> GetSymbolAccessibilityDiagnostic {
-    Rc::new(move |symbol_accessibility_result: &SymbolAccessibilityResult| {
-        let diagnostic_message = selector(node, symbol_accessibility_result);
-        let mut error_node = ast::get_name_of_declaration(node);
-        if error_node.is_none() {
-            error_node = Some(node);
+    diagnostic_message: &'static Message,
+) -> SymbolAccessibilityDiagnostic {
+    let mut error_node = ast::get_name_of_declaration(node);
+    if error_node.is_none() {
+        error_node = Some(node);
+    }
+    SymbolAccessibilityDiagnostic { error_node, diagnostic_message, type_name: None }
+}
+
+impl DiagnosticContext {
+    pub(crate) fn resolve(
+        self,
+        symbol_accessibility_result: &SymbolAccessibilityResult,
+    ) -> Option<SymbolAccessibilityDiagnostic> {
+        match self {
+            DiagnosticContext::None => panic!("Diagnostic emitted without context"),
+            DiagnosticContext::ForNode(node) => {
+                get_symbol_accessibility_diagnostic_for_node(node, symbol_accessibility_result)
+            }
+            DiagnosticContext::ForNodeName(node) => {
+                get_symbol_accessibility_diagnostic_for_node_name(node, symbol_accessibility_result)
+            }
+            DiagnosticContext::DefaultExport(input) => Some(SymbolAccessibilityDiagnostic {
+                diagnostic_message:
+                    &diagnostics::DEFAULT_EXPORT_OF_THE_MODULE_HAS_OR_IS_USING_PRIVATE_NAME_0,
+                error_node: Some(input),
+                type_name: None,
+            }),
+            DiagnosticContext::ClassExtendsClause { extends_clause, type_name } => {
+                Some(SymbolAccessibilityDiagnostic {
+                    diagnostic_message:
+                        &diagnostics::X_EXTENDS_CLAUSE_OF_EXPORTED_CLASS_0_HAS_OR_IS_USING_PRIVATE_NAME_1,
+                    error_node: Some(extends_clause),
+                    type_name,
+                })
+            }
         }
-        Some(P::new(SymbolAccessibilityDiagnostic {
-            error_node,
-            diagnostic_message,
-            type_name: None,
-        }))
-    })
+    }
 }
 
 // diagnostics.go:64
@@ -86,19 +100,25 @@ pub fn select_diagnostic_based_on_module_name_no_name_check(
 }
 
 // diagnostics.go:81
-pub fn create_get_symbol_accessibility_diagnostic_for_node_name(
+fn get_symbol_accessibility_diagnostic_for_node_name(
     node: P<Node>,
-) -> GetSymbolAccessibilityDiagnostic {
+    symbol_accessibility_result: &SymbolAccessibilityResult,
+) -> Option<SymbolAccessibilityDiagnostic> {
     if ast::is_set_accessor_declaration(node) || ast::is_get_accessor_declaration(node) {
-        wrap_simple_diagnostic_selector(node, |n, r| {
-            Some(get_accessor_name_visibility_diagnostic_message(n, r))
-        })
+        simple_diagnostic(
+            node,
+            Some(get_accessor_name_visibility_diagnostic_message(
+                node,
+                symbol_accessibility_result,
+            )),
+        )
     } else if ast::is_method_declaration(node) || ast::is_method_signature_declaration(node) {
-        wrap_simple_diagnostic_selector(node, |n, r| {
-            Some(get_method_name_visibility_diagnostic_message(n, r))
-        })
+        simple_diagnostic(
+            node,
+            Some(get_method_name_visibility_diagnostic_message(node, symbol_accessibility_result)),
+        )
     } else {
-        create_get_symbol_accessibility_diagnostic_for_node(node)
+        get_symbol_accessibility_diagnostic_for_node(node, symbol_accessibility_result)
     }
 }
 
@@ -159,9 +179,10 @@ pub fn get_method_name_visibility_diagnostic_message(
 }
 
 // diagnostics.go:139
-pub fn create_get_symbol_accessibility_diagnostic_for_node(
+fn get_symbol_accessibility_diagnostic_for_node(
     node: P<Node>,
-) -> GetSymbolAccessibilityDiagnostic {
+    symbol_accessibility_result: &SymbolAccessibilityResult,
+) -> Option<SymbolAccessibilityDiagnostic> {
     if ast::is_variable_declaration(node)
         || ast::is_property_declaration(node)
         || ast::is_property_signature_declaration(node)
@@ -171,15 +192,21 @@ pub fn create_get_symbol_accessibility_diagnostic_for_node(
         || ast::is_binding_element(node)
         || ast::is_constructor_declaration(node)
     {
-        wrap_simple_diagnostic_selector(
+        simple_diagnostic(
             node,
-            get_variable_declaration_type_visibility_diagnostic_message,
+            get_variable_declaration_type_visibility_diagnostic_message(
+                node,
+                symbol_accessibility_result,
+            ),
         )
     } else if ast::is_set_accessor_declaration(node) || ast::is_get_accessor_declaration(node) {
-        wrap_named_diagnostic_selector(
+        Some(named_diagnostic(
             node,
-            get_accessor_declaration_type_visibility_diagnostic_message,
-        )
+            get_accessor_declaration_type_visibility_diagnostic_message(
+                node,
+                symbol_accessibility_result,
+            ),
+        ))
     } else if ast::is_construct_signature_declaration(node)
         || ast::is_call_signature_declaration(node)
         || ast::is_method_declaration(node)
@@ -187,89 +214,89 @@ pub fn create_get_symbol_accessibility_diagnostic_for_node(
         || ast::is_function_declaration(node)
         || ast::is_index_signature_declaration(node)
     {
-        wrap_fallback_error_diagnostic_selector(node, get_return_type_visibility_diagnostic_message)
+        Some(fallback_error_diagnostic(
+            node,
+            get_return_type_visibility_diagnostic_message(node, symbol_accessibility_result),
+        ))
     } else if ast::is_parameter_declaration(node) {
         if ast::is_parameter_property_declaration(node, node.parent().unwrap())
             && ast::has_syntactic_modifier(node.parent().unwrap(), ModifierFlags::Private)
         {
-            return wrap_simple_diagnostic_selector(
+            return simple_diagnostic(
                 node,
-                get_variable_declaration_type_visibility_diagnostic_message,
+                get_variable_declaration_type_visibility_diagnostic_message(
+                    node,
+                    symbol_accessibility_result,
+                ),
             );
         }
-        wrap_simple_diagnostic_selector(node, |n, r| {
-            Some(get_parameter_declaration_type_visibility_diagnostic_message(n, r))
-        })
+        simple_diagnostic(
+            node,
+            Some(get_parameter_declaration_type_visibility_diagnostic_message(
+                node,
+                symbol_accessibility_result,
+            )),
+        )
     } else if ast::is_type_parameter_declaration(node) {
-        wrap_simple_diagnostic_selector(node, |n, r| {
-            Some(get_type_parameter_constraint_visibility_diagnostic_message(n, r))
-        })
+        simple_diagnostic(
+            node,
+            Some(get_type_parameter_constraint_visibility_diagnostic_message(
+                node,
+                symbol_accessibility_result,
+            )),
+        )
     } else if ast::is_expression_with_type_arguments(node) {
-        // unique node selection behavior, inline closure
-        Rc::new(move |_symbol_accessibility_result: &SymbolAccessibilityResult| {
-            let diagnostic_message: &'static Message;
-            let parent = node.parent().unwrap();
-            let grand_parent = parent.parent().unwrap();
-            // Heritage clause is written by user so it can always be named
-            if ast::is_class_declaration(grand_parent) {
-                // Class or Interface implemented/extended is inaccessible
-                if ast::is_heritage_clause(parent)
-                    && parent.as_heritage_clause().token == Kind::ImplementsKeyword
-                {
-                    diagnostic_message = &diagnostics::IMPLEMENTS_CLAUSE_OF_EXPORTED_CLASS_0_HAS_OR_IS_USING_PRIVATE_NAME_1;
-                } else if grand_parent.name().is_some() {
-                    diagnostic_message = &diagnostics::X_EXTENDS_CLAUSE_OF_EXPORTED_CLASS_0_HAS_OR_IS_USING_PRIVATE_NAME_1;
-                } else {
-                    diagnostic_message = &diagnostics::X_EXTENDS_CLAUSE_OF_EXPORTED_CLASS_HAS_OR_IS_USING_PRIVATE_NAME_0;
-                }
+        let diagnostic_message: &'static Message;
+        let parent = node.parent().unwrap();
+        let grand_parent = parent.parent().unwrap();
+        // Heritage clause is written by user so it can always be named
+        if ast::is_class_declaration(grand_parent) {
+            // Class or Interface implemented/extended is inaccessible
+            if ast::is_heritage_clause(parent)
+                && parent.as_heritage_clause().token == Kind::ImplementsKeyword
+            {
+                diagnostic_message = &diagnostics::IMPLEMENTS_CLAUSE_OF_EXPORTED_CLASS_0_HAS_OR_IS_USING_PRIVATE_NAME_1;
+            } else if grand_parent.name().is_some() {
+                diagnostic_message = &diagnostics::X_EXTENDS_CLAUSE_OF_EXPORTED_CLASS_0_HAS_OR_IS_USING_PRIVATE_NAME_1;
             } else {
-                // interface is inaccessible
-                diagnostic_message = &diagnostics::X_EXTENDS_CLAUSE_OF_EXPORTED_INTERFACE_0_HAS_OR_IS_USING_PRIVATE_NAME_1;
+                diagnostic_message =
+                    &diagnostics::X_EXTENDS_CLAUSE_OF_EXPORTED_CLASS_HAS_OR_IS_USING_PRIVATE_NAME_0;
             }
+        } else {
+            // interface is inaccessible
+            diagnostic_message = &diagnostics::X_EXTENDS_CLAUSE_OF_EXPORTED_INTERFACE_0_HAS_OR_IS_USING_PRIVATE_NAME_1;
+        }
 
-            Some(P::new(SymbolAccessibilityDiagnostic {
-                diagnostic_message,
-                error_node: Some(node),
-                type_name: ast::get_name_of_declaration(grand_parent),
-            }))
+        Some(SymbolAccessibilityDiagnostic {
+            diagnostic_message,
+            error_node: Some(node),
+            type_name: ast::get_name_of_declaration(grand_parent),
         })
     } else if ast::is_import_equals_declaration(node) {
-        wrap_simple_diagnostic_selector(node, |_, _| {
-            Some(&diagnostics::IMPORT_DECLARATION_0_IS_USING_PRIVATE_NAME_1)
-        })
+        simple_diagnostic(node, Some(&diagnostics::IMPORT_DECLARATION_0_IS_USING_PRIVATE_NAME_1))
     } else if ast::is_type_alias_declaration(node) || ast::is_js_type_alias_declaration(node) {
-        // unique node selection behavior, inline closure
-        Rc::new(move |symbol_accessibility_result: &SymbolAccessibilityResult| {
-            let diagnostic_message = select_diagnostic_based_on_module_name_no_name_check(
-                symbol_accessibility_result,
-                &diagnostics::EXPORTED_TYPE_ALIAS_0_HAS_OR_IS_USING_PRIVATE_NAME_1_FROM_MODULE_2,
-                &diagnostics::EXPORTED_TYPE_ALIAS_0_HAS_OR_IS_USING_PRIVATE_NAME_1,
-            );
-            let error_node = node.type_node();
-            let type_name = node.name();
-            Some(P::new(SymbolAccessibilityDiagnostic {
-                error_node,
-                diagnostic_message,
-                type_name,
-            }))
-        })
+        let diagnostic_message = select_diagnostic_based_on_module_name_no_name_check(
+            symbol_accessibility_result,
+            &diagnostics::EXPORTED_TYPE_ALIAS_0_HAS_OR_IS_USING_PRIVATE_NAME_1_FROM_MODULE_2,
+            &diagnostics::EXPORTED_TYPE_ALIAS_0_HAS_OR_IS_USING_PRIVATE_NAME_1,
+        );
+        let error_node = node.type_node();
+        let type_name = node.name();
+        Some(SymbolAccessibilityDiagnostic { error_node, diagnostic_message, type_name })
     } else if ast::is_call_expression(node) {
         // JS object.defineProperty call
-        // unique node selection behavior, inline closure
-        Rc::new(move |symbol_accessibility_result: &SymbolAccessibilityResult| {
-            let diagnostic_message = select_diagnostic_based_on_module_name(
-                symbol_accessibility_result,
-                &diagnostics::EXPORTED_VARIABLE_0_HAS_OR_IS_USING_NAME_1_FROM_EXTERNAL_MODULE_2_BUT_CANNOT_BE_NAMED,
-                &diagnostics::EXPORTED_VARIABLE_0_HAS_OR_IS_USING_NAME_1_FROM_PRIVATE_MODULE_2,
-                &diagnostics::EXPORTED_VARIABLE_0_HAS_OR_IS_USING_PRIVATE_NAME_1,
-            );
-            let error_node = node.arguments()[1];
-            let type_name = node.arguments()[1];
-            Some(P::new(SymbolAccessibilityDiagnostic {
-                error_node: Some(error_node),
-                diagnostic_message,
-                type_name: Some(type_name),
-            }))
+        let diagnostic_message = select_diagnostic_based_on_module_name(
+            symbol_accessibility_result,
+            &diagnostics::EXPORTED_VARIABLE_0_HAS_OR_IS_USING_NAME_1_FROM_EXTERNAL_MODULE_2_BUT_CANNOT_BE_NAMED,
+            &diagnostics::EXPORTED_VARIABLE_0_HAS_OR_IS_USING_NAME_1_FROM_PRIVATE_MODULE_2,
+            &diagnostics::EXPORTED_VARIABLE_0_HAS_OR_IS_USING_PRIVATE_NAME_1,
+        );
+        let error_node = node.arguments()[1];
+        let type_name = node.arguments()[1];
+        Some(SymbolAccessibilityDiagnostic {
+            error_node: Some(error_node),
+            diagnostic_message,
+            type_name: Some(type_name),
         })
     } else {
         panic!(

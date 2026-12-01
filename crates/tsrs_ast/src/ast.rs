@@ -1977,6 +1977,7 @@ pub struct SourceFile {
 
     // Fields set by binder
     is_bound: AtomicBool,
+    pub has_expando_assignments: OwnedCell<bool>,
     bind_once: Once,
     bind_diagnostics: OwnedCell<&'static [P<Diagnostic>]>,
     pub symbol_count: OwnedCell<usize>,
@@ -2068,6 +2069,7 @@ impl NodeFactory {
                 common_js_module_indicator: OwnedCell::new(None),
                 external_module_indicator: OwnedCell::new(None),
                 is_bound: AtomicBool::new(false),
+                has_expando_assignments: OwnedCell::new(false),
                 bind_once: Once::new(),
                 bind_diagnostics: OwnedCell::new(&[]),
                 symbol_count: OwnedCell::new(0),
@@ -2450,6 +2452,7 @@ impl SourceFile {
         self.lib_reference_directives.set(other.lib_reference_directives.get());
         self.common_js_module_indicator.set(other.common_js_module_indicator.get());
         self.external_module_indicator.set(other.external_module_indicator.get());
+        self.has_expando_assignments.set(other.has_expando_assignments.get());
         let node = self.as_node();
         node.flags.set(node.flags.get() | other.as_node().flags.get());
     }

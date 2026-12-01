@@ -43,10 +43,7 @@ pub fn new_declaration_transformer(
     let state = P::new(SymbolTrackerSharedState {
         late_marked_statements: RefCell::new(Vec::new()),
         diagnostics: RefCell::new(Vec::new()),
-        // Go's zero value is a nil func (calling it panics); throwDiagnostic panics the same way.
-        get_symbol_accessibility_diagnostic: RefCell::new(Rc::new(
-            |r: &SymbolAccessibilityResult| Some(throw_diagnostic(r)),
-        )),
+        diagnostic_context: Cell::new(DiagnosticContext::None),
         error_name_node: Cell::new(None),
         isolated_declarations: compiler_options.isolated_declarations.is_true(),
         strip_internal: compiler_options.strip_internal.is_true(),
@@ -80,11 +77,9 @@ pub fn new_declaration_transformer(
         raw_referenced_files: RefCell::new(Vec::new()),
         raw_type_reference_directives: RefCell::new(Vec::new()),
         raw_lib_reference_directives: RefCell::new(Vec::new()),
+        self_ref: OnceCell::new(),
         binding_name_visitor: OnceCell::new(),
-        expression_visitor: OnceCell::new(),
-        cjs_export_assignment_visitor: OnceCell::new(),
         export_stripping_visitor: OnceCell::new(),
-        this_property_visitor: OnceCell::new(),
         cjs_export_assignment: Cell::new(None),
         cjs_export_members: RefCell::new(Vec::new()),
         cjs_export_assignment_name: Cell::new(None),
@@ -109,27 +104,10 @@ pub fn new_declaration_transformer(
         },
     );
     let _ = tx.state.report_expando_function_errors.set(report_expando_function_errors);
+    let _ = tx.self_ref.set(tx);
     tx.get()
         .base
         .new_transformer(Rc::new(move |_: &mut NodeVisitor, n: P<Node>| tx.visit(n)), context);
-    let _ = tx.binding_name_visitor.set(tx.emit_context().new_node_visitor(Rc::new(
-        move |_: &mut NodeVisitor, n: P<Node>| Some(tx.visit_binding_name(n)),
-    )));
-    let _ = tx.expression_visitor.set(tx.emit_context().new_node_visitor(Rc::new(
-        move |_: &mut NodeVisitor, n: P<Node>| tx.visit_nested_expression(Some(n)),
-    )));
-    let _ = tx.export_stripping_visitor.set(tx.emit_context().new_node_visitor(Rc::new(
-        move |_: &mut NodeVisitor, n: P<Node>| Some(tx.strip_export_modifiers(n)),
-    )));
-    let _ = tx.this_property_visitor.set(tx.emit_context().new_node_visitor(Rc::new(
-        move |_: &mut NodeVisitor, n: P<Node>| tx.visit_this_property_assignments(n),
-    )));
-    let _ = tx.cjs_export_assignment_visitor.set(tx.emit_context().new_node_visitor(Rc::new(
-        move |_: &mut NodeVisitor, n: P<Node>| tx.visit_cjs_export_assignments(Some(n)),
-    )));
-    let _ = tx.declare_stripping_visitor.set(tx.emit_context().new_node_visitor(Rc::new(
-        move |_: &mut NodeVisitor, n: P<Node>| Some(tx.strip_declare_modifiers(n)),
-    )));
     tx
 }
 
@@ -240,7 +218,7 @@ fn has_internal_annotation(comment_range: CommentRange, source_file: P<SourceFil
 impl DeclarationTransformer {
     // transform.go:226
     // functions as both `visitDeclarationStatements` and `transformRoot`, utilitzing SyntaxList nodes
-    fn visit(&self, node: P<Node>) -> Option<P<Node>> {
+    pub(crate) fn visit(&self, node: P<Node>) -> Option<P<Node>> {
         match node.kind() {
             Kind::SourceFile => Some(self.visit_source_file(node.as_source_file_p())),
             // statements we keep but do something to
@@ -284,12 +262,6 @@ impl DeclarationTransformer {
     }
 }
 
-// transform.go:276
-fn throw_diagnostic(result: &SymbolAccessibilityResult) -> P<SymbolAccessibilityDiagnostic> {
-    let _ = result;
-    panic!("Diagnostic emitted without context")
-}
-
 impl DeclarationTransformer {
     // transform.go:280
     fn visit_source_file(&self, node: P<SourceFile>) -> P<Node> {
@@ -302,8 +274,7 @@ impl DeclarationTransformer {
         self.needs_scope_fix_marker.set(false);
         self.result_has_scope_marker.set(false);
         self.enclosing_declaration.set(Some(node.as_node()));
-        *self.state.get_symbol_accessibility_diagnostic.borrow_mut() =
-            Rc::new(|r: &SymbolAccessibilityResult| Some(throw_diagnostic(r)));
+        self.state.diagnostic_context.set(DiagnosticContext::None);
         self.result_has_external_module_indicator.set(false);
         self.suppress_new_diagnostic_contexts.set(false);
         *self.state.late_marked_statements.borrow_mut() = Vec::new();
@@ -377,8 +348,12 @@ impl DeclarationTransformer {
         self.cjs_export_assignment.set(None);
         self.cjs_export_assignment_name.set(None);
         *self.cjs_export_members.borrow_mut() = Vec::new();
-        self.cjs_export_assignment_visitor().visit_node(Some(node.as_node())); // collect nested module.exports= assignments
-        self.expression_visitor().visit_node(Some(node.as_node())); // collect expando members (requires any export assignment be located in advance)
+        if node.common_js_module_indicator().is_some() {
+            self.visit_cjs_export_assignments(node.as_node()); // collect nested module.exports= assignments
+            self.visit_nested_expression(node.as_node()); // collect expando members (requires any export assignment be located in advance)
+        } else if node.has_expando_assignments.get() {
+            self.visit_nested_expression(node.as_node());
+        }
         let statements = self.visitor().visit_nodes(Some(node.statements)).unwrap();
         let mut combined_statements =
             self.transform_and_replace_late_painted_statements(statements);
@@ -628,18 +603,20 @@ impl DeclarationTransformer {
     }
 
     // transform.go:551
-    pub(crate) fn setup_diagnostic_context(&self, input: P<Node>) -> (bool, Box<dyn FnMut() + '_>) {
+    pub(crate) fn setup_diagnostic_context(
+        &self,
+        input: P<Node>,
+    ) -> (bool, SavedDiagnosticContext) {
         let can_produce_diagnostic = can_produce_diagnostics(input);
-        let old_within_object_literal_type = self.suppress_new_diagnostic_contexts.get();
+        let old_suppress = self.suppress_new_diagnostic_contexts.get();
         let should_enter_suppress_new_diagnostics_context_context =
             (input.kind() == Kind::TypeLiteral || input.kind() == Kind::MappedType)
                 && !(input.parent().unwrap().kind() == Kind::TypeAliasDeclaration
                     || input.parent().unwrap().kind() == Kind::JSTypeAliasDeclaration);
 
-        let old_diag = self.state.get_symbol_accessibility_diagnostic.borrow().clone();
-        if can_produce_diagnostic && !self.suppress_new_diagnostic_contexts.get() {
-            *self.state.get_symbol_accessibility_diagnostic.borrow_mut() =
-                create_get_symbol_accessibility_diagnostic_for_node(input);
+        let old_diag = self.state.diagnostic_context.get();
+        if can_produce_diagnostic && !old_suppress {
+            self.state.diagnostic_context.set(DiagnosticContext::ForNode(input));
         }
         let old_name = self.state.error_name_node.get();
 
@@ -647,14 +624,13 @@ impl DeclarationTransformer {
             self.suppress_new_diagnostic_contexts.set(true);
         }
 
-        (
-            can_produce_diagnostic,
-            Box::new(move || {
-                *self.state.get_symbol_accessibility_diagnostic.borrow_mut() = Rc::clone(&old_diag);
-                self.state.error_name_node.set(old_name);
-                self.suppress_new_diagnostic_contexts.set(old_within_object_literal_type);
-            }),
-        )
+        (can_produce_diagnostic, SavedDiagnosticContext { old_diag, old_name, old_suppress })
+    }
+
+    pub(crate) fn restore_diagnostic_context(&self, saved: SavedDiagnosticContext) {
+        self.state.diagnostic_context.set(saved.old_diag);
+        self.state.error_name_node.set(saved.old_name);
+        self.suppress_new_diagnostic_contexts.set(saved.old_suppress);
     }
 
     // transform.go:573
@@ -718,7 +694,7 @@ impl DeclarationTransformer {
             self.enclosing_declaration.set(Some(input));
         }
 
-        let (can_produce_diagnostic, mut cleanup_diagnostic_context) =
+        let (can_produce_diagnostic, saved_diagnostic_context) =
             self.setup_diagnostic_context(input);
 
         let result: Option<P<Node>> = match input.kind() {
@@ -784,23 +760,22 @@ impl DeclarationTransformer {
 
         self.enclosing_declaration.set(previous_enclosing_declaration);
         // Go's deferred cleanupDiagnosticContext().
-        cleanup_diagnostic_context();
+        self.restore_diagnostic_context(saved_diagnostic_context);
         result
     }
 
     // transform.go:708
     pub(crate) fn check_name(&self, node: P<Node>) {
-        let old_diag = self.state.get_symbol_accessibility_diagnostic.borrow().clone();
+        let old_diag = self.state.diagnostic_context.get();
         if !self.suppress_new_diagnostic_contexts.get() {
-            *self.state.get_symbol_accessibility_diagnostic.borrow_mut() =
-                create_get_symbol_accessibility_diagnostic_for_node_name(node);
+            self.state.diagnostic_context.set(DiagnosticContext::ForNodeName(node));
         }
         self.state.error_name_node.set(node.name());
         assert!(ast::has_dynamic_name(node)); // Should only be called with dynamic names
         let entity_name = node.name().unwrap().expression().unwrap();
         self.check_entity_name_visibility(entity_name, self.enclosing_declaration.get());
         if !self.suppress_new_diagnostic_contexts.get() {
-            *self.state.get_symbol_accessibility_diagnostic.borrow_mut() = old_diag;
+            self.state.diagnostic_context.set(old_diag);
         }
         self.state.error_name_node.set(None);
     }
@@ -1489,15 +1464,7 @@ impl DeclarationTransformer {
             return export_assignment;
         }
 
-        *self.state.get_symbol_accessibility_diagnostic.borrow_mut() =
-            Rc::new(move |_: &SymbolAccessibilityResult| {
-                Some(P::new(SymbolAccessibilityDiagnostic {
-                    diagnostic_message:
-                        &diagnostics::DEFAULT_EXPORT_OF_THE_MODULE_HAS_OR_IS_USING_PRIVATE_NAME_0,
-                    error_node: Some(input),
-                    type_name: None,
-                }))
-            });
+        self.state.diagnostic_context.set(DiagnosticContext::DefaultExport(input));
         self.tracker.push_error_fallback_node(Some(assignment));
 
         // Check if the expression is a class expression - emit as a class declaration + export assignment
