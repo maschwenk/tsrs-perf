@@ -69,6 +69,9 @@ impl<K: PackedKey, V: Copy> PackedMap<K, V> {
 
     #[inline]
     pub(crate) fn get(&self, key: &K) -> Option<V> {
+        if self.table.is_empty() {
+            return None;
+        }
         let key = *key;
         self.table.find(key.packed_hash(), |slot| ({ slot.key }) == key).map(|slot| slot.value)
     }
@@ -208,5 +211,112 @@ impl StringLiteralTypes {
         let value = Self::value_of(t);
         debug_assert!(self.get(value).is_none());
         self.table.insert_unique(Self::hash(value), t, |&t| Self::hash(Self::value_of(t)));
+    }
+}
+
+const SMALL_ACTIVE_CACHE_CAP: usize = 8;
+const ACTIVE_CACHE_SPILLED: u8 = u8::MAX;
+const ACTIVE_MAPPER_TYPE_KEY: u64 = 0x7f4a_7c15_9e37_79b9;
+
+#[inline]
+fn active_mapper_unaliased_key(t: P<Type>) -> CacheHashKey {
+    CacheHashKey {
+        hi: ACTIVE_MAPPER_TYPE_KEY,
+        lo: u64::from(t.id.0).wrapping_mul(0x9e37_79b9_7f4a_7c15),
+    }
+}
+
+/// Ephemeral per-active-mapper cache private to `Checker::instantiate_type_with_alias_worker`.
+///
+/// Most active mappers cache at most 8 unaliased types (keyed by `P<Type>`, 1-to-1 with `TypeId`) before being
+/// popped; an inline array avoids `PackedMap` hashing, probing, growth, and clearing on the common path. Larger or
+/// aliased instantiations spill into `overflow`.
+#[derive(Default)]
+pub struct ActiveMapperCache {
+    small_len: u8,
+    small_keys: [Option<P<Type>>; SMALL_ACTIVE_CACHE_CAP],
+    small_vals: [Option<P<Type>>; SMALL_ACTIVE_CACHE_CAP],
+    overflow: PackedMap<CacheHashKey, P<Type>>,
+}
+
+impl ActiveMapperCache {
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.small_len == 0 && self.overflow.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn get_unaliased(&self, t: P<Type>) -> Option<P<Type>> {
+        let n = self.small_len;
+        if n == 0 {
+            return None;
+        }
+        if n != ACTIVE_CACHE_SPILLED {
+            let k = Some(t);
+            for i in 0..usize::from(n) {
+                if self.small_keys[i] == k {
+                    return self.small_vals[i];
+                }
+            }
+            return None;
+        }
+        self.overflow.get(&active_mapper_unaliased_key(t))
+    }
+
+    #[inline]
+    pub(crate) fn insert_unaliased(&mut self, t: P<Type>, value: P<Type>) {
+        let n = self.small_len;
+        if n != ACTIVE_CACHE_SPILLED {
+            let n = usize::from(n);
+            let k = Some(t);
+            for i in 0..n {
+                if self.small_keys[i] == k {
+                    self.small_vals[i] = Some(value);
+                    return;
+                }
+            }
+            if n < SMALL_ACTIVE_CACHE_CAP {
+                self.small_keys[n] = k;
+                self.small_vals[n] = Some(value);
+                self.small_len = (n + 1) as u8;
+                return;
+            }
+        }
+        self.insert_unaliased_overflow(t, value);
+    }
+
+    #[inline(never)]
+    fn insert_unaliased_overflow(&mut self, t: P<Type>, value: P<Type>) {
+        if self.small_len != ACTIVE_CACHE_SPILLED {
+            for i in 0..SMALL_ACTIVE_CACHE_CAP {
+                let k = self.small_keys[i].unwrap();
+                let v = self.small_vals[i].unwrap();
+                self.overflow.insert(active_mapper_unaliased_key(k), v);
+            }
+            self.small_len = ACTIVE_CACHE_SPILLED;
+        }
+        self.overflow.insert(active_mapper_unaliased_key(t), value);
+    }
+
+    #[inline]
+    pub(crate) fn get_aliased(&self, key: &CacheHashKey) -> Option<P<Type>> {
+        self.overflow.get(key)
+    }
+
+    #[inline]
+    pub(crate) fn insert_aliased(&mut self, key: CacheHashKey, value: P<Type>) {
+        self.overflow.insert(key, value);
+    }
+
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        self.small_len = 0;
+        if !self.overflow.is_empty() {
+            if self.overflow.capacity() > 64 && self.overflow.capacity() > 4 * self.overflow.len() {
+                self.overflow = PackedMap::default();
+            } else {
+                self.overflow.clear();
+            }
+        }
     }
 }

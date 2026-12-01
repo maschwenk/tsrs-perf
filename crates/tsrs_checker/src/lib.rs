@@ -149,7 +149,7 @@ pub(crate) use flow::*;
 pub mod basedmap;
 pub mod flowmemo;
 pub mod packedmap;
-pub use packedmap::{GoPackedMap, PackedMap, StringLiteralTypes};
+pub use packedmap::{ActiveMapperCache, GoPackedMap, PackedMap, StringLiteralTypes};
 pub mod inference;
 pub(crate) use inference::*;
 pub(crate) mod grammarchecks;
