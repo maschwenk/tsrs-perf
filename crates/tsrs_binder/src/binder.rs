@@ -1671,6 +1671,7 @@ impl Binder {
         }
         if let Some(symbol) = get_initializer_symbol(symbol) {
             if ast::has_dynamic_name(node) {
+                self.file.has_expando_assignments.set(true);
                 self.bind_anonymous_declaration(
                     node,
                     SymbolFlags::Property | SymbolFlags::Assignment,
@@ -1684,6 +1685,7 @@ impl Binder {
                 if existing.is_none()
                     || existing.unwrap().flags.get().intersects(SymbolFlags::Assignment)
                 {
+                    self.file.has_expando_assignments.set(true);
                     self.declare_symbol(
                         exports,
                         Some(symbol),

@@ -12,7 +12,8 @@
 // - The checker is reached through `Resolver` (tsrs_transformers/src/resolver.rs); only the symbol tracker's
 //   `track_symbol` / `report_inference_fallback` receive it directly (they run inside node-builder calls, where Go
 //   holds the lock).
-// - Go func-typed fields become `Rc<dyn Fn>` (cloned to save/restore, as Go copies the func value).
+// - Go func-typed fields become `Rc<dyn Fn>` when dynamically dispatched, or a `Copy` enum (`DiagnosticContext`)
+//   when the set of callbacks is fixed and evaluated only on diagnostics.
 
 use crate::*;
 
@@ -77,11 +78,9 @@ pub struct DeclarationTransformer {
     pub(crate) raw_referenced_files: RefCell<Vec<ReferencedFilePair>>,
     pub(crate) raw_type_reference_directives: RefCell<Vec<P<FileReference>>>,
     pub(crate) raw_lib_reference_directives: RefCell<Vec<P<FileReference>>>,
+    pub(crate) self_ref: OnceCell<P<DeclarationTransformer>>,
     pub(crate) binding_name_visitor: OnceCell<ast::NodeVisitor>,
-    pub(crate) expression_visitor: OnceCell<ast::NodeVisitor>,
-    pub(crate) cjs_export_assignment_visitor: OnceCell<ast::NodeVisitor>,
     pub(crate) export_stripping_visitor: OnceCell<ast::NodeVisitor>,
-    pub(crate) this_property_visitor: OnceCell<ast::NodeVisitor>,
 
     pub(crate) cjs_export_assignment: Cell<Option<P<Node>>>,
     pub(crate) cjs_export_members: RefCell<Vec<P<Node>>>,
@@ -108,34 +107,40 @@ impl DeclarationTransformer {
     /// Go `tx.Visitor().Visit(node)`: calls the visit callback directly (no `SyntaxList` lifting); Go's
     /// `visit` returns nil for a nil node.
     pub(crate) fn visit_fn(&self, node: Option<P<Node>>) -> Option<P<Node>> {
-        let node = node?;
-        let mut v = self.visitor();
-        let visit = v.visit.clone().unwrap();
-        visit(&mut v, node)
+        self.visit(node?)
     }
 
     pub(crate) fn binding_name_visitor(&self) -> ast::NodeVisitor {
-        self.binding_name_visitor.get().unwrap().clone()
-    }
-
-    pub(crate) fn expression_visitor(&self) -> ast::NodeVisitor {
-        self.expression_visitor.get().unwrap().clone()
-    }
-
-    pub(crate) fn cjs_export_assignment_visitor(&self) -> ast::NodeVisitor {
-        self.cjs_export_assignment_visitor.get().unwrap().clone()
+        self.binding_name_visitor
+            .get_or_init(|| {
+                let tx = *self.self_ref.get().unwrap();
+                self.emit_context().new_node_visitor(Rc::new(
+                    move |_: &mut NodeVisitor, n: P<Node>| Some(tx.visit_binding_name(n)),
+                ))
+            })
+            .clone()
     }
 
     pub(crate) fn export_stripping_visitor(&self) -> ast::NodeVisitor {
-        self.export_stripping_visitor.get().unwrap().clone()
-    }
-
-    pub(crate) fn this_property_visitor(&self) -> ast::NodeVisitor {
-        self.this_property_visitor.get().unwrap().clone()
+        self.export_stripping_visitor
+            .get_or_init(|| {
+                let tx = *self.self_ref.get().unwrap();
+                self.emit_context().new_node_visitor(Rc::new(
+                    move |_: &mut NodeVisitor, n: P<Node>| Some(tx.strip_export_modifiers(n)),
+                ))
+            })
+            .clone()
     }
 
     pub(crate) fn declare_stripping_visitor(&self) -> ast::NodeVisitor {
-        self.declare_stripping_visitor.get().unwrap().clone()
+        self.declare_stripping_visitor
+            .get_or_init(|| {
+                let tx = *self.self_ref.get().unwrap();
+                self.emit_context().new_node_visitor(Rc::new(
+                    move |_: &mut NodeVisitor, n: P<Node>| Some(tx.strip_declare_modifiers(n)),
+                ))
+            })
+            .clone()
     }
 }
 
@@ -176,7 +181,7 @@ pub type GetIsolatedDeclarationError = Rc<dyn Fn(&mut Checker, P<Node>) -> P<Dia
 pub struct SymbolTrackerSharedState {
     pub(crate) late_marked_statements: RefCell<Vec<P<Node>>>,
     pub(crate) diagnostics: RefCell<Vec<P<Diagnostic>>>,
-    pub(crate) get_symbol_accessibility_diagnostic: RefCell<GetSymbolAccessibilityDiagnostic>,
+    pub(crate) diagnostic_context: Cell<DiagnosticContext>,
     pub(crate) error_name_node: Cell<Option<P<Node>>>,
     pub(crate) isolated_declarations: bool,
     pub(crate) strip_internal: bool,
@@ -188,9 +193,23 @@ pub struct SymbolTrackerSharedState {
     pub(crate) report_expando_function_errors: OnceCell<Rc<dyn Fn(&mut Checker, P<Node>)>>,
 }
 
-// diagnostics.go:10
-pub type GetSymbolAccessibilityDiagnostic =
-    Rc<dyn Fn(&SymbolAccessibilityResult) -> Option<P<SymbolAccessibilityDiagnostic>>>;
+/// Defers building the symbol-accessibility diagnostic until an accessibility error is actually reported,
+/// avoiding per-node closure and `Rc` allocations (Go `GetSymbolAccessibilityDiagnostic`).
+#[derive(Clone, Copy)]
+pub(crate) enum DiagnosticContext {
+    None,
+    ForNode(P<Node>),
+    ForNodeName(P<Node>),
+    DefaultExport(P<Node>),
+    ClassExtendsClause { extends_clause: P<Node>, type_name: Option<P<Node>> },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SavedDiagnosticContext {
+    pub(crate) old_diag: DiagnosticContext,
+    pub(crate) old_name: Option<P<Node>>,
+    pub(crate) old_suppress: bool,
+}
 
 // diagnostics.go:12
 pub struct SymbolAccessibilityDiagnostic {
