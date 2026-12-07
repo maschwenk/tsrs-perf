@@ -1138,6 +1138,12 @@ pub struct Checker {
     pub(crate) _shared_results_guard: Option<crate::sharedresults::Guard>,
     /// Which flow memo taint sources fired (bits, for the shared-results log; sharedresults.rs).
     pub(crate) history_events: u8,
+    /// Shared results only: the call nodes whose signatures are being resolved, innermost last.
+    pub(crate) resolving_calls: Vec<P<Node>>,
+    /// Shared results only: the lowest `resolving_calls` index re-entered (`usize::MAX`: none).
+    pub(crate) history_reentry_min: usize,
+    /// Shared results only: the oldest flow loop stack serial whose in-process types were read (`u32::MAX`: none).
+    pub(crate) history_loop_serial: u32,
     /// Calls of `add_diagnostic` and `add_suggestion_diagnostic`, duplicates included (wrapping): the inference memo
     /// stores only walks that added none.
     pub(crate) diagnostic_adds: u32,
@@ -1684,6 +1690,9 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         shared_results,
         _shared_results_guard: shared_results_guard,
         history_events: 0,
+        resolving_calls: Vec::new(),
+        history_reentry_min: usize::MAX,
+        history_loop_serial: u32::MAX,
         diagnostic_adds: 0,
         too_complex_reports: 0,
         too_complex_nodes: Vec::new(),
@@ -2238,6 +2247,9 @@ impl Checker {
             shared_results,
             _shared_results_guard: shared_results_guard,
             history_events: 0,
+            resolving_calls: Vec::new(),
+            history_reentry_min: usize::MAX,
+            history_loop_serial: u32::MAX,
             // A fork's history is the seed's, then its own (`fork`): it continues the seed's TS2590 bookkeeping and
             // shares its tuple element type parameters (frozen types).
             too_complex_reports: base.too_complex_reports,

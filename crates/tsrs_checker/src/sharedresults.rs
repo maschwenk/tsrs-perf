@@ -145,6 +145,12 @@ impl Store {
     }
 }
 
+/// `Checker::history_events` bits, one per flow memo taint source: 1 and 2 a re-entered call resolution, 4 an emptiness
+/// answer read before the type's members were resolved, 8 the flow depth limit, 16 a reduce label, 32 the inlining
+/// level, 64 a flow loop's in-process types, 128 a resolution cycle.
+const HISTORY_FLOW_DEPTH: u8 = 8;
+const HISTORY_FLOW_LIMITS: u8 = 8 | 32;
+
 static IMPORTED: AtomicU64 = AtomicU64::new(0);
 static PUBLISHED: AtomicU64 = AtomicU64::new(0);
 static NOT_CLEAN: AtomicU64 = AtomicU64::new(0);
@@ -250,15 +256,30 @@ impl Checker {
         }
         let before = self.shared_results_effects();
         let events_before = std::mem::take(&mut self.history_events);
+        let reentry_before = std::mem::replace(&mut self.history_reentry_min, usize::MAX);
+        let loop_before = std::mem::replace(&mut self.history_loop_serial, u32::MAX);
+        let calls_before = self.resolving_calls.len();
+        let inline_before = self.inline_level;
+        let serial_before = self.flow_memo.source_now();
         let frame = self.flow_frame_begin();
         let t = self.get_type_of_variable_or_parameter_or_property_worker(symbol);
         // Transparent: what the computation did reaches the enclosing frames as if this frame had not been begun.
-        let (taint, _height, flags) = self.flow_memo.end_transparent(frame);
+        let (_transient, _height, flags) = self.flow_memo.end_transparent(frame);
         let after = self.shared_results_effects();
         let events = self.history_events;
         self.history_events |= events_before;
-        let unclean = if !taint.is_pure() {
-            Some("not clean: transient state")
+        let reentry = self.history_reentry_min;
+        self.history_reentry_min = reentry_before.min(reentry);
+        let loop_serial = self.history_loop_serial;
+        self.history_loop_serial = loop_before.min(loop_serial);
+        // The flow memo's transient taint is stricter than this needs: it also counts state that began inside this
+        // computation. Only what began before it makes the result depend on this checker's history.
+        let unclean = if reentry < calls_before {
+            Some("not clean: re-entered an outer call")
+        } else if loop_serial < serial_before {
+            Some("not clean: outer flow loop")
+        } else if events & HISTORY_FLOW_LIMITS != 0 && (inline_before > 0 || events & HISTORY_FLOW_DEPTH != 0) {
+            Some("not clean: flow depth or inlining limit")
         } else if flags & crate::flowmemo::FLAG_TYPE_CACHE != 0 {
             Some("not clean: flow type cache")
         } else if after.diagnostics != before.diagnostics {
@@ -323,6 +344,15 @@ impl Checker {
             }
         }
         t
+    }
+
+    /// A call whose signature is being resolved was asked for again (`getResolvedSignature`,
+    /// `getContextualTypeForArgumentAtIndex`): remember how far out it is.
+    pub(crate) fn note_call_reentry(&mut self, node: P<Node>) {
+        if self.shared_results != SharedResultsMode::Off {
+            let at = self.resolving_calls.iter().rposition(|&n| n == node).unwrap_or(0);
+            self.history_reentry_min = self.history_reentry_min.min(at);
+        }
     }
 
     /// Whether the type of `symbol` is being resolved on this checker's stack (then the normal path reports the cycle).

@@ -3372,6 +3372,7 @@ impl Checker {
                 // Re-entered while this call is resolved: the inner answer may not be the final one (flow memo).
                 self.flow_memo.taint(0);
                 self.history_events |= 1; // sharedresults.rs
+                self.note_call_reentry(node);
             }
         }
         let save_resolution_start = self.resolution_start;
@@ -3385,7 +3386,14 @@ impl Checker {
             self.resolution_start = self.type_resolutions.len();
         }
         links.resolved_signature.set(Some(self.resolving_signature));
+        let track = self.shared_results != crate::sharedresults::SharedResultsMode::Off;
+        if track {
+            self.resolving_calls.push(node);
+        }
         let mut result = self.resolve_signature(node, candidates_out_array, check_mode);
+        if track {
+            self.resolving_calls.pop();
+        }
         self.resolution_start = save_resolution_start;
         // When CheckMode.SkipGenericFunctions is set we use resolvingSignature to indicate that call
         // resolution should be deferred.

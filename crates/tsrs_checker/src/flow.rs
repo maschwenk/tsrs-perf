@@ -2530,6 +2530,7 @@ impl Checker {
             // Everything computed from these types (every frame younger than the loop's stack entry) is transient.
             self.flow_memo.taint(serial);
             self.history_events |= 64; // sharedresults.rs
+            self.history_loop_serial = self.history_loop_serial.min(serial);
             let union_type = self.get_union_or_evolving_array_type(
                 f,
                 &in_process_types,
