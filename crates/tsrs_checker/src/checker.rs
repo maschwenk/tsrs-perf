@@ -1134,16 +1134,8 @@ pub struct Checker {
     pub(crate) cond_disc: crate::conddisc::CondDiscMode,
     /// `TSRS_SHARED_RESULTS` (sharedresults.rs; off by default, a research prototype).
     pub(crate) shared_results: crate::sharedresults::SharedResultsMode,
-    /// Keeps this checker's program the store's while the checker lives (`sharedresults::join`); held for its drop.
-    pub(crate) _shared_results_guard: Option<crate::sharedresults::Guard>,
-    /// Which flow memo taint sources fired (bits, for the shared-results log; sharedresults.rs).
-    pub(crate) history_events: u8,
-    /// Shared results only: the call nodes whose signatures are being resolved, innermost last.
-    pub(crate) resolving_calls: Vec<P<Node>>,
-    /// Shared results only: the lowest `resolving_calls` index re-entered (`usize::MAX`: none).
-    pub(crate) history_reentry_min: usize,
-    /// Shared results only: the oldest flow loop stack serial whose in-process types were read (`u32::MAX`: none).
-    pub(crate) history_loop_serial: u32,
+    /// The shared-results bookkeeping (`sharedresults::Track`).
+    pub(crate) shared_track: Box<crate::sharedresults::Track>,
     /// Calls of `add_diagnostic` and `add_suggestion_diagnostic`, duplicates included (wrapping): the inference memo
     /// stores only walks that added none.
     pub(crate) diagnostic_adds: u32,
@@ -1670,7 +1662,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
     });
 
     let files = program.source_files();
-    let (shared_results, shared_results_guard) = crate::sharedresults::join(program);
+    let (shared_results, shared_track) = crate::sharedresults::join(program);
     let mut c = Box::new(Checker {
         id: NEXT_CHECKER_ID.fetch_add(1, Ordering::Relaxed) + 1,
         program,
@@ -1688,11 +1680,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         infer_memo: crate::infermemo::InferMemo::new(),
         cond_disc: crate::conddisc::cond_disc_mode(),
         shared_results,
-        _shared_results_guard: shared_results_guard,
-        history_events: 0,
-        resolving_calls: Vec::new(),
-        history_reentry_min: usize::MAX,
-        history_loop_serial: u32::MAX,
+        shared_track,
         diagnostic_adds: 0,
         too_complex_reports: 0,
         too_complex_nodes: Vec::new(),
@@ -2227,7 +2215,7 @@ impl Checker {
     /// start empty, link stores read through to the base's and copy a record on first access, stacks start empty.
     pub fn fork(base: &'static Checker) -> Box<Checker> {
         base.assert_freezable();
-        let (shared_results, shared_results_guard) = crate::sharedresults::join(base.program);
+        let (shared_results, shared_track) = crate::sharedresults::join(base.program);
         let mut c = Box::new(Checker {
             // Relaxed: the counter only hands out distinct ids (as in new_checker).
             id: NEXT_CHECKER_ID.fetch_add(1, Ordering::Relaxed) + 1,
@@ -2245,11 +2233,7 @@ impl Checker {
             infer_memo: crate::infermemo::InferMemo::new(),
             cond_disc: crate::conddisc::cond_disc_mode(),
             shared_results,
-            _shared_results_guard: shared_results_guard,
-            history_events: 0,
-            resolving_calls: Vec::new(),
-            history_reentry_min: usize::MAX,
-            history_loop_serial: u32::MAX,
+            shared_track,
             // A fork's history is the seed's, then its own (`fork`): it continues the seed's TS2590 bookkeeping and
             // shares its tuple element type parameters (frozen types).
             too_complex_reports: base.too_complex_reports,

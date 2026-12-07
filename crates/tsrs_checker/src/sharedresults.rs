@@ -64,13 +64,40 @@ impl Drop for Guard {
     }
 }
 
-/// The mode for a checker of `program` created now, and the guard it keeps while it lives. One program at a time
+/// A checker's bookkeeping for the store, behind one pointer so that the checker grows by little while the prototype is
+/// off. `events`, `reentry_min` and `loop_serial` are written at the flow memo's taint sites in every mode.
+pub struct Track {
+    /// Which flow memo taint sources fired (bits below).
+    pub(crate) events: u8,
+    /// Only when on: the call nodes whose signatures are being resolved, innermost last.
+    pub(crate) resolving_calls: Vec<P<Node>>,
+    /// The lowest `resolving_calls` index re-entered (`usize::MAX`: none).
+    pub(crate) reentry_min: usize,
+    /// The oldest flow loop stack serial whose in-process types were read (`u32::MAX`: none).
+    pub(crate) loop_serial: u32,
+    /// Keeps this checker's program the store's while the checker lives; held for its drop.
+    _guard: Option<Guard>,
+}
+
+impl Track {
+    fn boxed(guard: Option<Guard>) -> Box<Self> {
+        Box::new(Self {
+            events: 0,
+            resolving_calls: Vec::new(),
+            reentry_min: usize::MAX,
+            loop_serial: u32::MAX,
+            _guard: guard,
+        })
+    }
+}
+
+/// The mode for a checker of `program` created now, and the bookkeeping it keeps while it lives. One program at a time
 /// uses the store, which is keyed by declaration addresses: the first checker of a program after every checker of
 /// the previous one is gone empties it; a checker of a second program alive at the same time gets `Off`. Checkers
 /// that are never dropped keep their program's store, so later programs in the process run without sharing.
-pub fn join(program: &'static dyn Program) -> (SharedResultsMode, Option<Guard>) {
+pub fn join(program: &'static dyn Program) -> (SharedResultsMode, Box<Track>) {
     if tsrs_core::compat::go_compatible_history() || env_mode() == SharedResultsMode::Off {
-        return (SharedResultsMode::Off, None);
+        return (SharedResultsMode::Off, Track::boxed(None));
     }
     let addr = std::ptr::from_ref(program).cast::<()>() as usize;
     let mut active = ACTIVE.lock().unwrap();
@@ -80,10 +107,10 @@ pub fn join(program: &'static dyn Program) -> (SharedResultsMode, Option<Guard>)
         }
         active.0 = addr;
     } else if active.0 != addr {
-        return (SharedResultsMode::Off, None);
+        return (SharedResultsMode::Off, Track::boxed(None));
     }
     active.1 += 1;
-    (env_mode(), Some(Guard))
+    (env_mode(), Track::boxed(Some(Guard)))
 }
 
 fn log_on() -> bool {
@@ -165,7 +192,7 @@ impl Store {
     }
 }
 
-/// `Checker::history_events` bits, one per flow memo taint source: 1 and 2 a re-entered call resolution, 4 an emptiness
+/// `Track::events` bits, one per flow memo taint source: 1 and 2 a re-entered call resolution, 4 an emptiness
 /// answer read before the type's members were resolved, 8 the flow depth limit, 16 a reduce label, 32 the inlining
 /// level, 64 a flow loop's in-process types, 128 a resolution cycle.
 const HISTORY_FLOW_DEPTH: u8 = 8;
@@ -256,6 +283,7 @@ impl Checker {
 
     /// `getTypeOfVariableOrParameterOrProperty`'s worker call for a symbol whose type is not resolved yet, through the
     /// store when the declaration is eligible.
+    #[inline(never)]
     pub(crate) fn get_type_of_variable_shared(&mut self, symbol: P<Symbol>) -> P<Type> {
         let declaration = match symbol.value_declaration() {
             Some(d) if Self::shared_results_eligible(d) => d,
@@ -274,10 +302,10 @@ impl Checker {
             count(&BUILD_FAILED);
         }
         let before = self.shared_results_effects();
-        let events_before = std::mem::take(&mut self.history_events);
-        let reentry_before = std::mem::replace(&mut self.history_reentry_min, usize::MAX);
-        let loop_before = std::mem::replace(&mut self.history_loop_serial, u32::MAX);
-        let calls_before = self.resolving_calls.len();
+        let events_before = std::mem::take(&mut self.shared_track.events);
+        let reentry_before = std::mem::replace(&mut self.shared_track.reentry_min, usize::MAX);
+        let loop_before = std::mem::replace(&mut self.shared_track.loop_serial, u32::MAX);
+        let calls_before = self.shared_track.resolving_calls.len();
         let inline_before = self.inline_level;
         let serial_before = self.flow_memo.source_now();
         let frame = self.flow_frame_begin();
@@ -285,12 +313,13 @@ impl Checker {
         // Transparent: what the computation did reaches the enclosing frames as if this frame had not been begun.
         let (_transient, _height, flags) = self.flow_memo.end_transparent(frame);
         let after = self.shared_results_effects();
-        let events = self.history_events;
-        self.history_events |= events_before;
-        let reentry = self.history_reentry_min;
-        self.history_reentry_min = reentry_before.min(reentry);
-        let loop_serial = self.history_loop_serial;
-        self.history_loop_serial = loop_before.min(loop_serial);
+        let track = &mut *self.shared_track;
+        let events = track.events;
+        track.events |= events_before;
+        let reentry = track.reentry_min;
+        track.reentry_min = reentry_before.min(reentry);
+        let loop_serial = track.loop_serial;
+        track.loop_serial = loop_before.min(loop_serial);
         // The flow memo's transient taint is stricter than this needs: it also counts state that began inside this
         // computation. Only what began before it makes the result depend on this checker's history.
         let unclean = if reentry < calls_before {
@@ -372,10 +401,13 @@ impl Checker {
 
     /// A call whose signature is being resolved was asked for again (`getResolvedSignature`,
     /// `getContextualTypeForArgumentAtIndex`): remember how far out it is.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn note_call_reentry(&mut self, node: P<Node>) {
         if self.shared_results != SharedResultsMode::Off {
-            let at = self.resolving_calls.iter().rposition(|&n| n == node).unwrap_or(0);
-            self.history_reentry_min = self.history_reentry_min.min(at);
+            let track = &mut *self.shared_track;
+            let at = track.resolving_calls.iter().rposition(|&n| n == node).unwrap_or(0);
+            track.reentry_min = track.reentry_min.min(at);
         }
     }
 

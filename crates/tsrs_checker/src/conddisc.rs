@@ -85,6 +85,7 @@ impl Checker {
     /// `infer` type parameters not yet inferred) is definitely false by a discriminant argument (module docs). The
     /// caller has established that the check type is not deferred, that the evaluation is not for a constraint and
     /// that the check is not a tuple check.
+    #[inline(never)]
     pub(crate) fn conditional_discriminant_false(
         &mut self,
         root: P<ConditionalRoot>,
