@@ -408,18 +408,15 @@ impl Checker {
         let target_alias = target.alias().unwrap();
         let alias_symbol = source_alias.symbol().unwrap();
         let params = self.type_alias_links.get(alias_symbol).type_parameters.get();
-        let min_params = Self::get_min_type_argument_count(params);
         let node_is_in_js_file = ast::is_in_js_file(alias_symbol.value_declaration());
         let source_types = self.fill_missing_type_arguments(
             source_alias.type_arguments(),
             params,
-            min_params,
             node_is_in_js_file,
         );
         let target_types = self.fill_missing_type_arguments(
             target_alias.type_arguments(),
             params,
-            min_params,
             node_is_in_js_file,
         );
         let variances = self.get_alias_variances(alias_symbol);

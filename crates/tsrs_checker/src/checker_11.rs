@@ -986,31 +986,17 @@ impl Checker {
     ) -> Vec<P<Type>> {
         let type_arguments: Vec<P<Type>> =
             node.type_arguments().iter().map(|&n| self.get_type_from_type_node(n)).collect();
-        let min_type_argument_count = Self::get_min_type_argument_count(type_parameters);
-        self.fill_missing_type_arguments(
-            &type_arguments,
-            type_parameters,
-            min_type_argument_count,
-            ast::is_in_js_file(node),
-        )
-        .into_owned()
+        self.fill_missing_type_arguments(&type_arguments, type_parameters, ast::is_in_js_file(node))
+            .into_owned()
     }
 
     // Gets the minimum number of type arguments needed to satisfy all non-optional type parameters.
     // checker.go:22334
     pub(crate) fn get_min_type_argument_count(type_parameters: &[P<Type>]) -> usize {
-        let mut min_type_argument_count = 0;
-        min_type_argument_count = type_parameters.iter().enumerate().fold(
-            min_type_argument_count,
-            |mut min_type_argument_count, (i, &type_parameter)| {
-                if !Self::has_type_parameter_default(type_parameter) {
-                    min_type_argument_count = i + 1;
-                }
-
-                min_type_argument_count
-            },
-        );
-        min_type_argument_count
+        type_parameters
+            .iter()
+            .rposition(|&type_parameter| !Self::has_type_parameter_default(type_parameter))
+            .map_or(0, |i| i + 1)
     }
 
     // checker.go:22344
@@ -1029,10 +1015,8 @@ impl Checker {
         &mut self,
         type_arguments: &'a [P<Type>],
         type_parameters: &[P<Type>],
-        min_type_argument_count: usize,
         is_java_script_implicit_any: bool,
     ) -> Cow<'a, [P<Type>]> {
-        let _ = min_type_argument_count;
         let num_type_parameters = type_parameters.len();
         if num_type_parameters == 0 {
             return Cow::Borrowed(&[]);
@@ -3664,42 +3648,41 @@ impl Checker {
         let type_parameters = d.local_type_parameters();
         if !type_parameters.is_empty() {
             let num_type_arguments = node.type_arguments().len();
-            let min_type_argument_count = Self::get_min_type_argument_count(type_parameters);
             let is_js = ast::is_in_js_file(node);
             let is_js_implicit_any = !self.no_implicit_any && is_js;
-            if !is_js_implicit_any
-                && (num_type_arguments < min_type_argument_count
-                    || num_type_arguments > type_parameters.len())
-            {
-                let missing_augments_tag = is_js && is_expression_with_type_arguments(node);
-                let message: &'static Message = if missing_augments_tag {
-                    if min_type_argument_count < type_parameters.len() {
-                        &diagnostics::EXPECTED_0_1_TYPE_ARGUMENTS_PROVIDE_THESE_WITH_AN_EXTENDS_TAG
-                    } else {
-                        &diagnostics::EXPECTED_0_TYPE_ARGUMENTS_PROVIDE_THESE_WITH_AN_EXTENDS_TAG
-                    }
-                } else {
-                    if min_type_argument_count < type_parameters.len() {
+            if !is_js_implicit_any && num_type_arguments != type_parameters.len() {
+                let min_type_argument_count = Self::get_min_type_argument_count(type_parameters);
+                if num_type_arguments < min_type_argument_count
+                    || num_type_arguments > type_parameters.len()
+                {
+                    let missing_augments_tag = is_js && is_expression_with_type_arguments(node);
+                    let message: &'static Message = if missing_augments_tag {
+                        if min_type_argument_count < type_parameters.len() {
+                            &diagnostics::EXPECTED_0_1_TYPE_ARGUMENTS_PROVIDE_THESE_WITH_AN_EXTENDS_TAG
+                        } else {
+                            &diagnostics::EXPECTED_0_TYPE_ARGUMENTS_PROVIDE_THESE_WITH_AN_EXTENDS_TAG
+                        }
+                    } else if min_type_argument_count < type_parameters.len() {
                         &diagnostics::GENERIC_TYPE_0_REQUIRES_BETWEEN_1_AND_2_TYPE_ARGUMENTS
                     } else {
                         &diagnostics::GENERIC_TYPE_0_REQUIRES_1_TYPE_ARGUMENT_S
+                    };
+                    let type_str = self.type_to_string_ex(
+                        t,
+                        None, /*enclosingDeclaration*/
+                        TypeFormatFlags::WriteArrayAsGenericType,
+                        None,
+                    );
+                    let num_type_parameters = type_parameters.len();
+                    self.error(
+                        Some(node),
+                        message,
+                        &[&type_str, &min_type_argument_count, &num_type_parameters],
+                    );
+                    if !is_js {
+                        // TODO: Adopt same permissive behavior in TS as in JS to reduce follow-on editing experience failures (requires editing fillMissingTypeArguments)
+                        return self.error_type;
                     }
-                };
-                let type_str = self.type_to_string_ex(
-                    t,
-                    None, /*enclosingDeclaration*/
-                    TypeFormatFlags::WriteArrayAsGenericType,
-                    None,
-                );
-                let num_type_parameters = type_parameters.len();
-                self.error(
-                    Some(node),
-                    message,
-                    &[&type_str, &min_type_argument_count, &num_type_parameters],
-                );
-                if !is_js {
-                    // TODO: Adopt same permissive behavior in TS as in JS to reduce follow-on editing experience failures (requires editing fillMissingTypeArguments)
-                    return self.error_type;
                 }
             }
             if node.kind() == Kind::TypeReference
@@ -3717,12 +3700,8 @@ impl Checker {
             // supplied as type arguments and the type reference only specifies arguments for the local type parameters
             // of the class or interface.
             let node_type_arguments = self.get_type_arguments_from_node(node);
-            let local_type_arguments = self.fill_missing_type_arguments(
-                &node_type_arguments,
-                type_parameters,
-                min_type_argument_count,
-                is_js,
-            );
+            let local_type_arguments =
+                self.fill_missing_type_arguments(&node_type_arguments, type_parameters, is_js);
             let mut type_arguments = d.outer_type_parameters().to_vec();
             type_arguments.extend_from_slice(&local_type_arguments);
             drop(local_type_arguments);

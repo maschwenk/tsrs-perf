@@ -1513,13 +1513,10 @@ impl Checker {
                 intrinsic_class_attribs
             } else {
                 // apply JSX.IntrinsicClassAttributes<hostClassType, ...>
-                let min_type_argument_count =
-                    checker::Checker::get_min_type_argument_count(&type_params);
                 let host_type_arguments = [host_class_type];
                 let inferred_args = self.fill_missing_type_arguments(
                     &host_type_arguments,
                     &type_params,
-                    min_type_argument_count,
                     ast::is_in_js_file(context),
                 );
                 let type_params = alloc_vec(type_params);
@@ -1613,12 +1610,8 @@ impl Checker {
         if managed_sym.flags().intersects(SymbolFlags::TypeAlias) {
             let params = self.type_alias_links.get(managed_sym).type_parameters.get();
             if params.len() >= type_arguments.len() {
-                let args = self.fill_missing_type_arguments(
-                    type_arguments,
-                    params,
-                    type_arguments.len(),
-                    in_java_script,
-                );
+                let args =
+                    self.fill_missing_type_arguments(type_arguments, params, in_java_script);
                 if args.is_empty() {
                     return Some(declared_managed_type);
                 }
@@ -1632,7 +1625,6 @@ impl Checker {
             let args = self.fill_missing_type_arguments(
                 type_arguments,
                 declared_managed_type.as_interface_type().type_parameters(),
-                type_arguments.len(),
                 in_java_script,
             );
             return Some(self.create_type_reference(declared_managed_type, &args));

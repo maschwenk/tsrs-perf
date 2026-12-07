@@ -1148,11 +1148,19 @@ impl Checker {
     ) -> bool {
         // If the user supplied type arguments, but the number of type arguments does not match
         // the declared number of type parameters, the call has an incorrect arity.
-        let num_type_parameters = signature.type_parameters().len();
-        let min_type_argument_count =
-            Self::get_min_type_argument_count(signature.type_parameters());
         let len = type_arguments.len();
-        len == 0 || len >= min_type_argument_count && len <= num_type_parameters
+        if len == 0 {
+            return true;
+        }
+        let type_parameters = signature.type_parameters();
+        let num_type_parameters = type_parameters.len();
+        if len > num_type_parameters {
+            return false;
+        }
+        if len == num_type_parameters {
+            return true;
+        }
+        len >= Self::get_min_type_argument_count(type_parameters)
     }
 
     // checker.go:9414
@@ -1168,11 +1176,9 @@ impl Checker {
         let mut type_argument_node_types = Vec::with_capacity(type_argument_nodes.len());
         type_argument_node_types
             .extend(type_argument_nodes.iter().map(|&n| self.get_type_from_type_node(n)));
-        let min_type_argument_count = Self::get_min_type_argument_count(type_parameters);
         let type_argument_types = self.fill_missing_type_arguments(
             &type_argument_node_types,
             type_parameters,
-            min_type_argument_count,
             is_java_script,
         );
         let mut mapper: Option<P<TypeMapper>> = None;
