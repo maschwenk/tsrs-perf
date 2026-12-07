@@ -1638,6 +1638,8 @@ pub struct Checker {
     pub is_fork: bool,
     /// Per-union index over a generic `TypeReference` argument for distributive conditionals (`checker_11.rs`).
     pub(crate) union_ref_arg_indices: FxHashMap<(P<Type>, P<Type>, usize), UnionRefArgIndex>,
+    /// Lazy index over long plain-identifier assignment chains (`flow.rs`).
+    pub(crate) flow_assign_index: Option<Box<crate::flow::FlowAssignIndex>>,
 }
 
 // checker.go:911
@@ -1731,6 +1733,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         indexed_access_types: crate::basedmap::Based::default(),
         indexed_access_union_memo: FxHashMap::default(),
         union_ref_arg_indices: FxHashMap::default(),
+        flow_assign_index: None,
         indexed_access_memo_resets: 0,
         template_literal_types: PackedMap::default(),
         template_literal_results: PackedMap::default(),
@@ -2277,6 +2280,7 @@ impl Checker {
             last_emit_module_format: None,
             indexed_access_union_memo: FxHashMap::default(),
             union_ref_arg_indices: FxHashMap::default(),
+        flow_assign_index: None,
             indexed_access_memo_resets: 0,
             template_literal_types: base.template_literal_types.clone(),
             template_literal_results: PackedMap::default(),
