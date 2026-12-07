@@ -141,6 +141,7 @@ pub mod relater_1;
 pub(crate) use relater_1::*;
 pub(crate) mod flow;
 mod conddisc;
+mod sharetrace;
 mod infermemo;
 mod relater_2;
 mod unioncache;

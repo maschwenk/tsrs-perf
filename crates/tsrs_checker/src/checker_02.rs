@@ -112,6 +112,8 @@ impl Checker {
         check_unused: bool,
     ) {
         let saved_checking_file = self.checking_file.replace(source_file);
+        #[cfg(feature = "share-trace")]
+        crate::sharetrace::file_start(self, source_file);
         if self.census_on() {
             let span =
                 self.census_begin(crate::workcensus::Cat::File, || crate::workcensus::CKey::None);

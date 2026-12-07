@@ -123,6 +123,8 @@ fn main() -> std::process::ExitCode {
     tsrs_compiler::Checker::infer_memo_finish();
     // TSRS_COND_DISCRIMINANT_STATS / TSRS_COND_DISCRIMINANT=shadow: the conditional discriminant shortcut's totals.
     tsrs_compiler::Checker::cond_discriminant_finish();
+    // TSRS_SHARE_TRACE (share-trace builds): the sharing-potential trace.
+    tsrs_compiler::Checker::share_trace_finish();
     tsrs_core::memsplit::report("exit");
     let _ = std::io::Write::flush(&mut std::io::stdout());
     let _ = std::io::Write::flush(&mut std::io::stderr());

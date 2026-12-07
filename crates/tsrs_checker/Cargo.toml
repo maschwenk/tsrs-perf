@@ -20,6 +20,8 @@ workspace = true
 site-counts = []
 # TSRS_WORK_CENSUS: attribute checker work to source patterns (workcensus.rs, docs/DEBUGGING.md).
 work-census = []
+# TSRS_SHARE_TRACE: per-checker spans of symbol type and return type resolution (sharetrace.rs).
+share-trace = []
 
 [dependencies]
 tsrs_core.workspace = true

@@ -1153,7 +1153,12 @@ impl Checker {
                     if ast::node_is_missing(declaration.body()) {
                         self.any_type
                     } else {
-                        self.get_return_type_from_body(declaration, CheckMode::Normal)
+                        #[cfg(feature = "share-trace")]
+                        let span = crate::sharetrace::begin(self);
+                        let t = self.get_return_type_from_body(declaration, CheckMode::Normal);
+                        #[cfg(feature = "share-trace")]
+                        crate::sharetrace::end(self, span, declaration, "(return)", 'R', t);
+                        t
                     }
                 }
             };
