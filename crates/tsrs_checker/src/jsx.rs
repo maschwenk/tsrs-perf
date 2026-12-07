@@ -1171,6 +1171,7 @@ impl Checker {
                         && !check_mode.intersects(CheckMode::SkipContextSensitive)
                         && self.is_context_sensitive(attribute_decl)
                     {
+                        self.infer_mode_taint = self.infer_mode_taint.wrapping_add(1);
                         let inference_context = self.get_inference_context(attributes);
                         assert!(inference_context.is_some());
                         // In CheckMode.Inferential we should always have an inference context

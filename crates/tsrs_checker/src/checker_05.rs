@@ -807,6 +807,7 @@ impl Checker {
                 CheckMode::Normal,
                 false, /*reportErrors*/
                 None,  /*diagnosticOutput*/
+                &[],
             ) {
                 s.candidates_for_argument_error = vec![candidate];
                 return None;
@@ -857,6 +858,8 @@ impl Checker {
         {
             let candidate = s.candidates[candidate_index];
             let mut check_candidate: P<Signature>;
+            let mut reusable_args: smallvec::SmallVec<[Option<P<Type>>; 8]> =
+                smallvec::SmallVec::new();
             if candidate.type_parameters().is_empty() {
                 check_candidate = candidate;
             } else {
@@ -886,6 +889,7 @@ impl Checker {
                         args,
                         s.arg_check_mode | CheckMode::SkipGenericFunctions,
                         ctx,
+                        Some(&mut reusable_args),
                     );
                     if ctx.flags.get().intersects(InferenceFlags::SkippedGenericFunction) {
                         s.arg_check_mode |= CheckMode::SkipGenericFunctions;
@@ -934,6 +938,7 @@ impl Checker {
                 s.arg_check_mode,
                 false, /*reportErrors*/
                 None,  /*diagnosticOutput*/
+                &reusable_args,
             ) {
                 // Give preference to error candidates that have no rest parameters (as they are more specific)
                 s.candidates_for_argument_error.push(check_candidate);
@@ -944,9 +949,16 @@ impl Checker {
                 // them now (and keeping do so for any subsequent candidates) and perform a second
                 // round of type inference and applicability checking for this particular candidate.
                 s.arg_check_mode = CheckMode::Normal;
+                reusable_args.clear();
                 if let Some(ctx) = *inference_context {
-                    let type_argument_types =
-                        self.infer_type_arguments(node, candidate, args, s.arg_check_mode, ctx);
+                    let type_argument_types = self.infer_type_arguments(
+                        node,
+                        candidate,
+                        args,
+                        s.arg_check_mode,
+                        ctx,
+                        Some(&mut reusable_args),
+                    );
                     check_candidate = self.get_signature_instantiation(
                         candidate,
                         &type_argument_types,
@@ -975,6 +987,7 @@ impl Checker {
                     s.arg_check_mode,
                     false, /*reportErrors*/
                     None,  /*diagnosticOutput*/
+                    &reusable_args,
                 ) {
                     // Give preference to error candidates that have no rest parameters (as they are more specific)
                     s.candidates_for_argument_error.push(check_candidate);
@@ -1239,6 +1252,7 @@ impl Checker {
         check_mode: CheckMode,
         report_errors: bool,
         diagnostic_output: Option<&mut Vec<P<Diagnostic>>>,
+        reusable_args: &[Option<P<Type>>],
     ) -> bool {
         let mut diagnostic_output = diagnostic_output;
         if is_jsx_call_like(node) {
@@ -1292,10 +1306,34 @@ impl Checker {
         for (i, &arg) in args.iter().take(arg_count).enumerate() {
             if !is_omitted_expression(arg) {
                 let param_type = self.get_type_at_position(signature, i);
-                let arg_type = self.check_expression_with_contextual_type(
-                    arg, param_type, None, /*inferenceContext*/
-                    check_mode,
-                );
+                let arg_type = if !report_errors
+                    && !check_mode.intersects(CheckMode::SkipGenericFunctions)
+                    && let Some(reused) = reusable_args.get(i).copied().flatten()
+                {
+                    if self.arg_reuse_shadow {
+                        let fresh = self.check_expression_with_contextual_type(
+                            arg, param_type, None, /*inferenceContext*/
+                            check_mode,
+                        );
+                        assert!(
+                            fresh == reused,
+                            "TSRS_ARG_REUSE=shadow: arg {:?} reused type {} vs fresh {}",
+                            arg.kind(),
+                            reused.id.0,
+                            fresh.id.0
+                        );
+                        fresh
+                    } else {
+                        self.instantiation_count = 0;
+                        self.expression_checks = self.expression_checks.wrapping_add(1);
+                        reused
+                    }
+                } else {
+                    self.check_expression_with_contextual_type(
+                        arg, param_type, None, /*inferenceContext*/
+                        check_mode,
+                    )
+                };
                 // If one or more arguments are still excluded (as indicated by CheckMode.SkipContextSensitive),
                 // we obtain the regular type of any object literal arguments because we may not have inferred complete
                 // parameter types yet and therefore excess property checks may yield false positives (see #17041).
@@ -1477,13 +1515,21 @@ impl Checker {
         args: &[P<Node>],
         check_mode: CheckMode,
         context: P<InferenceContext>,
+        reusable_args: Option<&mut smallvec::SmallVec<[Option<P<Type>>; 8]>>,
     ) -> Vec<P<Type>> {
         if self.census_on() {
             let start = self.census.as_ref().unwrap().infer_args.len();
             let span = self.census_begin(crate::workcensus::Cat::Infer, || {
                 crate::workcensus::CKey::OptNode(signature.declaration())
             });
-            let r = self.infer_type_arguments_worker(node, signature, args, check_mode, context);
+            let r = self.infer_type_arguments_worker(
+                node,
+                signature,
+                args,
+                check_mode,
+                context,
+                reusable_args,
+            );
             let timing = self.census_end(span).unwrap();
             let census = self.census.as_mut().unwrap();
             let mut words: Vec<u32> = vec![signature.to_bits() as u32, check_mode.bits()];
@@ -1513,7 +1559,14 @@ impl Checker {
             );
             return r;
         }
-        self.infer_type_arguments_worker(node, signature, args, check_mode, context)
+        self.infer_type_arguments_worker(
+            node,
+            signature,
+            args,
+            check_mode,
+            context,
+            reusable_args,
+        )
     }
 
     fn infer_type_arguments_worker(
@@ -1523,6 +1576,7 @@ impl Checker {
         args: &[P<Node>],
         check_mode: CheckMode,
         context: P<InferenceContext>,
+        mut reusable_args: Option<&mut smallvec::SmallVec<[Option<P<Type>>; 8]>>,
     ) -> Vec<P<Type>> {
         if is_jsx_opening_like_element(node) {
             return self.infer_jsx_type_arguments(node, signature, check_mode, context);
@@ -1717,12 +1771,28 @@ impl Checker {
             if arg.kind() != Kind::OmittedExpression {
                 let param_type = self.get_type_at_position(signature, i);
                 if self.could_contain_type_variables(param_type) {
-                    let arg_type = self.check_expression_with_contextual_type(
-                        arg,
-                        param_type,
-                        Some(context),
-                        check_mode,
-                    );
+                    let arg_type = if let Some(reusable_args) = reusable_args.as_deref_mut() {
+                        let (t, reusable) = self.check_expression_with_contextual_type_reusable(
+                            arg,
+                            param_type,
+                            Some(context),
+                            check_mode,
+                        );
+                        if reusable {
+                            if reusable_args.len() <= i {
+                                reusable_args.resize(i + 1, None);
+                            }
+                            reusable_args[i] = Some(t);
+                        }
+                        t
+                    } else {
+                        self.check_expression_with_contextual_type(
+                            arg,
+                            param_type,
+                            Some(context),
+                            check_mode,
+                        )
+                    };
                     if let Some(census) = self.census_mut() {
                         census.infer_args.push(arg_type.id.0);
                     }
@@ -1894,6 +1964,7 @@ impl Checker {
             args,
             check_mode | CheckMode::SkipContextSensitive | CheckMode::SkipGenericFunctions,
             inference_context,
+            None,
         );
         self.create_signature_instantiation(candidate, &type_argument_types)
     }
@@ -2039,6 +2110,7 @@ impl Checker {
                 CheckMode::Normal,
                 true, /*reportErrors*/
                 Some(&mut diags),
+                &[],
             );
             for diagnostic in diags {
                 let mut diagnostic = diagnostic;
@@ -2904,6 +2976,7 @@ impl Checker {
                         let inference_context = self.get_inference_context(node);
                         let mut instantiated_contextual_signature: Option<P<Signature>> = None;
                         if check_mode.intersects(CheckMode::Inferential) {
+                            self.infer_mode_taint = self.infer_mode_taint.wrapping_add(1);
                             self.infer_from_annotated_parameters_and_return(
                                 signature,
                                 contextual_signature,
@@ -2945,6 +3018,7 @@ impl Checker {
                 }) {
                     let inference_context = self.get_inference_context(node);
                     if check_mode.intersects(CheckMode::Inferential) {
+                        self.infer_mode_taint = self.infer_mode_taint.wrapping_add(1);
                         self.infer_from_annotated_parameters_and_return(
                             signature,
                             contextual_signature,

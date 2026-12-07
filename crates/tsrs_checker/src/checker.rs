@@ -94,19 +94,21 @@ pub(crate) enum WindowConstraint {
 
 // ContextualInfo
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ContextualInfo {
     pub(crate) node: P<Node>,
     pub(crate) t: Option<P<Type>>,
     pub(crate) is_cache: bool,
+    pub(crate) was_read: Cell<bool>,
 }
 
 // InferenceContextInfo
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct InferenceContextInfo {
     pub(crate) node: P<Node>,
     pub(crate) context: Option<P<InferenceContext>>,
+    pub(crate) was_read: Cell<bool>,
 }
 
 // WideningKind
@@ -1640,6 +1642,19 @@ pub struct Checker {
     pub(crate) union_ref_arg_indices: FxHashMap<(P<Type>, P<Type>, usize), UnionRefArgIndex>,
     /// Lazy index over long plain-identifier assignment chains (`flow.rs`).
     pub(crate) flow_assign_index: Option<Box<crate::flow::FlowAssignIndex>>,
+    /// Counter bumped whenever `CheckMode::Inferential` or `CheckMode::SkipGenericFunctions` takes a
+    /// mode-sensitive branch; used to prove an argument checked during inference can be reused in
+    /// `is_signature_applicable`.
+    pub(crate) infer_mode_taint: u32,
+    /// `TSRS_ARG_REUSE=shadow`: re-check reused arguments and assert identical types.
+    pub(crate) arg_reuse_shadow: bool,
+}
+
+fn arg_reuse_shadow_enabled() -> bool {
+    static SHADOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SHADOW.get_or_init(|| {
+        std::env::var("TSRS_ARG_REUSE").is_ok_and(|v| v == "shadow")
+    })
 }
 
 // checker.go:911
@@ -1734,6 +1749,8 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         indexed_access_union_memo: FxHashMap::default(),
         union_ref_arg_indices: FxHashMap::default(),
         flow_assign_index: None,
+        infer_mode_taint: 0,
+        arg_reuse_shadow: arg_reuse_shadow_enabled(),
         indexed_access_memo_resets: 0,
         template_literal_types: PackedMap::default(),
         template_literal_results: PackedMap::default(),
@@ -2280,7 +2297,9 @@ impl Checker {
             last_emit_module_format: None,
             indexed_access_union_memo: FxHashMap::default(),
             union_ref_arg_indices: FxHashMap::default(),
-        flow_assign_index: None,
+            flow_assign_index: None,
+            infer_mode_taint: 0,
+            arg_reuse_shadow: arg_reuse_shadow_enabled(),
             indexed_access_memo_resets: 0,
             template_literal_types: base.template_literal_types.clone(),
             template_literal_results: PackedMap::default(),
