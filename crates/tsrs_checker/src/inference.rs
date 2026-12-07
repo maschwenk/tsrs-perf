@@ -38,7 +38,8 @@ impl Checker {
             let mut union_visited = n.union_visited.borrow_mut();
             let len = union_visited.len();
             if union_visited.capacity() > 64 && union_visited.capacity() > 4 * len {
-                *union_visited = FxHashMap::with_capacity_and_hasher(len, rustc_hash::FxBuildHasher);
+                *union_visited =
+                    FxHashMap::with_capacity_and_hasher(len, rustc_hash::FxBuildHasher);
             } else if len > 0 {
                 union_visited.clear();
             }
@@ -699,16 +700,10 @@ impl Checker {
             // Go sorts with `slices.SortFunc` (pdqsort, not stable). The stable sort gives the same order as long as
             // `compare_types_and_depth` returns 0 for no two distinct types (`matched_targets` has no duplicates).
             if matched_targets.len() > 1 {
-                let mut keyed: Vec<(usize, P<Type>)> = matched_targets
-                    .iter()
-                    .map(|&t| (get_type_depth(self, t, 3), t))
-                    .collect();
+                let mut keyed: Vec<(usize, P<Type>)> =
+                    matched_targets.iter().map(|&t| (get_type_depth(self, t, 3), t)).collect();
                 keyed.sort_by(|&(d1, t1), &(d2, t2)| {
-                    if d1 != d2 {
-                        d2.cmp(&d1)
-                    } else {
-                        compare_types(self, Some(t1), Some(t2))
-                    }
+                    if d1 == d2 { compare_types(self, Some(t1), Some(t2)) } else { d2.cmp(&d1) }
                 });
                 for (dst, (_, t)) in matched_targets.iter_mut().zip(keyed) {
                     *dst = t;
@@ -722,23 +717,23 @@ impl Checker {
                 }
             }
         }
-        let sources = if !any_source_matched {
-            sources.into()
-        } else {
+        let sources = if any_source_matched {
             sources
                 .iter()
                 .enumerate()
                 .filter_map(|(i, &t)| (!source_matched[i]).then_some(t))
                 .collect()
-        };
-        let targets = if !any_target_matched {
-            targets.into()
         } else {
+            sources.into()
+        };
+        let targets = if any_target_matched {
             targets
                 .iter()
                 .enumerate()
                 .filter_map(|(i, &t)| (!target_matched[i]).then_some(t))
                 .collect()
+        } else {
+            targets.into()
         };
         (sources, targets)
     }

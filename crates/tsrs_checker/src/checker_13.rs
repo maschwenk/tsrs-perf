@@ -2857,20 +2857,16 @@ impl Checker {
                 }
             } else if idx_flags.intersects(TypeFlags::StringLiteral)
                 && let Some(LiteralValue::String(prop_name)) = index_type.as_literal_type().value()
+                && prop_name != INTERNAL_SYMBOL_NAME_MISSING
             {
-                if prop_name != INTERNAL_SYMBOL_NAME_MISSING {
-                    let skip_augment = !object_type
-                        .object_flags()
-                        .intersects(ObjectFlags::ClassOrInterface | ObjectFlags::Reference);
-                    if let Some(prop) = self.get_property_of_type_ex(
-                        object_type,
-                        prop_name,
-                        skip_augment,
-                        false,
-                    ) && (!skip_augment || !prop.flags().intersects(SymbolFlags::Prototype))
-                    {
-                        return Some(self.get_type_of_symbol(prop));
-                    }
+                let skip_augment = !object_type
+                    .object_flags()
+                    .intersects(ObjectFlags::ClassOrInterface | ObjectFlags::Reference);
+                if let Some(prop) =
+                    self.get_property_of_type_ex(object_type, prop_name, skip_augment, false)
+                    && (!skip_augment || !prop.flags().intersects(SymbolFlags::Prototype))
+                {
+                    return Some(self.get_type_of_symbol(prop));
                 }
             }
         }

@@ -50,9 +50,8 @@ enum FlowStep {
     Done(FlowType),
 }
 
-const PURE_ASSIGN_FLAGS: FlowFlags = FlowFlags::Assignment
-    .union(FlowFlags::Referenced)
-    .union(FlowFlags::Shared);
+const PURE_ASSIGN_FLAGS: FlowFlags =
+    FlowFlags::Assignment.union(FlowFlags::Referenced).union(FlowFlags::Shared);
 
 enum PlainRef {
     Ident(P<Node>, &'static str),
@@ -95,7 +94,7 @@ impl FlowAssignChain {
 /// O(N^2) flow walks in large modules (e.g. generated schema files with thousands of top-level
 /// `const` declarations).
 #[derive(Default)]
-pub(crate) struct FlowAssignIndex {
+pub struct FlowAssignIndex {
     chains: Vec<FlowAssignChain>,
     node_to_chain: FxHashMap<P<FlowNode>, (u32, u32)>,
 }
@@ -111,11 +110,7 @@ fn plain_assign_flow_target(flow: P<FlowNode>) -> Option<(&'static str, bool)> {
     let node = flow.node()?;
     match node.kind() {
         Kind::VariableDeclaration => {
-            if node
-                .parent()
-                .and_then(|p| p.parent())
-                .is_some_and(ast::is_for_in_statement)
-            {
+            if node.parent().and_then(|p| p.parent()).is_some_and(ast::is_for_in_statement) {
                 return None;
             }
             let name = node.name()?;
@@ -149,9 +144,7 @@ fn plain_assign_root_ref(mut node: P<Node>) -> PlainRef {
     }
     loop {
         match node.kind() {
-            Kind::ParenthesizedExpression
-            | Kind::NonNullExpression
-            | Kind::SatisfiesExpression => {
+            Kind::ParenthesizedExpression | Kind::NonNullExpression | Kind::SatisfiesExpression => {
                 node = node.expression().unwrap();
             }
             Kind::BinaryExpression
@@ -509,7 +502,7 @@ impl Checker {
                 if !t.is_nil() {
                     break t;
                 }
-                if steps & 15 == 0
+                if steps.trailing_zeros() >= 4
                     && self.shared_flows.len() == f.shared_flow_start.get()
                     && let Some((target, skipped, skipped_shared)) =
                         self.try_flow_assign_skip(f, flow, entry_flow, steps)
@@ -593,10 +586,8 @@ impl Checker {
         entry_flow: P<FlowNode>,
         steps: u32,
     ) -> Option<(P<FlowNode>, u32, Option<P<FlowNode>>)> {
-        let mut entry = self
-            .flow_assign_index
-            .as_ref()
-            .and_then(|idx| idx.node_to_chain.get(&flow).copied());
+        let mut entry =
+            self.flow_assign_index.as_ref().and_then(|idx| idx.node_to_chain.get(&flow).copied());
 
         if let Some((cid, _)) = entry {
             // Keep the chain tip advancing with the file if `entry_flow` sits right above it.
@@ -640,9 +631,8 @@ impl Checker {
                 }
             }
         } else {
-            let Some((flow_name, flow_is_expr)) = plain_assign_flow_target(flow) else {
-                return None;
-            };
+            const MAX_SCAN: usize = 65_536;
+            let (flow_name, flow_is_expr) = plain_assign_flow_target(flow)?;
             let idx = self.flow_assign_index.get_or_insert_with(Box::default);
             // Collect contiguous plain-assign suffix from `entry_flow` down to `flow` (at most 16).
             let mut above: Vec<(P<FlowNode>, &'static str, bool)> = Vec::new();
@@ -676,7 +666,6 @@ impl Checker {
             let mut below: Vec<(P<FlowNode>, &'static str, bool)> = Vec::new();
             let mut stop_node = flow.antecedent()?;
             let mut extend_cid: Option<u32> = None;
-            const MAX_SCAN: usize = 65_536;
             while below.len() < MAX_SCAN {
                 if let Some(&(hit_cid, hit_pos)) = idx.node_to_chain.get(&stop_node) {
                     if (hit_pos as usize) + 1 == idx.chains[hit_cid as usize].nodes.len() {

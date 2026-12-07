@@ -1652,9 +1652,7 @@ pub struct Checker {
 
 fn arg_reuse_shadow_enabled() -> bool {
     static SHADOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SHADOW.get_or_init(|| {
-        std::env::var("TSRS_ARG_REUSE").is_ok_and(|v| v == "shadow")
-    })
+    *SHADOW.get_or_init(|| std::env::var("TSRS_ARG_REUSE").is_ok_and(|v| v == "shadow"))
 }
 
 // checker.go:911

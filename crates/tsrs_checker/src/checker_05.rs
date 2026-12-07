@@ -1013,12 +1013,12 @@ impl Checker {
         let is_jsx_like = is_jsx_opening_like_element(node);
         // Fast reject for ordinary calls with more arguments than a non-rest signature's parameters
         // (avoids calling `get_min_argument_count` on every lower-arity overload).
-        if !is_jsx_like
-            && !is_tagged_template_expression(node)
-            && !is_decorator(node)
-            && !is_binary_expression(node)
-            && !(is_new_expression(node) && node.argument_list().is_none())
-            && !signature_has_rest_parameter(signature)
+        if !(is_jsx_like
+            || is_tagged_template_expression(node)
+            || is_decorator(node)
+            || is_binary_expression(node)
+            || signature_has_rest_parameter(signature)
+            || (is_new_expression(node) && node.argument_list().is_none()))
         {
             let arg_count = args.len() + usize::from(signature_help_trailing_comma);
             if arg_count > signature.parameters().len()
@@ -1559,14 +1559,7 @@ impl Checker {
             );
             return r;
         }
-        self.infer_type_arguments_worker(
-            node,
-            signature,
-            args,
-            check_mode,
-            context,
-            reusable_args,
-        )
+        self.infer_type_arguments_worker(node, signature, args, check_mode, context, reusable_args)
     }
 
     fn infer_type_arguments_worker(

@@ -41,7 +41,7 @@ pub struct InferenceState {
     pub(crate) visited: RefCell<FxHashMap<InferenceKey, InferencePriority>>,
     /// Completed non-circular union-target walks within this `InferenceState`, keyed alongside
     /// `priority_lowered_gen` so an entry is only reused while no inference target has lowered its
-    /// priority and reset its candidates/top_level state since the walk completed.
+    /// priority and reset its `candidates`/`top_level` state since the walk completed.
     pub(crate) union_visited: RefCell<FxHashMap<InferenceKey, (InferencePriority, u32)>>,
     pub(crate) priority_lowered_gen: Cell<u32>,
     pub(crate) source_stack: RefCell<Vec<RelaterStackEntry>>,

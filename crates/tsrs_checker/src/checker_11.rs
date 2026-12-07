@@ -2174,9 +2174,9 @@ impl Checker {
     /// `wildcard_type`, and (if covariant) cannot become `void` unless a bare `infer` param
     /// receives `void` from the source arguments.
     ///
-    /// Returns `Some(Some(concrete))` if it evaluates to a non-generic concrete type without
-    /// inference, `Some(None)` if it safely depends only on unconstrained `infer` params (whose
-    /// nested occurrences are appended to `nested_infers`), or `None` to bail out.
+    /// Returns `Some(true)` if it evaluates to a non-generic concrete type without inference,
+    /// `Some(false)` if it safely depends only on unconstrained `infer` params (whose nested
+    /// occurrences are appended to `nested_infers`), or `None` to bail out.
     pub(crate) fn check_cond_ref_extends_arg(
         &mut self,
         arg: P<Type>,
@@ -2186,7 +2186,7 @@ impl Checker {
         mapper: Option<P<TypeMapper>>,
         depth: u8,
         nested_infers: &mut Vec<P<Type>>,
-    ) -> Option<Option<P<Type>>> {
+    ) -> Option<bool> {
         if Some(arg) == check_type {
             return None;
         }
@@ -2199,7 +2199,7 @@ impl Checker {
             if depth < 2 {
                 nested_infers.push(arg);
             }
-            return Some(None);
+            return Some(false);
         }
         if arg.flags().intersects(TypeFlags::TypeParameter) {
             let mapped = match mapper {
@@ -2213,7 +2213,7 @@ impl Checker {
             {
                 return None;
             }
-            return Some(Some(mapped));
+            return Some(true);
         }
         if !self.could_contain_type_variables(arg) {
             if arg == self.error_type
@@ -2222,7 +2222,7 @@ impl Checker {
             {
                 return None;
             }
-            return Some(Some(arg));
+            return Some(true);
         }
         if depth > 0
             && arg.object_flags().intersects(ObjectFlags::Reference)
@@ -2241,7 +2241,7 @@ impl Checker {
                     nested_infers,
                 )?;
             }
-            return Some(None);
+            return Some(false);
         }
         None
     }
@@ -2394,7 +2394,7 @@ impl Checker {
                     2,
                     &mut nested_infers,
                 )?;
-                if is_covariant && concrete.is_none() && infer_params.contains(&arg) {
+                if is_covariant && !concrete && infer_params.contains(&arg) {
                     bare_covariant_infers.push(arg);
                 }
             }
@@ -2429,8 +2429,7 @@ impl Checker {
                 }
                 fallback.push(idx_u32);
             }
-            self.union_ref_arg_indices
-                .insert(cache_key, UnionRefArgIndex { by_literal, fallback });
+            self.union_ref_arg_indices.insert(cache_key, UnionRefArgIndex { by_literal, fallback });
         }
         // Copy only the matching + fallback indices (typically 0-1 entries) so `&mut self` is free.
         let mut to_eval: Vec<u32> = Vec::new();
@@ -2475,12 +2474,8 @@ impl Checker {
             }
             mapped_types.push(r);
         }
-        let result = self.get_union_type_ex(
-            &mapped_types,
-            UnionReduction::Literal,
-            alias.into(),
-            None,
-        );
+        let result =
+            self.get_union_type_ex(&mapped_types, UnionReduction::Literal, alias.into(), None);
         self.free_type_list(mapped_types);
         Some(result)
     }

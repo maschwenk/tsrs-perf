@@ -1611,8 +1611,7 @@ impl Checker {
         if managed_sym.flags().intersects(SymbolFlags::TypeAlias) {
             let params = self.type_alias_links.get(managed_sym).type_parameters.get();
             if params.len() >= type_arguments.len() {
-                let args =
-                    self.fill_missing_type_arguments(type_arguments, params, in_java_script);
+                let args = self.fill_missing_type_arguments(type_arguments, params, in_java_script);
                 if args.is_empty() {
                     return Some(declared_managed_type);
                 }
