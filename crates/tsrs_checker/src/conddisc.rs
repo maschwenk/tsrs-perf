@@ -50,7 +50,7 @@ fn env_mode() -> Option<CondDiscMode> {
 }
 
 /// The mode for a checker created now: the environment's; by default on, except under Go-compatible history.
-pub(crate) fn cond_disc_mode() -> CondDiscMode {
+pub fn cond_disc_mode() -> CondDiscMode {
     match env_mode() {
         Some(mode) => mode,
         None if tsrs_core::compat::go_compatible_history() => CondDiscMode::Off,
@@ -131,7 +131,8 @@ impl Checker {
             if variance & VarianceFlags::VarianceMask != VarianceFlags::Independent
                 && is_plain_string_literal(s)
                 && is_plain_string_literal(e)
-                && self.get_regular_type_of_literal_type(s) != self.get_regular_type_of_literal_type(e)
+                && self.get_regular_type_of_literal_type(s)
+                    != self.get_regular_type_of_literal_type(e)
             {
                 discriminant = true;
                 break;
@@ -185,13 +186,15 @@ impl Checker {
             }
         }
         if stats_on() {
+            // Relaxed: a statistic, read once at exit after the checker threads are joined.
             DECIDED.fetch_add(1, Ordering::Relaxed);
         }
         true
     }
 
     /// Shadow mode: the full evaluation of a conditional the shortcut decided reached the definitely-false branch.
-    pub(crate) fn cond_discriminant_confirmed(&self) {
+    pub(crate) fn cond_discriminant_confirmed() {
+        // Relaxed: a statistic, read once at exit after the checker threads are joined.
         SHADOW_CONFIRMED.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -216,10 +219,12 @@ impl Checker {
         if !stats_on() {
             return;
         }
+        // Relaxed: read at exit, after the checker threads that counted were joined.
+        let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
         eprintln!(
             "tsrs: conditional discriminant: {} conditionals decided false, {} confirmed by the full evaluation (shadow)",
-            DECIDED.load(Ordering::Relaxed),
-            SHADOW_CONFIRMED.load(Ordering::Relaxed)
+            g(&DECIDED),
+            g(&SHADOW_CONFIRMED)
         );
     }
 }

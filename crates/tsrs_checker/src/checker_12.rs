@@ -1384,7 +1384,8 @@ impl Checker {
                 && !for_constraint
                 && !check_tuples
                 && self.conditional_discriminant_false(root, check_type, extends_type);
-            let shortcut = discriminant_false && self.cond_disc == crate::conddisc::CondDiscMode::On;
+            let shortcut =
+                discriminant_false && self.cond_disc == crate::conddisc::CondDiscMode::On;
             let mut combined_mapper: Option<P<TypeMapper>> = None;
             if !shortcut && !root.infer_type_parameters.get().is_empty() {
                 // When we're looking at making an inference for an infer type, when we get its constraint, it'll automagically be
@@ -1447,7 +1448,8 @@ impl Checker {
             };
             // We attempt to resolve the conditional type only when the check and extends types are non-generic
             if shortcut
-                || !check_type_deferred && !self.is_deferred_type(inferred_extends_type, check_tuples)
+                || !check_type_deferred
+                    && !self.is_deferred_type(inferred_extends_type, check_tuples)
             {
                 // Return falseType for a definitely false extends check. We check an instantiations of the two
                 // types with type parameters mapped to the wildcard type, the most permissive instantiations
@@ -1456,14 +1458,18 @@ impl Checker {
                 if shortcut
                     || !inferred_extends_type.flags().intersects(TypeFlags::AnyOrUnknown)
                         && (check_type.flags().intersects(TypeFlags::Any) || {
-                            let permissive_check_type = self.get_permissive_instantiation(check_type);
+                            let permissive_check_type =
+                                self.get_permissive_instantiation(check_type);
                             let permissive_extends_type =
                                 self.get_permissive_instantiation(inferred_extends_type);
-                            !self.is_type_assignable_to(permissive_check_type, permissive_extends_type)
+                            !self.is_type_assignable_to(
+                                permissive_check_type,
+                                permissive_extends_type,
+                            )
                         })
                 {
                     if discriminant_false && !shortcut {
-                        self.cond_discriminant_confirmed();
+                        Self::cond_discriminant_confirmed();
                     }
                     // Return union of trueType and falseType for 'any' since it matches anything. Furthermore, for a
                     // distributive conditional type applied to the constraint of a type variable, include trueType if
@@ -1524,7 +1530,11 @@ impl Checker {
                 //   type Foo<T extends { x: any }> = T extends { x: string } ? string : number
                 // doesn't immediately resolve to 'string' instead of being deferred.
                 if discriminant_false {
-                    self.cond_discriminant_mismatch(check_type, extends_type, "not definitely false");
+                    self.cond_discriminant_mismatch(
+                        check_type,
+                        extends_type,
+                        "not definitely false",
+                    );
                 }
                 if inferred_extends_type.flags().intersects(TypeFlags::AnyOrUnknown) || {
                     let restrictive_check_type = self.get_restrictive_instantiation(check_type);

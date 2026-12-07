@@ -10,7 +10,7 @@
 //! Those are the results another checker could rebuild from a description without running the computation.
 
 #[cfg(feature = "share-trace")]
-pub(crate) use imp::*;
+pub use imp::*;
 
 #[cfg(feature = "share-trace")]
 mod imp {
@@ -21,7 +21,8 @@ mod imp {
 
     fn path() -> Option<&'static str> {
         static PATH: OnceLock<Option<String>> = OnceLock::new();
-        PATH.get_or_init(|| std::env::var("TSRS_SHARE_TRACE").ok().filter(|v| !v.is_empty())).as_deref()
+        PATH.get_or_init(|| std::env::var("TSRS_SHARE_TRACE").ok().filter(|v| !v.is_empty()))
+            .as_deref()
     }
 
     fn epoch() -> Instant {
@@ -35,13 +36,14 @@ mod imp {
         static DEPTH: Cell<u32> = const { Cell::new(0) };
     }
 
-    pub(crate) struct Span {
+    #[derive(Clone, Copy)]
+    pub struct Span {
         start: Option<Instant>,
         types: u32,
         depth: u32,
     }
 
-    pub(crate) fn begin(c: &Checker) -> Span {
+    pub fn begin(c: &Checker) -> Span {
         if path().is_none() {
             return Span { start: None, types: 0, depth: 0 };
         }
@@ -104,7 +106,14 @@ mod imp {
         None
     }
 
-    pub(crate) fn end(c: &mut Checker, span: Span, declaration: P<Node>, name: &str, kind: char, result: P<Type>) {
+    pub fn end(
+        c: &mut Checker,
+        span: Span,
+        declaration: P<Node>,
+        name: &str,
+        kind: char,
+        result: P<Type>,
+    ) {
         let Some(start) = span.start else {
             return;
         };
@@ -114,7 +123,7 @@ mod imp {
         let mut budget = 4096;
         let anchored = anchored_size(c, result, &mut budget).map_or(-1, |n| n as i64);
         let file = ast::get_source_file_of_node(declaration).map_or("?", |f| f.get().file_name());
-        let checking = c.checking_file.map_or(0, |f| f.addr());
+        let checking = c.checking_file.map_or(0, P::addr);
         let line = {
             let mut s = String::with_capacity(160);
             let _ = writeln!(
@@ -138,7 +147,7 @@ mod imp {
     }
 
     /// Records which file a checker starts checking, so the trace can be cut by file (`checking_file` addresses).
-    pub(crate) fn file_start(c: &Checker, file: P<SourceFile>) {
+    pub fn file_start(c: &Checker, file: P<SourceFile>) {
         if path().is_none() {
             return;
         }
@@ -153,7 +162,6 @@ mod imp {
         );
         OUT.lock().unwrap().push_str(&line);
     }
-
 
     impl Checker {
         /// Writes the trace when `TSRS_SHARE_TRACE` is set (call at exit).

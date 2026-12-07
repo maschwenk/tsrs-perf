@@ -55,7 +55,7 @@ fn env_mode() -> SharedResultsMode {
 static ACTIVE: Mutex<(usize, usize)> = Mutex::new((0, 0));
 
 /// Held by a checker that uses the store; dropping the last one lets the next program start with an empty store.
-pub(crate) struct Guard;
+pub struct Guard;
 
 impl Drop for Guard {
     fn drop(&mut self) {
@@ -68,7 +68,7 @@ impl Drop for Guard {
 /// uses the store, which is keyed by declaration addresses: the first checker of a program after every checker of
 /// the previous one is gone empties it; a checker of a second program alive at the same time gets `Off`. Checkers
 /// that are never dropped keep their program's store, so later programs in the process run without sharing.
-pub(crate) fn join(program: &'static dyn Program) -> (SharedResultsMode, Option<Guard>) {
+pub fn join(program: &'static dyn Program) -> (SharedResultsMode, Option<Guard>) {
     if tsrs_core::compat::go_compatible_history() || env_mode() == SharedResultsMode::Off {
         return (SharedResultsMode::Off, None);
     }
@@ -88,7 +88,9 @@ pub(crate) fn join(program: &'static dyn Program) -> (SharedResultsMode, Option<
 
 fn log_on() -> bool {
     static LOG: OnceLock<bool> = OnceLock::new();
-    *LOG.get_or_init(|| std::env::var("TSRS_SHARED_RESULTS_LOG").is_ok_and(|v| !v.is_empty() && v != "0"))
+    *LOG.get_or_init(|| {
+        std::env::var("TSRS_SHARED_RESULTS_LOG").is_ok_and(|v| !v.is_empty() && v != "0")
+    })
 }
 
 fn stats_on() -> bool {
@@ -101,16 +103,34 @@ fn stats_on() -> bool {
 /// One node of a description, in post order: arguments and members index earlier nodes.
 enum Desc {
     Intrinsic(u8),
-    String { value: Box<str>, fresh: bool },
-    Number { value: f64, fresh: bool },
+    String {
+        value: Box<str>,
+        fresh: bool,
+    },
+    Number {
+        value: f64,
+        fresh: bool,
+    },
     /// The declared type of the class or interface declared at `declaration` (no type parameters).
-    Declared { declaration: P<Node> },
-    Reference { declaration: P<Node>, args: Box<[u32]> },
+    Declared {
+        declaration: P<Node>,
+    },
+    Reference {
+        declaration: P<Node>,
+        args: Box<[u32]>,
+    },
     /// A reference to the tuple target with these element infos (their labels are declarations) and readonly flag.
-    Tuple { infos: Box<[TupleElementInfo]>, readonly: bool, args: Box<[u32]> },
-    Union { members: Box<[u32]> },
+    Tuple {
+        infos: Box<[TupleElementInfo]>,
+        readonly: bool,
+        args: Box<[u32]>,
+    },
+    Union {
+        members: Box<[u32]>,
+    },
 }
 
+#[derive(Clone)]
 enum Entry {
     Desc(Arc<[Desc]>),
     /// Computed, but not describable or not clean: nobody needs to try again.
@@ -127,20 +147,18 @@ struct Store {
 
 fn store() -> &'static Store {
     static STORE: OnceLock<Store> = OnceLock::new();
-    STORE.get_or_init(|| Store { shards: (0..SHARDS).map(|_| Mutex::new(FxHashMap::default())).collect() })
+    STORE.get_or_init(|| Store {
+        shards: std::iter::repeat_with(|| Mutex::new(FxHashMap::default())).take(SHARDS).collect(),
+    })
 }
 
 impl Store {
     fn shard(&self, key: (usize, usize)) -> &Shard {
         &self.shards[(key.1 >> 3).wrapping_mul(0x9E37_79B9) % SHARDS]
     }
-    /// The description for `key`: `Some(None)` when it is known not to be shareable.
-    fn get(&self, key: (usize, usize)) -> Option<Option<Arc<[Desc]>>> {
-        match self.shard(key).lock().unwrap().get(&key) {
-            None => None,
-            Some(Entry::No) => Some(None),
-            Some(Entry::Desc(d)) => Some(Some(d.clone())),
-        }
+    /// The entry for `key`, once some checker has computed it.
+    fn get(&self, key: (usize, usize)) -> Option<Entry> {
+        self.shard(key).lock().unwrap().get(&key).cloned()
     }
     fn put(&self, key: (usize, usize), entry: Entry) {
         self.shard(key).lock().unwrap().entry(key).or_insert(entry);
@@ -162,6 +180,7 @@ static BUILD_FAILED: AtomicU64 = AtomicU64::new(0);
 
 fn count(c: &AtomicU64) {
     if stats_on() {
+        // Relaxed: a statistic, read once at exit after the checker threads are joined.
         c.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -218,18 +237,16 @@ impl Checker {
         {
             return false;
         }
-        let Some(list) = declaration.parent() else {
+        let Some(list) = declaration.parent().filter(|&n| ast::is_variable_declaration_list(n))
+        else {
             return false;
         };
-        let Some(statement) = list.parent() else {
+        let Some(statement) = list.parent().filter(|&n| ast::is_variable_statement(n)) else {
             return false;
         };
-        let Some(container) = statement.parent() else {
-            return false;
-        };
-        ast::is_variable_declaration_list(list)
-            && ast::is_variable_statement(statement)
-            && (ast::is_source_file(container) || ast::is_module_block(container))
+        statement.parent().is_some_and(|container| {
+            ast::is_source_file(container) || ast::is_module_block(container)
+        })
     }
 
     fn shared_results_key(&self, declaration: P<Node>) -> (usize, usize) {
@@ -247,7 +264,7 @@ impl Checker {
         let key = self.shared_results_key(declaration);
         let found = store().get(key);
         if self.shared_results == SharedResultsMode::On
-            && let Some(Some(desc)) = &found
+            && let Some(Entry::Desc(desc)) = &found
             && !self.shared_results_resolving(symbol)
         {
             if let Some(t) = self.shared_results_build(desc) {
@@ -280,7 +297,9 @@ impl Checker {
             Some("not clean: re-entered an outer call")
         } else if loop_serial < serial_before {
             Some("not clean: outer flow loop")
-        } else if events & HISTORY_FLOW_LIMITS != 0 && (inline_before > 0 || events & HISTORY_FLOW_DEPTH != 0) {
+        } else if events & HISTORY_FLOW_LIMITS != 0
+            && (inline_before > 0 || events & HISTORY_FLOW_DEPTH != 0)
+        {
             Some("not clean: flow depth or inlining limit")
         } else if flags & crate::flowmemo::FLAG_TYPE_CACHE != 0 {
             Some("not clean: flow type cache")
@@ -294,18 +313,20 @@ impl Checker {
             None
         };
         let clean = unclean.is_none();
-        if let Some(Some(desc)) = &found
+        if let Some(Entry::Desc(desc)) = &found
             && self.shared_results == SharedResultsMode::Shadow
         {
             match self.shared_results_build(desc) {
                 Some(built) if built == t => count(&SHADOW_SAME),
                 built => {
                     let name = symbol.name();
-                    let file =
-                        ast::get_source_file_of_node(declaration).map_or("?", |f| f.get().file_name());
+                    let file = ast::get_source_file_of_node(declaration)
+                        .map_or("?", |f| f.get().file_name());
                     let local = self.type_to_string_exported(t);
-                    let other = built
-                        .map_or_else(|| "(not buildable)".to_string(), |b| self.type_to_string_exported(b));
+                    let other = built.map_or_else(
+                        || "(not buildable)".to_string(),
+                        |b| self.type_to_string_exported(b),
+                    );
                     panic!(
                         "TSRS_SHARED_RESULTS=shadow: the type of `{name}` ({file}) computed here is `{local}` (id {:?}), the shared description builds `{other}` (id {:?}); clean here: {clean}",
                         t.id,
@@ -336,7 +357,8 @@ impl Checker {
                 }
             };
             if log_on() {
-                let file = ast::get_source_file_of_node(declaration).map_or("?", |f| f.get().file_name());
+                let file =
+                    ast::get_source_file_of_node(declaration).map_or("?", |f| f.get().file_name());
                 eprintln!(
                     "tsrs: shared results: {} {} {file}: {:?} events {events:#04x}",
                     symbol.name(),
@@ -360,7 +382,8 @@ impl Checker {
     /// Whether the type of `symbol` is being resolved on this checker's stack (then the normal path reports the cycle).
     fn shared_results_resolving(&self, symbol: P<Symbol>) -> bool {
         self.type_resolutions.iter().any(|r| {
-            r.target == TypeSystemEntity::Symbol(symbol) && r.property_name == TypeSystemPropertyName::Type
+            r.target == TypeSystemEntity::Symbol(symbol)
+                && r.property_name == TypeSystemPropertyName::Type
         })
     }
 
@@ -380,7 +403,10 @@ impl Checker {
             && log_on()
         {
             let name = target.symbol().map_or("?", |s| s.name());
-            eprintln!("tsrs: shared results: anchor {name}: {why} (object flags {:?})", target.object_flags());
+            eprintln!(
+                "tsrs: shared results: anchor {name}: {why} (object flags {:?})",
+                target.object_flags()
+            );
         }
         found.ok()
     }
@@ -396,7 +422,11 @@ impl Checker {
         let declaration = *symbol.declarations().first().ok_or("no declaration")?;
         let s = self.get_symbol_of_declaration(declaration).ok_or("declaration has no symbol")?;
         if self.get_declared_type_of_symbol(s) != target {
-            return Err(if s == symbol { "declared type differs" } else { "declaration leads to another symbol" });
+            return Err(if s == symbol {
+                "declared type differs"
+            } else {
+                "declaration leads to another symbol"
+            });
         }
         Ok(declaration)
     }
@@ -449,7 +479,8 @@ impl Checker {
                     }
                     Desc::Declared { declaration: self.shared_results_anchor(t).ok_or("anchor")? }
                 } else if of.intersects(ObjectFlags::Reference)
-                    && t.target().is_some_and(|target| target.object_flags().intersects(ObjectFlags::Tuple))
+                    && t.target()
+                        .is_some_and(|target| target.object_flags().intersects(ObjectFlags::Tuple))
                 {
                     if t.as_type_reference().node.get().is_some() {
                         return Err("deferred reference");
@@ -467,8 +498,10 @@ impl Checker {
                     if t.as_type_reference().node.get().is_some() {
                         return Err("deferred reference");
                     }
-                    let declaration =
-                        t.target().and_then(|target| self.shared_results_anchor(target)).ok_or("anchor")?;
+                    let declaration = t
+                        .target()
+                        .and_then(|target| self.shared_results_anchor(target))
+                        .ok_or("anchor")?;
                     let type_args = self.get_type_arguments(t);
                     let mut args = Vec::with_capacity(type_args.len());
                     for &a in type_args {
@@ -531,7 +564,8 @@ impl Checker {
                     self.create_type_reference(target, &args)
                 }
                 Desc::Union { members } => {
-                    let members: Vec<P<Type>> = members.iter().map(|&i| built[i as usize]).collect();
+                    let members: Vec<P<Type>> =
+                        members.iter().map(|&i| built[i as usize]).collect();
                     self.get_union_type(&members)
                 }
             };
@@ -545,6 +579,7 @@ impl Checker {
         if !stats_on() {
             return;
         }
+        // Relaxed: read at exit, after the checker threads that counted were joined.
         let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
         eprintln!(
             "tsrs: shared results: {} imported, {} published, {} not clean, {} not describable, {} builds failed, {} shadow checks equal",
