@@ -50,12 +50,39 @@ fn env_mode() -> SharedResultsMode {
     })
 }
 
-/// The mode for a checker created now.
-pub(crate) fn shared_results_mode() -> SharedResultsMode {
-    if tsrs_core::compat::go_compatible_history() {
-        return SharedResultsMode::Off;
+/// The program whose checkers use the store, and how many of them are alive (`join`).
+static ACTIVE: Mutex<(usize, usize)> = Mutex::new((0, 0));
+
+/// Held by a checker that uses the store; dropping the last one lets the next program start with an empty store.
+pub(crate) struct Guard;
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let mut active = ACTIVE.lock().unwrap();
+        active.1 -= 1;
     }
-    env_mode()
+}
+
+/// The mode for a checker of `program` created now, and the guard it keeps while it lives. One program at a time
+/// uses the store, which is keyed by declaration addresses: the first checker of a program after every checker of
+/// the previous one is gone empties it; a checker of a second program alive at the same time gets `Off`. Checkers
+/// that are never dropped keep their program's store, so later programs in the process run without sharing.
+pub(crate) fn join(program: &'static dyn Program) -> (SharedResultsMode, Option<Guard>) {
+    if tsrs_core::compat::go_compatible_history() || env_mode() == SharedResultsMode::Off {
+        return (SharedResultsMode::Off, None);
+    }
+    let addr = std::ptr::from_ref(program).cast::<()>() as usize;
+    let mut active = ACTIVE.lock().unwrap();
+    if active.1 == 0 {
+        for shard in &store().shards {
+            shard.lock().unwrap().clear();
+        }
+        active.0 = addr;
+    } else if active.0 != addr {
+        return (SharedResultsMode::Off, None);
+    }
+    active.1 += 1;
+    (env_mode(), Some(Guard))
 }
 
 fn stats_on() -> bool {
@@ -192,6 +219,7 @@ impl Checker {
     }
 
     fn shared_results_key(&self, declaration: P<Node>) -> (usize, usize) {
+        // One program at a time uses the store (`join`); the program is in the key as a second guard.
         (std::ptr::from_ref(self.program).cast::<()>() as usize, declaration.addr())
     }
 

@@ -1134,6 +1134,8 @@ pub struct Checker {
     pub(crate) cond_disc: crate::conddisc::CondDiscMode,
     /// `TSRS_SHARED_RESULTS` (sharedresults.rs; off by default, a research prototype).
     pub(crate) shared_results: crate::sharedresults::SharedResultsMode,
+    /// Keeps this checker's program the store's while the checker lives (`sharedresults::join`).
+    pub(crate) shared_results_guard: Option<crate::sharedresults::Guard>,
     /// Calls of `add_diagnostic` and `add_suggestion_diagnostic`, duplicates included (wrapping): the inference memo
     /// stores only walks that added none.
     pub(crate) diagnostic_adds: u32,
@@ -1660,6 +1662,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
     });
 
     let files = program.source_files();
+    let (shared_results, shared_results_guard) = crate::sharedresults::join(program);
     let mut c = Box::new(Checker {
         id: NEXT_CHECKER_ID.fetch_add(1, Ordering::Relaxed) + 1,
         program,
@@ -1676,7 +1679,8 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         union_front_cache: crate::unioncache::UnionFrontCache::new(),
         infer_memo: crate::infermemo::InferMemo::new(),
         cond_disc: crate::conddisc::cond_disc_mode(),
-        shared_results: crate::sharedresults::shared_results_mode(),
+        shared_results,
+        shared_results_guard,
         diagnostic_adds: 0,
         too_complex_reports: 0,
         too_complex_nodes: Vec::new(),
@@ -2211,6 +2215,7 @@ impl Checker {
     /// start empty, link stores read through to the base's and copy a record on first access, stacks start empty.
     pub fn fork(base: &'static Checker) -> Box<Checker> {
         base.assert_freezable();
+        let (shared_results, shared_results_guard) = crate::sharedresults::join(base.program);
         let mut c = Box::new(Checker {
             // Relaxed: the counter only hands out distinct ids (as in new_checker).
             id: NEXT_CHECKER_ID.fetch_add(1, Ordering::Relaxed) + 1,
@@ -2227,7 +2232,8 @@ impl Checker {
             union_front_cache: crate::unioncache::UnionFrontCache::new(),
             infer_memo: crate::infermemo::InferMemo::new(),
             cond_disc: crate::conddisc::cond_disc_mode(),
-            shared_results: crate::sharedresults::shared_results_mode(),
+            shared_results,
+            shared_results_guard,
             // A fork's history is the seed's, then its own (`fork`): it continues the seed's TS2590 bookkeeping and
             // shares its tuple element type parameters (frozen types).
             too_complex_reports: base.too_complex_reports,
