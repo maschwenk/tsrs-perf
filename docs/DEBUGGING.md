@@ -400,6 +400,41 @@ notes/perf-heavy-files-infer-memo.md).
 | `TSRS_INFER_MEMO_STATS` | `1` | at exit, one line on stderr: lookups, hits, the `inferFromTypes` steps the hits skipped, stores, and why long walks were not stored (shadow mode prints it too) |
 | `TSRS_INFER_MEMO_MIN_STEPS` | default `16` | the shortest walk (in `inferFromTypes` steps) that is stored; lower stores more walks (more memory, more lookups that pay) |
 
+## The conditional-type discriminant shortcut and its shadow mode: `TSRS_COND_DISCRIMINANT`
+
+`getConditionalType` with a check type `I<"a", ...>` and an extends type `I<"b", infer P, ...>` (references to the same
+interface or class, not a tuple) takes the false branch without inferring `P` when the two have different string
+literals at a position whose variance is witnessed, no variance falls back to a structural comparison and no `void`
+argument can reach a covariant position (`crates/tsrs_checker/src/conddisc.rs`; the module comment has the argument).
+The full path would reach the same branch through `relateVariances`; the shortcut skips its inference context and
+instantiations, so later types get smaller ids in the same order and fewer instantiations count towards TS2589. On with
+`--fast`, off under `--checkerAssignment go`. It pays on Effect RPC groups (notes/perf-cond-discriminant.md).
+
+| variable | values | effect |
+| --- | --- | --- |
+| `TSRS_COND_DISCRIMINANT` | unset (off in Go history, on in fast mode), `0`/`off`, `1`/`on` (on in every mode), `shadow` | `shadow` takes the full path every time and panics if a conditional the shortcut would have decided is not definitely false (the panic prints both types) |
+| `TSRS_COND_DISCRIMINANT_STATS` | `1` | at exit, one line on stderr: conditionals decided, and in shadow mode how many the full path confirmed |
+
+## Shared declaration results between checkers (research prototype): `TSRS_SHARED_RESULTS`
+
+Off unless set, and off under Go-compatible history whatever it says. When one checker has computed the type of a
+module-level `const`/`let`/`var` without a type annotation and the computation was clean (it read no state older
+than itself: no outer call resolution re-entered, no outer flow loop, no flow depth or inlining limit, no flow type
+cache read, no diagnostic, circularity or TS2590), it stores a description of the result: intrinsic and literal
+types, references to declared interfaces and classes, tuples and unions of those. Another checker that needs the same
+declaration's type rebuilds it from the description with its own constructors instead of computing it
+(`crates/tsrs_checker/src/sharedresults.rs`, notes/design-shared-results.md).
+
+| variable | values | effect |
+| --- | --- | --- |
+| `TSRS_SHARED_RESULTS` | unset/`0` (off), `1`/`on`, `shadow` | `shadow` always computes locally and, when a description is stored, rebuilds it too and panics unless both are the same type |
+| `TSRS_SHARED_RESULTS_STATS` | `1` | at exit, one line on stderr: imported, published, not clean, not describable, failed rebuilds, shadow checks |
+| `TSRS_SHARED_RESULTS_LOG` | `1` | one stderr line per publishing decision, with the reason a result was not stored |
+
+A measurement build with `--features tsrs_checker/share-trace` and `TSRS_SHARE_TRACE=<file>` writes one line per
+computed variable, parameter or property type and per inferred return type (checker, file being checked,
+declaration, start and end, types created), for estimating what sharing could save (`notes/design-shared-results.md`).
+
 ## The relater stacks' recursion identities and their shadow mode: `TSRS_DEEP_NESTED`
 
 Each entry of a relater's source and target stacks keeps its recursion identity once a deeply-nested test has
