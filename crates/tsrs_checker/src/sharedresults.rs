@@ -27,7 +27,8 @@
 //!
 //! `TSRS_SHARED_RESULTS=1` imports; `=shadow` computes every time and, when the store had the declaration before the
 //! computation started, builds the description too and panics unless both are the same type. Off under
-//! Go-compatible history. `TSRS_SHARED_RESULTS_STATS=1` prints the totals at exit.
+//! Go-compatible history. `TSRS_SHARED_RESULTS_STATS=1` prints the totals at exit (shadow mode prints nothing unless
+//! asked, so outputs compare).
 
 use crate::*;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -61,7 +62,6 @@ fn stats_on() -> bool {
     static STATS: OnceLock<bool> = OnceLock::new();
     *STATS.get_or_init(|| {
         std::env::var("TSRS_SHARED_RESULTS_STATS").is_ok_and(|v| !v.is_empty() && v != "0")
-            || env_mode() == SharedResultsMode::Shadow
     })
 }
 
@@ -393,7 +393,7 @@ impl Checker {
         built.last().copied()
     }
 
-    /// Prints the process totals when `TSRS_SHARED_RESULTS_STATS` is set or in shadow mode (call at exit).
+    /// Prints the process totals when `TSRS_SHARED_RESULTS_STATS` is set (call at exit).
     pub fn shared_results_finish() {
         if !stats_on() {
             return;

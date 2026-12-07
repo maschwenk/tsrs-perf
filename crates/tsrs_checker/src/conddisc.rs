@@ -4,11 +4,12 @@
 //! `getConditionalType` decides `R extends I<"b", infer P, ...> ? X : Y` by inferring `P` from `R`, instantiating the
 //! extends type with the inferences (`I<"b", P_R, ...>`, a new type for every pair of `R` and `"b"`), and checking
 //! that the permissive instantiation of `R` is not assignable to that of the result. When `R` is itself a reference
-//! `I<"a", ...>` to the same interface or class (not a tuple), that check ends in `relateVariances`: the arguments are related position by position under the declared or
-//! measured variances, and with different string literals at a position whose variance is witnessed it fails whatever
-//! the inferences are. It falls back to a structural comparison only when a variance is unmeasurable or unreliable,
-//! or when the target has a `void` argument at a covariant position. This module decides, before inference, that none
-//! of those can happen; the caller then takes the false branch exactly as the full check would.
+//! `I<"a", ...>` to the same interface or class (not a tuple), that check ends in `relateVariances`: the arguments
+//! are related position by position under the declared or measured variances, and with different string literals at
+//! a position whose variance is witnessed it fails whatever the inferences are. It falls back to a structural
+//! comparison only when a variance is unmeasurable or unreliable, or when the target has a `void` argument at a
+//! covariant position. This module decides, before inference, that none of those can happen; the caller then takes
+//! the false branch exactly as the full check would.
 //!
 //! Effect's RPC types are the case it is for: `HandlersServices` evaluates `IsStream`, `ExtractProvides` and
 //! `ExtractRequires` (`R extends Rpc<Tag, infer ...>`) for every pair of RPC and tag, 31,684 times each on t3code's
@@ -23,7 +24,8 @@
 //!
 //! `TSRS_COND_DISCRIMINANT=0` turns it off, `=1` forces it on under Go-compatible history too, and `=shadow` takes the
 //! full path every time and panics if a conditional the shortcut would have decided is not definitely false.
-//! `TSRS_COND_DISCRIMINANT_STATS=1` prints the totals at exit.
+//! `TSRS_COND_DISCRIMINANT_STATS=1` prints the totals at exit (shadow mode prints nothing unless asked, so outputs
+//! compare).
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -60,7 +62,6 @@ fn stats_on() -> bool {
     static STATS: OnceLock<bool> = OnceLock::new();
     *STATS.get_or_init(|| {
         std::env::var("TSRS_COND_DISCRIMINANT_STATS").is_ok_and(|v| !v.is_empty() && v != "0")
-            || env_mode() == Some(CondDiscMode::Shadow)
     })
 }
 
@@ -210,7 +211,7 @@ impl Checker {
         );
     }
 
-    /// Prints the process totals when `TSRS_COND_DISCRIMINANT_STATS` is set or in shadow mode (call at exit).
+    /// Prints the process totals when `TSRS_COND_DISCRIMINANT_STATS` is set (call at exit).
     pub fn cond_discriminant_finish() {
         if !stats_on() {
             return;
