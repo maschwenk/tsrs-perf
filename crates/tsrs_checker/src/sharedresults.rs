@@ -249,11 +249,14 @@ impl Checker {
             count(&BUILD_FAILED);
         }
         let before = self.shared_results_effects();
+        let events_before = std::mem::take(&mut self.history_events);
         let frame = self.flow_frame_begin();
         let t = self.get_type_of_variable_or_parameter_or_property_worker(symbol);
         // Transparent: what the computation did reaches the enclosing frames as if this frame had not been begun.
         let (taint, _height, flags) = self.flow_memo.end_transparent(frame);
         let after = self.shared_results_effects();
+        let events = self.history_events;
+        self.history_events |= events_before;
         let unclean = if !taint.is_pure() {
             Some("not clean: transient state")
         } else if flags & crate::flowmemo::FLAG_TYPE_CACHE != 0 {
@@ -311,7 +314,12 @@ impl Checker {
             };
             if log_on() {
                 let file = ast::get_source_file_of_node(declaration).map_or("?", |f| f.get().file_name());
-                eprintln!("tsrs: shared results: {} {} {file}: {:?}", symbol.name(), t.id.0, outcome);
+                eprintln!(
+                    "tsrs: shared results: {} {} {file}: {:?} events {events:#04x}",
+                    symbol.name(),
+                    t.id.0,
+                    outcome
+                );
             }
         }
         t

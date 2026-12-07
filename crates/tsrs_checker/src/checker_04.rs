@@ -3371,6 +3371,7 @@ impl Checker {
             if cached == self.resolving_signature {
                 // Re-entered while this call is resolved: the inner answer may not be the final one (flow memo).
                 self.flow_memo.taint(0);
+                self.history_events |= 1; // sharedresults.rs
             }
         }
         let save_resolution_start = self.resolution_start;

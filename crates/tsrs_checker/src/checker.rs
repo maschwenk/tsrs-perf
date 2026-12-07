@@ -1136,6 +1136,8 @@ pub struct Checker {
     pub(crate) shared_results: crate::sharedresults::SharedResultsMode,
     /// Keeps this checker's program the store's while the checker lives (`sharedresults::join`); held for its drop.
     pub(crate) _shared_results_guard: Option<crate::sharedresults::Guard>,
+    /// Which flow memo taint sources fired (bits, for the shared-results log; sharedresults.rs).
+    pub(crate) history_events: u8,
     /// Calls of `add_diagnostic` and `add_suggestion_diagnostic`, duplicates included (wrapping): the inference memo
     /// stores only walks that added none.
     pub(crate) diagnostic_adds: u32,
@@ -1681,6 +1683,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         cond_disc: crate::conddisc::cond_disc_mode(),
         shared_results,
         _shared_results_guard: shared_results_guard,
+        history_events: 0,
         diagnostic_adds: 0,
         too_complex_reports: 0,
         too_complex_nodes: Vec::new(),
@@ -2234,6 +2237,7 @@ impl Checker {
             cond_disc: crate::conddisc::cond_disc_mode(),
             shared_results,
             _shared_results_guard: shared_results_guard,
+            history_events: 0,
             // A fork's history is the seed's, then its own (`fork`): it continues the seed's TS2590 bookkeeping and
             // shares its tuple element type parameters (frozen types).
             too_complex_reports: base.too_complex_reports,
