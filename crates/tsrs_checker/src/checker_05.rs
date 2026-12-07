@@ -645,6 +645,59 @@ impl Checker {
         signatures: &[P<Signature>],
         call_chain_flags: SignatureFlags,
     ) -> Vec<P<Signature>> {
+        if signatures.is_empty() {
+            return Vec::new();
+        }
+        if signatures.len() == 1 {
+            let mut sig = signatures[0];
+            if !call_chain_flags.is_empty() {
+                sig = self.get_optional_call_signature(sig, call_chain_flags);
+            }
+            return vec![sig];
+        }
+        if call_chain_flags.is_empty()
+            && let Some(fd) = signatures[0].declaration()
+            && let Some(first_parent) = fd.parent()
+            && matches!(
+                first_parent.kind(),
+                Kind::InterfaceDeclaration
+                    | Kind::TypeLiteral
+                    | Kind::ClassDeclaration
+                    | Kind::ClassExpression
+            )
+            && !signature_has_literal_types(signatures[0])
+        {
+            let first_kind = fd.kind();
+            let same_order = if first_kind == Kind::CallSignature {
+                signatures[1..].iter().all(|&sig| {
+                    !signature_has_literal_types(sig)
+                        && sig.declaration().is_some_and(|d| {
+                            d.kind() == Kind::CallSignature && d.parent() == Some(first_parent)
+                        })
+                })
+            } else if matches!(first_kind, Kind::MethodSignature | Kind::MethodDeclaration)
+                && let Some(fname) = fd.name().filter(|&n| ast::is_identifier(n))
+            {
+                let first_text = fname.as_identifier().text();
+                let first_static = ast::has_static_modifier(fd);
+                signatures[1..].iter().all(|&sig| {
+                    !signature_has_literal_types(sig)
+                        && sig.declaration().is_some_and(|d| {
+                            d.kind() == first_kind
+                                && d.parent() == Some(first_parent)
+                                && ast::has_static_modifier(d) == first_static
+                                && d.name().is_some_and(|n| {
+                                    ast::is_identifier(n) && n.as_identifier().text() == first_text
+                                })
+                        })
+                })
+            } else {
+                false
+            };
+            if same_order {
+                return signatures.to_vec();
+            }
+        }
         let mut last_parent: Option<P<Node>> = None;
         let mut last_symbol: Option<P<Symbol>> = None;
         let mut index: usize = 0;
@@ -944,6 +997,23 @@ impl Checker {
         if is_jsx_opening_fragment(node) {
             return true;
         }
+        let is_jsx_like = is_jsx_opening_like_element(node);
+        // Fast reject for ordinary calls with more arguments than a non-rest signature's parameters
+        // (avoids calling `get_min_argument_count` on every lower-arity overload).
+        if !is_jsx_like
+            && !is_tagged_template_expression(node)
+            && !is_decorator(node)
+            && !is_binary_expression(node)
+            && !(is_new_expression(node) && node.argument_list().is_none())
+            && !signature_has_rest_parameter(signature)
+        {
+            let arg_count = args.len() + usize::from(signature_help_trailing_comma);
+            if arg_count > signature.parameters().len()
+                && Self::get_spread_argument_index(args).is_none()
+            {
+                return false;
+            }
+        }
         let arg_count: usize;
         let mut call_is_incomplete = false;
         // In incomplete call we want to be lenient when we have too few arguments
@@ -975,7 +1045,7 @@ impl Checker {
             arg_count = self.get_decorator_argument_count(node, signature);
         } else if is_binary_expression(node) {
             arg_count = 1;
-        } else if is_jsx_opening_like_element(node) {
+        } else if is_jsx_like {
             call_is_incomplete = node.attributes().unwrap().end() == node.end();
             if call_is_incomplete {
                 return true;
@@ -985,7 +1055,7 @@ impl Checker {
             effective_minimum_arguments = effective_minimum_arguments.min(1); // sfc may specify context argument - handled by framework and not typechecked
         } else if is_new_expression(node) && node.argument_list().is_none() {
             // This only happens when we have something of the form: 'new C'
-            return self.get_min_argument_count(signature) == 0;
+            return effective_minimum_arguments == 0;
         } else {
             if signature_help_trailing_comma {
                 arg_count = args.len() + 1;
@@ -997,9 +1067,9 @@ impl Checker {
             // If a spread argument is present, check that it corresponds to a rest parameter or at least that it's in the valid range.
             let spread_arg_index = Self::get_spread_argument_index(args);
             if let Some(spread_arg_index) = spread_arg_index {
-                return spread_arg_index >= self.get_min_argument_count(signature)
+                return spread_arg_index >= effective_minimum_arguments
                     && (self.has_effective_rest_parameter(signature)
-                        || spread_arg_index < self.get_parameter_count(signature));
+                        || spread_arg_index < effective_parameter_count);
             }
         }
         // Too many arguments implies incorrect arity.
@@ -1010,6 +1080,12 @@ impl Checker {
         // JSX signatures can have extra parameters provided by the library which we don't check
         if call_is_incomplete || arg_count >= effective_minimum_arguments {
             return true;
+        }
+        // For non-JSX calls, `effective_minimum_arguments` equals `get_min_argument_count(signature)`,
+        // whose trailing-void loop already established that parameter `effective_minimum_arguments - 1`
+        // does not accept `void`.
+        if !is_jsx_like {
+            return false;
         }
         if (arg_count..effective_minimum_arguments).any(|i| {
             let t = self.get_type_at_position(signature, i);
@@ -1472,6 +1548,17 @@ impl Checker {
                     let is_from_binding_pattern = !skip_binding_patterns
                         && self.get_contextual_type(node, ContextFlags::SkipBindingPatterns)
                             != Some(contextual_type);
+                    let contextual_has_tv = outer_context.is_some()
+                        && self.could_contain_type_variables(contextual_type);
+                    let context_was_fresh = !is_from_binding_pattern
+                        && context.inferences.get().iter().all(|&info| {
+                            info.candidates.is_empty()
+                                && info.contra_candidates.is_empty()
+                                && !info.is_fixed.get()
+                                && info.priority.get() == InferencePriority::NONE
+                                && info.implied_arity.get().is_none()
+                        });
+                    let mut pass1_source_type: Option<P<Type>> = None;
                     // A return type inference from a binding pattern can be used in instantiating the contextual
                     // type of an argument later in inference, but cannot stand on its own as the final return type.
                     // It is incorporated into `context.returnMapper` which is used in `instantiateContextualType`,
@@ -1483,14 +1570,24 @@ impl Checker {
                     //   declare function f<T>(): T;
                     //   const [e1, e2, e3] = f();
                     if !is_from_binding_pattern {
-                        // We clone the inference context to avoid disturbing a resolution in progress for an
-                        // outer call expression. Effectively we just want a snapshot of whatever has been
-                        // inferred for any outer call expression so far.
-                        let cloned =
-                            Self::clone_inference_context(outer_context, InferenceFlags::NoDefault);
-                        let outer_mapper = Self::get_mapper_from_context(cloned);
-                        let instantiated_type =
-                            self.instantiate_type(contextual_type, outer_mapper);
+                        let instantiated_type = if contextual_has_tv {
+                            // We clone the inference context to avoid disturbing a resolution in progress for an
+                            // outer call expression. Effectively we just want a snapshot of whatever has been
+                            // inferred for any outer call expression so far.
+                            let cloned = Self::clone_inference_context(
+                                outer_context,
+                                InferenceFlags::NoDefault,
+                            );
+                            let outer_mapper = Self::get_mapper_from_context(cloned);
+                            let t = self.instantiate_type(contextual_type, outer_mapper);
+                            // The snapshot is garbage now unless its mapper was stored (notes/mem-scoped-arenas.md).
+                            if let Some(cloned) = cloned {
+                                InferenceContext::recycle(cloned);
+                            }
+                            t
+                        } else {
+                            contextual_type
+                        };
                         // If the contextual type is a generic function type with a single call signature, we
                         // instantiate the type with its own type parameters and type arguments. This ensures that
                         // the type parameters are not erased to type any during type inference such that they can
@@ -1513,6 +1610,7 @@ impl Checker {
                             }
                             _ => instantiated_type,
                         };
+                        pass1_source_type = Some(inference_source_type);
                         // Inferences made from return types have lower priority than all other inferences.
                         self.infer_types(
                             context.inferences.get(),
@@ -1521,52 +1619,57 @@ impl Checker {
                             InferencePriority::RETURN_TYPE,
                             false,
                         );
-                        // The snapshot is garbage now unless its mapper was stored (notes/mem-scoped-arenas.md).
-                        if let Some(cloned) = cloned {
-                            InferenceContext::recycle(cloned);
-                        }
                     }
-                    // Create a type mapper for instantiating generic contextual types using the inferences made
-                    // from the return type. We need a separate inference pass here because (a) instantiation of
-                    // the source type uses the outer context's return mapper (which excludes inferences made from
-                    // outer arguments), and (b) we don't want any further inferences going into this context.
-                    // We use `createOuterReturnMapper` to ensure that all occurrences of outer type parameters are
-                    // replaced with inferences produced from the outer return type or preceding outer arguments.
-                    // This protects against circular inferences, i.e. avoiding situations where inferences reference
-                    // type parameters for which the inferences are being made.
-                    let return_context = Self::new_inference_context(
-                        signature.type_parameters(),
-                        Some(signature),
-                        context.flags.get(),
-                        None,
-                    );
-                    let mut outer_return_mapper: Option<P<TypeMapper>> = None;
-                    if let Some(outer_context) = outer_context {
-                        outer_return_mapper = Some(Self::create_outer_return_mapper(outer_context));
-                    }
-                    let return_source_type =
-                        self.instantiate_type(contextual_type, outer_return_mapper);
-                    self.infer_types(
-                        return_context.inferences.get(),
-                        return_source_type,
-                        inference_target_type,
-                        InferencePriority::RETURN_TYPE,
-                        false,
-                    );
-                    if return_context
-                        .inferences
-                        .get()
-                        .iter()
-                        .any(|&info| has_inference_candidates(info))
-                    {
-                        let cloned = Self::clone_inferred_part_of_context(return_context);
+                    let return_source_type = if contextual_has_tv {
+                        let outer_return_mapper =
+                            Some(Self::create_outer_return_mapper(outer_context.unwrap()));
+                        self.instantiate_type(contextual_type, outer_return_mapper)
+                    } else {
+                        contextual_type
+                    };
+                    if context_was_fresh && pass1_source_type == Some(return_source_type) {
+                        // Pass 1 ran the identical `infer_types` call on a fresh `context.inferences`;
+                        // reuse its inferences directly instead of repeating the walk on a throwaway context.
+                        let cloned = Self::clone_inferred_part_of_context(context);
                         let return_mapper = Self::get_mapper_from_context(cloned);
                         context.set_return_mapper(return_mapper);
                     } else {
-                        context.set_return_mapper(None);
+                        // Create a type mapper for instantiating generic contextual types using the inferences made
+                        // from the return type. We need a separate inference pass here because (a) instantiation of
+                        // the source type uses the outer context's return mapper (which excludes inferences made from
+                        // outer arguments), and (b) we don't want any further inferences going into this context.
+                        // We use `createOuterReturnMapper` to ensure that all occurrences of outer type parameters are
+                        // replaced with inferences produced from the outer return type or preceding outer arguments.
+                        // This protects against circular inferences, i.e. avoiding situations where inferences reference
+                        // type parameters for which the inferences are being made.
+                        let return_context = Self::new_inference_context(
+                            signature.type_parameters(),
+                            Some(signature),
+                            context.flags.get(),
+                            None,
+                        );
+                        self.infer_types(
+                            return_context.inferences.get(),
+                            return_source_type,
+                            inference_target_type,
+                            InferencePriority::RETURN_TYPE,
+                            false,
+                        );
+                        if return_context
+                            .inferences
+                            .get()
+                            .iter()
+                            .any(|&info| has_inference_candidates(info))
+                        {
+                            let cloned = Self::clone_inferred_part_of_context(return_context);
+                            let return_mapper = Self::get_mapper_from_context(cloned);
+                            context.set_return_mapper(return_mapper);
+                        } else {
+                            context.set_return_mapper(None);
+                        }
+                        // Its inferred part was copied (`cloneInferredPartOfContext` clones the infos).
+                        InferenceContext::recycle(return_context);
                     }
-                    // Its inferred part was copied (`cloneInferredPartOfContext` clones the infos).
-                    InferenceContext::recycle(return_context);
                 }
             }
         }
