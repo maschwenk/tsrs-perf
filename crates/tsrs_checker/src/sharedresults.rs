@@ -253,9 +253,21 @@ impl Checker {
         let t = self.get_type_of_variable_or_parameter_or_property_worker(symbol);
         // Transparent: what the computation did reaches the enclosing frames as if this frame had not been begun.
         let (taint, _height, flags) = self.flow_memo.end_transparent(frame);
-        let clean = taint.is_pure()
-            && flags & crate::flowmemo::FLAG_TYPE_CACHE == 0
-            && self.shared_results_effects() == before;
+        let after = self.shared_results_effects();
+        let unclean = if !taint.is_pure() {
+            Some("not clean: transient state")
+        } else if flags & crate::flowmemo::FLAG_TYPE_CACHE != 0 {
+            Some("not clean: flow type cache")
+        } else if after.diagnostics != before.diagnostics {
+            Some("not clean: diagnostics")
+        } else if after.cycles != before.cycles {
+            Some("not clean: circularity")
+        } else if after.too_complex != before.too_complex {
+            Some("not clean: TS2590")
+        } else {
+            None
+        };
+        let clean = unclean.is_none();
         if let Some(Some(desc)) = &found
             && self.shared_results == SharedResultsMode::Shadow
         {
@@ -280,9 +292,9 @@ impl Checker {
         if found.is_none() {
             // Not clean depends on this checker's history: another checker's computation may still publish it.
             // Not describable depends on the type only.
-            let outcome = if !clean {
+            let outcome = if let Some(reason) = unclean {
                 count(&NOT_CLEAN);
-                Err("not clean")
+                Err(reason)
             } else {
                 match self.shared_results_describe(t) {
                     Ok(desc) => {
