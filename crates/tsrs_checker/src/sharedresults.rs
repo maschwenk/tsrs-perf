@@ -212,6 +212,31 @@ fn count(c: &AtomicU64) {
     }
 }
 
+/// What `shared_results_enter` decided.
+pub enum SharedEnter {
+    /// Not an eligible declaration: the worker computes it, nothing to do after.
+    Plain,
+    /// From the store.
+    Imported(P<Type>),
+    /// The worker computes it, then `shared_results_exit` gets this.
+    Compute(Box<Pending>),
+}
+
+/// The state before an eligible computation (`shared_results_exit`).
+pub struct Pending {
+    declaration: P<Node>,
+    key: (usize, usize),
+    found: Option<Entry>,
+    before: Effects,
+    events_before: u8,
+    reentry_before: usize,
+    loop_before: u32,
+    calls_before: usize,
+    inline_before: u32,
+    serial_before: u32,
+    frame: crate::flowmemo::FlowFrame,
+}
+
 /// What a computation must leave unchanged to be published (module docs).
 #[derive(PartialEq, Eq, Clone, Copy)]
 struct Effects {
@@ -281,13 +306,14 @@ impl Checker {
         (std::ptr::from_ref(self.program).cast::<()>() as usize, declaration.addr())
     }
 
-    /// `getTypeOfVariableOrParameterOrProperty`'s worker call for a symbol whose type is not resolved yet, through the
-    /// store when the declaration is eligible.
+    /// Before `getTypeOfVariableOrParameterOrProperty`'s worker computes the type of `symbol`: the type from the store
+    /// when it has one (on mode), otherwise what `shared_results_exit` needs after the worker (eligible declarations).
+    /// The worker keeps its single call site, as without the prototype.
     #[inline(never)]
-    pub(crate) fn get_type_of_variable_shared(&mut self, symbol: P<Symbol>) -> P<Type> {
+    pub(crate) fn shared_results_enter(&mut self, symbol: P<Symbol>) -> SharedEnter {
         let declaration = match symbol.value_declaration() {
             Some(d) if Self::shared_results_eligible(d) => d,
-            _ => return self.get_type_of_variable_or_parameter_or_property_worker(symbol),
+            _ => return SharedEnter::Plain,
         };
         let key = self.shared_results_key(declaration);
         let found = store().get(key);
@@ -297,7 +323,7 @@ impl Checker {
         {
             if let Some(t) = self.shared_results_build(desc) {
                 count(&IMPORTED);
-                return t;
+                return SharedEnter::Imported(t);
             }
             count(&BUILD_FAILED);
         }
@@ -309,7 +335,38 @@ impl Checker {
         let inline_before = self.inline_level;
         let serial_before = self.flow_memo.source_now();
         let frame = self.flow_frame_begin();
-        let t = self.get_type_of_variable_or_parameter_or_property_worker(symbol);
+        SharedEnter::Compute(Box::new(Pending {
+            declaration,
+            key,
+            found,
+            before,
+            events_before,
+            reentry_before,
+            loop_before,
+            calls_before,
+            inline_before,
+            serial_before,
+            frame,
+        }))
+    }
+
+    /// After the worker computed `t` for an eligible declaration: decide whether the computation was clean, compare
+    /// with the store in shadow mode, publish.
+    #[inline(never)]
+    pub(crate) fn shared_results_exit(&mut self, symbol: P<Symbol>, pending: Pending, t: P<Type>) {
+        let Pending {
+            declaration,
+            key,
+            found,
+            before,
+            events_before,
+            reentry_before,
+            loop_before,
+            calls_before,
+            inline_before,
+            serial_before,
+            frame,
+        } = pending;
         // Transparent: what the computation did reaches the enclosing frames as if this frame had not been begun.
         let (_transient, _height, flags) = self.flow_memo.end_transparent(frame);
         let after = self.shared_results_effects();
@@ -363,7 +420,7 @@ impl Checker {
                     );
                 }
             }
-            return t;
+            return;
         }
         if found.is_none() {
             // Not clean depends on this checker's history: another checker's computation may still publish it.
@@ -396,7 +453,18 @@ impl Checker {
                 );
             }
         }
-        t
+    }
+
+    /// `getResolvedSignature` starts resolving `node` (on mode only).
+    #[inline(never)]
+    pub(crate) fn shared_results_call_enter(&mut self, node: P<Node>) {
+        self.shared_track.resolving_calls.push(node);
+    }
+
+    /// `getResolvedSignature` finished resolving the innermost call.
+    #[inline(never)]
+    pub(crate) fn shared_results_call_exit(&mut self) {
+        self.shared_track.resolving_calls.pop();
     }
 
     /// A call whose signature is being resolved was asked for again (`getResolvedSignature`,

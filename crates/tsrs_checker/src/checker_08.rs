@@ -3095,10 +3095,20 @@ impl Checker {
         if links.resolved_type.get().is_none() {
             #[cfg(feature = "share-trace")]
             let span = crate::sharetrace::begin(self);
-            let t = if self.shared_results == crate::sharedresults::SharedResultsMode::Off {
-                self.get_type_of_variable_or_parameter_or_property_worker(symbol)
+            let shared = if self.shared_results == crate::sharedresults::SharedResultsMode::Off {
+                crate::sharedresults::SharedEnter::Plain
             } else {
-                self.get_type_of_variable_shared(symbol)
+                self.shared_results_enter(symbol)
+            };
+            let t = match shared {
+                crate::sharedresults::SharedEnter::Imported(t) => t,
+                shared => {
+                    let t = self.get_type_of_variable_or_parameter_or_property_worker(symbol);
+                    if let crate::sharedresults::SharedEnter::Compute(pending) = shared {
+                        self.shared_results_exit(symbol, *pending, t);
+                    }
+                    t
+                }
             };
             #[cfg(feature = "share-trace")]
             if let Some(declaration) = symbol.value_declaration() {
@@ -3135,7 +3145,7 @@ impl Checker {
     }
 
     // checker.go:16901
-    pub(crate) fn get_type_of_variable_or_parameter_or_property_worker(
+    fn get_type_of_variable_or_parameter_or_property_worker(
         &mut self,
         symbol: P<Symbol>,
     ) -> P<Type> {

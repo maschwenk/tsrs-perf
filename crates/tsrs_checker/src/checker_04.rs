@@ -3388,11 +3388,11 @@ impl Checker {
         links.resolved_signature.set(Some(self.resolving_signature));
         let track = self.shared_results != crate::sharedresults::SharedResultsMode::Off;
         if track {
-            self.shared_track.resolving_calls.push(node);
+            self.shared_results_call_enter(node);
         }
         let mut result = self.resolve_signature(node, candidates_out_array, check_mode);
         if track {
-            self.shared_track.resolving_calls.pop();
+            self.shared_results_call_exit();
         }
         self.resolution_start = save_resolution_start;
         // When CheckMode.SkipGenericFunctions is set we use resolvingSignature to indicate that call
