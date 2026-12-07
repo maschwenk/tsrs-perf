@@ -6,8 +6,8 @@
 //! measurement in the note: 77% of that second is declarations another checker had finished first). This prototype
 //! covers one narrow category: the type of a top-level `const`/`let`/`var` without a type annotation, in a TypeScript
 //! file, when the type is made only of declaration-anchored types: intrinsic and string or number literal types,
-//! references to declared classes and interfaces (not deferred, not tuples) with such arguments, and unions of those
-//! without an alias or origin.
+//! references to declared classes and interfaces and to tuple targets (not deferred) with such arguments, and unions
+//! of those without an alias or origin.
 //!
 //! - **Publish.** A checker that computes such a type wraps the computation in a transparent flow memo frame
 //!   (flowmemo.rs). If the frame saw no transient state older than itself (an in-progress or circular resolution, a
@@ -106,6 +106,8 @@ enum Desc {
     /// The declared type of the class or interface declared at `declaration` (no type parameters).
     Declared { declaration: P<Node> },
     Reference { declaration: P<Node>, args: Box<[u32]> },
+    /// A reference to the tuple target with these element infos (their labels are declarations) and readonly flag.
+    Tuple { infos: Box<[TupleElementInfo]>, readonly: bool, args: Box<[u32]> },
     Union { members: Box<[u32]> },
 }
 
@@ -446,6 +448,21 @@ impl Checker {
                         return Err("generic declared type");
                     }
                     Desc::Declared { declaration: self.shared_results_anchor(t).ok_or("anchor")? }
+                } else if of.intersects(ObjectFlags::Reference)
+                    && t.target().is_some_and(|target| target.object_flags().intersects(ObjectFlags::Tuple))
+                {
+                    if t.as_type_reference().node.get().is_some() {
+                        return Err("deferred reference");
+                    }
+                    let tuple = t.target().unwrap().as_tuple_type();
+                    let infos: Box<[TupleElementInfo]> = tuple.element_infos.get().into();
+                    let readonly = tuple.readonly.get();
+                    let type_args = self.get_type_arguments(t);
+                    let mut args = Vec::with_capacity(type_args.len());
+                    for &a in type_args {
+                        args.push(self.shared_results_describe_into(a, intrinsics, out, index)?);
+                    }
+                    Desc::Tuple { infos, readonly, args: args.into() }
                 } else if of.intersects(ObjectFlags::Reference) {
                     if t.as_type_reference().node.get().is_some() {
                         return Err("deferred reference");
@@ -502,6 +519,14 @@ impl Checker {
                 Desc::Declared { declaration } => self.shared_results_declared(*declaration)?,
                 Desc::Reference { declaration, args } => {
                     let target = self.shared_results_declared(*declaration)?;
+                    let args: Vec<P<Type>> = args.iter().map(|&i| built[i as usize]).collect();
+                    self.create_type_reference(target, &args)
+                }
+                Desc::Tuple { infos, readonly, args } => {
+                    let target = self.get_tuple_target_type(infos, *readonly);
+                    if !target.object_flags().intersects(ObjectFlags::Tuple) {
+                        return None;
+                    }
                     let args: Vec<P<Type>> = args.iter().map(|&i| built[i as usize]).collect();
                     self.create_type_reference(target, &args)
                 }
