@@ -3226,17 +3226,31 @@ impl Checker {
             None
         };
         for i in 0..param_count {
-            let source_type = if Some(i) == rest_index {
-                Some(self.get_rest_or_any_type_at_position(source, i))
-            } else {
-                self.try_get_type_at_position(source, i)
-            };
             let target_type = if Some(i) == rest_index {
                 Some(self.get_rest_or_any_type_at_position(target, i))
             } else {
                 self.try_get_type_at_position(target, i)
             };
-            if let (Some(source_type), Some(target_type)) = (source_type, target_type)
+            let Some(target_type) = target_type else {
+                continue;
+            };
+            // For bivariant (method) parameters outside callbacks and strictSubtype, `source_type`
+            // is checked assignable/subtype to `target_type` first, which always succeeds when
+            // `target_type` is `any` or `unknown`. Skip resolving `source_type` (which can trigger
+            // lazy mapped/conditional instantiations such as `this["~type.make.in"]`).
+            if !strict_variance
+                && !check_mode
+                    .intersects(SignatureCheckMode::Callback | SignatureCheckMode::StrictArity)
+                && target_type.flags().intersects(TypeFlags::AnyOrUnknown)
+            {
+                continue;
+            }
+            let source_type = if Some(i) == rest_index {
+                Some(self.get_rest_or_any_type_at_position(source, i))
+            } else {
+                self.try_get_type_at_position(source, i)
+            };
+            if let Some(source_type) = source_type
                 && (source_type != target_type
                     || check_mode.intersects(SignatureCheckMode::StrictArity))
             {
@@ -3326,7 +3340,12 @@ impl Checker {
             // If a signature resolution is already in-flight, skip issuing a circularity error
             // here and just use the `any` type directly
             let target_return_type = self.get_non_circular_return_type_of_signature(target);
-            if target_return_type == self.void_type || target_return_type == self.any_type {
+            if target_return_type == self.void_type
+                || target_return_type == self.any_type
+                || (target_return_type == self.unknown_type
+                    && !check_mode.intersects(SignatureCheckMode::StrictArity)
+                    && self.get_type_predicate_of_signature(target).is_none())
+            {
                 return result;
             }
             let source_return_type = self.get_non_circular_return_type_of_signature(source);
