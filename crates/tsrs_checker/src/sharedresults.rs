@@ -373,15 +373,30 @@ impl Checker {
 
     /// The declaration that anchors a class or interface target, if it leads back to `target` in this checker.
     fn shared_results_anchor(&mut self, target: P<Type>) -> Option<P<Node>> {
-        if !target.object_flags().intersects(ObjectFlags::ClassOrInterface)
-            || target.object_flags().intersects(ObjectFlags::Tuple)
+        let found = self.shared_results_anchor_worker(target);
+        if let Err(why) = found
+            && log_on()
         {
-            return None;
+            let name = target.symbol().map_or("?", |s| s.name());
+            eprintln!("tsrs: shared results: anchor {name}: {why} (object flags {:?})", target.object_flags());
         }
-        let symbol = target.symbol()?;
-        let declaration = *symbol.declarations().first()?;
-        let s = self.get_symbol_of_declaration(declaration)?;
-        (self.get_declared_type_of_symbol(s) == target).then_some(declaration)
+        found.ok()
+    }
+
+    fn shared_results_anchor_worker(&mut self, target: P<Type>) -> Result<P<Node>, &'static str> {
+        if !target.object_flags().intersects(ObjectFlags::ClassOrInterface) {
+            return Err("not a class or interface");
+        }
+        if target.object_flags().intersects(ObjectFlags::Tuple) {
+            return Err("tuple");
+        }
+        let symbol = target.symbol().ok_or("no symbol")?;
+        let declaration = *symbol.declarations().first().ok_or("no declaration")?;
+        let s = self.get_symbol_of_declaration(declaration).ok_or("declaration has no symbol")?;
+        if self.get_declared_type_of_symbol(s) != target {
+            return Err(if s == symbol { "declared type differs" } else { "declaration leads to another symbol" });
+        }
+        Ok(declaration)
     }
 
     fn shared_results_describe_into(
