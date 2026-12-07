@@ -1652,13 +1652,57 @@ impl Checker {
         t
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn get_or_init_object_outer_type_parameters(
+        &mut self,
+        target: P<Type>,
+        declaration: P<Node>,
+    ) -> &'static [P<Type>] {
+        let links = self.type_node_links.get(declaration);
+        if let Some(type_parameters) = links.outer_type_parameters() {
+            return type_parameters;
+        }
+        let mut type_parameters =
+            self.get_outer_type_parameters(declaration, true /*includeThisTypes*/);
+        if target.alias().type_arguments().is_empty() {
+            if target
+                .object_flags()
+                .intersects(ObjectFlags::Reference | ObjectFlags::InstantiationExpressionType)
+            {
+                let mut filtered = Vec::new();
+                filtered.extend(
+                    type_parameters
+                        .into_iter()
+                        .filter(|&tp| self.is_type_parameter_possibly_referenced(tp, declaration)),
+                );
+                type_parameters = filtered;
+            } else if target
+                .symbol()
+                .unwrap()
+                .flags()
+                .intersects(SymbolFlags::Method | SymbolFlags::TypeLiteral)
+            {
+                let mut filtered = Vec::new();
+                let declarations = target.symbol().unwrap().declarations();
+                filtered.extend(type_parameters.into_iter().filter(|&tp| {
+                    declarations.iter().any(|&d| self.is_type_parameter_possibly_referenced(tp, d))
+                }));
+                type_parameters = filtered;
+            }
+        }
+        let type_parameters = alloc_vec(type_parameters);
+        links.set_outer_type_parameters(Some(type_parameters));
+        type_parameters
+    }
+
     // Handles instantiation of the following object types:
     // AnonymousType (ObjectFlagsAnonymous|ObjectFlagsSingleSignatureType)
     // TypeReference with node != nil (ObjectFlagsReference)
     // InstantiationExpressionType (ObjectFlagsInstantiationExpressionType)
     // MappedType (ObjectFlagsMapped)
     // checker.go:22729
-    fn get_object_type_instantiation(
+    pub(crate) fn get_object_type_instantiation(
         &mut self,
         t: P<Type>,
         m: Option<P<TypeMapper>>,
@@ -2026,6 +2070,24 @@ impl Checker {
             let key = get_conditional_type_key(&type_arguments, alias, for_constraint);
             let mut result = root.instantiations.get(&key);
             if result.is_none() {
+                let mut sr_token: u8 = 0;
+                if self.shared_results_state.is_some() {
+                    match self.shared_results_enter_cond(
+                        root,
+                        &type_arguments,
+                        alias,
+                        for_constraint,
+                    ) {
+                        crate::sharedresults::EnterOutcome::Hit(copied) => {
+                            root.instantiations.set(key, copied);
+                            self.free_type_list(type_arguments);
+                            return copied;
+                        }
+                        crate::sharedresults::EnterOutcome::ShadowHit => sr_token = 2,
+                        crate::sharedresults::EnterOutcome::PublishGuard => sr_token = 1,
+                        crate::sharedresults::EnterOutcome::Skip => {}
+                    }
+                }
                 let too_complex_before = self.too_complex_reports;
                 let census_span = self.census_begin(crate::workcensus::Cat::CondInst, || {
                     crate::workcensus::CKey::Root(root)
@@ -2119,6 +2181,17 @@ impl Checker {
                         census.charge_bookkeeping();
                     }
                 }
+                let r = if sr_token != 0 {
+                    self.shared_results_exit(
+                        crate::sharedresults::ShareCat::Cond,
+                        sr_token,
+                        &type_arguments,
+                        alias,
+                        r,
+                    )
+                } else {
+                    r
+                };
                 // tsrs-only: not cached when the instantiation reported TS2590 (`too_complex_since`).
                 if !self.too_complex_since(too_complex_before) {
                     root.instantiations.set(key, r);

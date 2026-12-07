@@ -76,4 +76,10 @@ pub trait Program: Send + Sync {
     fn tsgo_default_check_slot(&self, _file: P<SourceFile>) -> Option<(u32, u32)> {
         None
     }
+
+    /// Not in Go: program-scoped store of finished, history-independent checker results copied
+    /// into each consumer checker's arena (`TSRS_SHARED_RESULTS`, off by default).
+    fn shared_results(&self) -> Option<&crate::sharedresults::SharedResults> {
+        None
+    }
 }

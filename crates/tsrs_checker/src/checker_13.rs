@@ -32,14 +32,14 @@ fn literal_value_to_string(value: Option<LiteralValue>) -> String {
 /// tsrs-only: `Checker::effect_mark`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EffectMark {
-    type_count: u32,
-    instantiation_count: u32,
-    total_instantiation_count: u32,
-    impure: u32,
-    diagnostic_adds: u32,
-    too_complex_reports: u32,
-    resolution_cycles: u32,
-    members_reset_epoch: u32,
+    pub(crate) type_count: u32,
+    pub(crate) instantiation_count: u32,
+    pub(crate) total_instantiation_count: u32,
+    pub(crate) impure: u32,
+    pub(crate) diagnostic_adds: u32,
+    pub(crate) too_complex_reports: u32,
+    pub(crate) resolution_cycles: u32,
+    pub(crate) members_reset_epoch: u32,
 }
 
 impl Checker {

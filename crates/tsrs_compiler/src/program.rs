@@ -270,6 +270,8 @@ pub struct Program {
     pub(crate) leaf_referred: OnceLock<rustc_hash::FxHashSet<P<SourceFile>>>,
     // tsrs-only: `checkerpool::tsgo_default_check_slots`, built on first use.
     pub(crate) tsgo_check_slots: OnceLock<FxHashMap<P<SourceFile>, (u32, u32)>>,
+    // tsrs-only: `TSRS_SHARED_RESULTS` cross-checker copy-in store (allocated only when enabled).
+    pub(crate) shared_results: OnceLock<tsrs_checker::sharedresults::SharedResults>,
     // tsrs-only: the import graph those slots are computed from (`checkerpool::get_import_adjacency`), which a program
     // made by `reuse_program` takes over: it has the same files at the same indices with the same imports.
     pub tsgo_import_adjacency: OnceLock<Arc<[Vec<usize>]>>,
@@ -599,6 +601,7 @@ pub fn new_program(ctx: &Context, opts: ProgramOptions) -> Result<&'static Progr
         leaf_pass_started: std::sync::atomic::AtomicBool::new(false),
         leaf_referred: OnceLock::new(),
         tsgo_check_slots: OnceLock::new(),
+        shared_results: OnceLock::new(),
         tsgo_import_adjacency: OnceLock::new(),
         checker_recycling: opts.checker_recycling,
         canonical_diagnostics: opts.canonical_diagnostics,
@@ -884,6 +887,7 @@ impl Program {
             leaf_pass_started: std::sync::atomic::AtomicBool::new(false),
             leaf_referred: OnceLock::new(),
             tsgo_check_slots: OnceLock::new(),
+            shared_results: OnceLock::new(),
             tsgo_import_adjacency: OnceLock::new(),
             checker_recycling: false,
             canonical_diagnostics: self.canonical_diagnostics,

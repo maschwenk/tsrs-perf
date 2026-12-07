@@ -145,6 +145,10 @@ impl tsrs_checker::Program for Program {
             .get(&file)
             .copied()
     }
+
+    fn shared_results(&self) -> Option<&tsrs_checker::sharedresults::SharedResults> {
+        Some(self.shared_results.get_or_init(tsrs_checker::sharedresults::SharedResults::new))
+    }
 }
 
 // Go `*compiler.Program` satisfies `modulespecifiers.ModuleSpecifierGenerationHost` structurally (its supertrait

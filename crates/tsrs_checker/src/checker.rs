@@ -1648,6 +1648,8 @@ pub struct Checker {
     pub(crate) infer_mode_taint: u32,
     /// `TSRS_ARG_REUSE=shadow`: re-check reused arguments and assert identical types.
     pub(crate) arg_reuse_shadow: bool,
+    /// `TSRS_SHARED_RESULTS` (sharedresults.rs; `None` when off — zero allocation/drop overhead).
+    pub(crate) shared_results_state: Option<Box<crate::sharedresults::CheckerSharedState>>,
 }
 
 fn arg_reuse_shadow_enabled() -> bool {
@@ -1749,6 +1751,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         flow_assign_index: None,
         infer_mode_taint: 0,
         arg_reuse_shadow: arg_reuse_shadow_enabled(),
+        shared_results_state: crate::sharedresults::CheckerSharedState::new_for_program(program),
         indexed_access_memo_resets: 0,
         template_literal_types: PackedMap::default(),
         template_literal_results: PackedMap::default(),
@@ -2298,6 +2301,9 @@ impl Checker {
             flow_assign_index: None,
             infer_mode_taint: 0,
             arg_reuse_shadow: arg_reuse_shadow_enabled(),
+            shared_results_state: crate::sharedresults::CheckerSharedState::new_for_program(
+                base.program,
+            ),
             indexed_access_memo_resets: 0,
             template_literal_types: base.template_literal_types.clone(),
             template_literal_results: PackedMap::default(),

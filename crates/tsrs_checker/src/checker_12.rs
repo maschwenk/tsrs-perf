@@ -252,6 +252,18 @@ impl Checker {
         let key = get_type_alias_instantiation_key(type_arguments, alias);
         let mut instantiation = links.instantiations.get(&key);
         if instantiation.is_none() {
+            let mut sr_token: u8 = 0;
+            if self.shared_results_state.is_some() {
+                match self.shared_results_enter_alias(symbol, type_arguments, alias) {
+                    crate::sharedresults::EnterOutcome::Hit(copied) => {
+                        links.instantiations.set(key, copied);
+                        return copied;
+                    }
+                    crate::sharedresults::EnterOutcome::ShadowHit => sr_token = 2,
+                    crate::sharedresults::EnterOutcome::PublishGuard => sr_token = 1,
+                    crate::sharedresults::EnterOutcome::Skip => {}
+                }
+            }
             let too_complex_before = self.too_complex_reports;
             let filled = self.fill_missing_type_arguments(
                 type_arguments,
@@ -264,6 +276,17 @@ impl Checker {
             };
             let mapper = new_type_mapper(type_parameters, filled);
             let result = self.instantiate_type_with_alias(t, Some(mapper), alias);
+            let result = if sr_token != 0 {
+                self.shared_results_exit(
+                    crate::sharedresults::ShareCat::Alias,
+                    sr_token,
+                    type_arguments,
+                    alias,
+                    result,
+                )
+            } else {
+                result
+            };
             // tsrs-only: not cached when the instantiation reported TS2590 (`too_complex_since`).
             if !self.too_complex_since(too_complex_before) {
                 links.instantiations.set(key, result);
