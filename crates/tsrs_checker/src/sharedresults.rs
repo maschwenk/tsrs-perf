@@ -1,0 +1,412 @@
+//! Finished declaration results shared between checkers (`TSRS_SHARED_RESULTS`; off by default; a research prototype,
+//! notes/design-shared-results.md).
+//!
+//! Every checker computes the types of the declarations its files reach, so on t3code a checker that starts on a file
+//! like `binCli.ts` spends about a second building types that other checkers have already built (the share-trace
+//! measurement in the note: 77% of that second is declarations another checker had finished first). This prototype
+//! covers one narrow category: the type of a top-level `const`/`let`/`var` without a type annotation, in a TypeScript
+//! file, when the type is made only of declaration-anchored types: intrinsic and string or number literal types,
+//! references to declared classes and interfaces (not deferred, not tuples) with such arguments, and unions of those
+//! without an alias or origin.
+//!
+//! - **Publish.** A checker that computes such a type wraps the computation in a transparent flow memo frame
+//!   (flowmemo.rs). If the frame saw no transient state older than itself (an in-progress or circular resolution, a
+//!   resolving signature, a loop label, a `flowTypeCache` entry), and the computation added no diagnostic, met no
+//!   circularity and reported no TS2590, the result is a function of the program, not of this checker's history. It
+//!   is described in post order (`Desc`) and put in a process-wide store keyed by the program and the declaration.
+//! - **Import.** A checker about to compute the type of a declaration that is in the store, and not in progress on its
+//!   own resolution stack, builds the type from the description with its own constructors instead: declared types of
+//!   the anchoring declarations, `createTypeReference`, literal types and `getUnionType`, all of which intern. It
+//!   ends at the same object its own computation would have ended at, since that computation would have built the
+//!   same interned types; shadow mode checks exactly that.
+//! - **Not copied:** everything else the computation would have done in this checker: the types of the declarations
+//!   and expressions it went through, node links, relation and instantiation cache entries, the intermediate types.
+//!   They are computed again if and when this checker needs them, later than in a sequential history, so this
+//!   checker's creation order is no longer one that a single sequential checker could have had. Type ids reach
+//!   output in two places (the note's section on exactness); the gates measure whether that changes any output.
+//!
+//! `TSRS_SHARED_RESULTS=1` imports; `=shadow` computes every time and, when the store had the declaration before the
+//! computation started, builds the description too and panics unless both are the same type. Off under
+//! Go-compatible history. `TSRS_SHARED_RESULTS_STATS=1` prints the totals at exit.
+
+use crate::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SharedResultsMode {
+    Off,
+    On,
+    Shadow,
+}
+
+fn env_mode() -> SharedResultsMode {
+    static MODE: OnceLock<SharedResultsMode> = OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("TSRS_SHARED_RESULTS").as_deref() {
+        Ok("1" | "on") => SharedResultsMode::On,
+        Ok("shadow") => SharedResultsMode::Shadow,
+        _ => SharedResultsMode::Off,
+    })
+}
+
+/// The mode for a checker created now.
+pub(crate) fn shared_results_mode() -> SharedResultsMode {
+    if tsrs_core::compat::go_compatible_history() {
+        return SharedResultsMode::Off;
+    }
+    env_mode()
+}
+
+fn stats_on() -> bool {
+    static STATS: OnceLock<bool> = OnceLock::new();
+    *STATS.get_or_init(|| {
+        std::env::var("TSRS_SHARED_RESULTS_STATS").is_ok_and(|v| !v.is_empty() && v != "0")
+            || env_mode() == SharedResultsMode::Shadow
+    })
+}
+
+/// One node of a description, in post order: arguments and members index earlier nodes.
+enum Desc {
+    Intrinsic(u8),
+    String { value: Box<str>, fresh: bool },
+    Number { value: f64, fresh: bool },
+    /// The declared type of the class or interface declared at `declaration` (no type parameters).
+    Declared { declaration: P<Node> },
+    Reference { declaration: P<Node>, args: Box<[u32]> },
+    Union { members: Box<[u32]> },
+}
+
+enum Entry {
+    Desc(Arc<[Desc]>),
+    /// Computed, but not describable or not clean: nobody needs to try again.
+    No,
+}
+
+const SHARDS: usize = 64;
+
+type Shard = Mutex<FxHashMap<(usize, usize), Entry>>;
+
+struct Store {
+    shards: Vec<Shard>,
+}
+
+fn store() -> &'static Store {
+    static STORE: OnceLock<Store> = OnceLock::new();
+    STORE.get_or_init(|| Store { shards: (0..SHARDS).map(|_| Mutex::new(FxHashMap::default())).collect() })
+}
+
+impl Store {
+    fn shard(&self, key: (usize, usize)) -> &Shard {
+        &self.shards[(key.1 >> 3).wrapping_mul(0x9E37_79B9) % SHARDS]
+    }
+    /// The description for `key`: `Some(None)` when it is known not to be shareable.
+    fn get(&self, key: (usize, usize)) -> Option<Option<Arc<[Desc]>>> {
+        match self.shard(key).lock().unwrap().get(&key) {
+            None => None,
+            Some(Entry::No) => Some(None),
+            Some(Entry::Desc(d)) => Some(Some(d.clone())),
+        }
+    }
+    fn put(&self, key: (usize, usize), entry: Entry) {
+        self.shard(key).lock().unwrap().entry(key).or_insert(entry);
+    }
+}
+
+static IMPORTED: AtomicU64 = AtomicU64::new(0);
+static PUBLISHED: AtomicU64 = AtomicU64::new(0);
+static NOT_CLEAN: AtomicU64 = AtomicU64::new(0);
+static NOT_DESCRIBABLE: AtomicU64 = AtomicU64::new(0);
+static SHADOW_SAME: AtomicU64 = AtomicU64::new(0);
+static BUILD_FAILED: AtomicU64 = AtomicU64::new(0);
+
+fn count(c: &AtomicU64) {
+    if stats_on() {
+        c.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// What a computation must leave unchanged to be published (module docs).
+#[derive(PartialEq, Eq, Clone, Copy)]
+struct Effects {
+    diagnostics: u32,
+    cycles: u32,
+    too_complex: u32,
+}
+
+impl Checker {
+    fn shared_results_effects(&self) -> Effects {
+        Effects {
+            diagnostics: self.diagnostic_adds,
+            cycles: self.resolution_cycles,
+            too_complex: self.too_complex_reports,
+        }
+    }
+
+    /// The intrinsic types a description can name, by index.
+    fn shared_results_intrinsics(&self) -> [P<Type>; 20] {
+        [
+            self.any_type,
+            self.unknown_type,
+            self.undefined_type,
+            self.undefined_widening_type,
+            self.missing_type,
+            self.optional_type,
+            self.null_type,
+            self.null_widening_type,
+            self.string_type,
+            self.number_type,
+            self.bigint_type,
+            self.regular_false_type,
+            self.false_type,
+            self.regular_true_type,
+            self.true_type,
+            self.boolean_type,
+            self.es_symbol_type,
+            self.void_type,
+            self.never_type,
+            self.non_primitive_type,
+        ]
+    }
+
+    /// Whether `declaration` is in the category this prototype shares (module docs).
+    fn shared_results_eligible(declaration: P<Node>) -> bool {
+        if !ast::is_variable_declaration(declaration)
+            || declaration.type_node().is_some()
+            || declaration.initializer().is_none()
+            || ast::is_in_js_file(declaration)
+        {
+            return false;
+        }
+        let Some(list) = declaration.parent() else {
+            return false;
+        };
+        let Some(statement) = list.parent() else {
+            return false;
+        };
+        let Some(container) = statement.parent() else {
+            return false;
+        };
+        ast::is_variable_declaration_list(list)
+            && ast::is_variable_statement(statement)
+            && (ast::is_source_file(container) || ast::is_module_block(container))
+    }
+
+    fn shared_results_key(&self, declaration: P<Node>) -> (usize, usize) {
+        (std::ptr::from_ref(self.program).cast::<()>() as usize, declaration.addr())
+    }
+
+    /// `getTypeOfVariableOrParameterOrProperty`'s worker call for a symbol whose type is not resolved yet, through the
+    /// store when the declaration is eligible.
+    pub(crate) fn get_type_of_variable_shared(&mut self, symbol: P<Symbol>) -> P<Type> {
+        let declaration = match symbol.value_declaration() {
+            Some(d) if Self::shared_results_eligible(d) => d,
+            _ => return self.get_type_of_variable_or_parameter_or_property_worker(symbol),
+        };
+        let key = self.shared_results_key(declaration);
+        let found = store().get(key);
+        if self.shared_results == SharedResultsMode::On
+            && let Some(Some(desc)) = &found
+            && !self.shared_results_resolving(symbol)
+        {
+            if let Some(t) = self.shared_results_build(desc) {
+                count(&IMPORTED);
+                return t;
+            }
+            count(&BUILD_FAILED);
+        }
+        let before = self.shared_results_effects();
+        let frame = self.flow_frame_begin();
+        let t = self.get_type_of_variable_or_parameter_or_property_worker(symbol);
+        // Transparent: what the computation did reaches the enclosing frames as if this frame had not been begun.
+        let (taint, _height, flags) = self.flow_memo.end_transparent(frame);
+        let clean = taint.is_pure()
+            && flags & crate::flowmemo::FLAG_TYPE_CACHE == 0
+            && self.shared_results_effects() == before;
+        if let Some(Some(desc)) = &found
+            && self.shared_results == SharedResultsMode::Shadow
+        {
+            match self.shared_results_build(desc) {
+                Some(built) if built == t => count(&SHADOW_SAME),
+                built => {
+                    let name = symbol.name();
+                    let file =
+                        ast::get_source_file_of_node(declaration).map_or("?", |f| f.get().file_name());
+                    let local = self.type_to_string_exported(t);
+                    let other = built
+                        .map_or_else(|| "(not buildable)".to_string(), |b| self.type_to_string_exported(b));
+                    panic!(
+                        "TSRS_SHARED_RESULTS=shadow: the type of `{name}` ({file}) computed here is `{local}` (id {:?}), the shared description builds `{other}` (id {:?}); clean here: {clean}",
+                        t.id,
+                        built.map(|b| b.id)
+                    );
+                }
+            }
+            return t;
+        }
+        if found.is_none() {
+            if !clean {
+                count(&NOT_CLEAN);
+                store().put(key, Entry::No);
+            } else if let Some(desc) = self.shared_results_describe(t) {
+                count(&PUBLISHED);
+                store().put(key, Entry::Desc(desc.into()));
+            } else {
+                count(&NOT_DESCRIBABLE);
+                store().put(key, Entry::No);
+            }
+        }
+        t
+    }
+
+    /// Whether the type of `symbol` is being resolved on this checker's stack (then the normal path reports the cycle).
+    fn shared_results_resolving(&self, symbol: P<Symbol>) -> bool {
+        self.type_resolutions.iter().any(|r| {
+            r.target == TypeSystemEntity::Symbol(symbol) && r.property_name == TypeSystemPropertyName::Type
+        })
+    }
+
+    /// The post-order description of `t`, or None when it has a part outside the category.
+    fn shared_results_describe(&mut self, t: P<Type>) -> Option<Vec<Desc>> {
+        let mut out = Vec::new();
+        let mut index: FxHashMap<P<Type>, u32> = FxHashMap::default();
+        let intrinsics = self.shared_results_intrinsics();
+        self.shared_results_describe_into(t, &intrinsics, &mut out, &mut index)?;
+        Some(out)
+    }
+
+    /// The declaration that anchors a class or interface target, if it leads back to `target` in this checker.
+    fn shared_results_anchor(&mut self, target: P<Type>) -> Option<P<Node>> {
+        if !target.object_flags().intersects(ObjectFlags::ClassOrInterface)
+            || target.object_flags().intersects(ObjectFlags::Tuple)
+        {
+            return None;
+        }
+        let symbol = target.symbol()?;
+        let declaration = *symbol.declarations().first()?;
+        let s = self.get_symbol_of_declaration(declaration)?;
+        (self.get_declared_type_of_symbol(s) == target).then_some(declaration)
+    }
+
+    fn shared_results_describe_into(
+        &mut self,
+        t: P<Type>,
+        intrinsics: &[P<Type>; 20],
+        out: &mut Vec<Desc>,
+        index: &mut FxHashMap<P<Type>, u32>,
+    ) -> Option<u32> {
+        if let Some(&i) = index.get(&t) {
+            return Some(i);
+        }
+        if out.len() > 4096 {
+            return None;
+        }
+        let node = if let Some(i) = intrinsics.iter().position(|&x| x == t) {
+            Desc::Intrinsic(i as u8)
+        } else {
+            let flags = t.flags();
+            if t.alias().is_some() || flags.intersects(TypeFlags::EnumLiteral) {
+                return None;
+            }
+            if flags.intersects(TypeFlags::StringLiteral | TypeFlags::NumberLiteral) {
+                let lit = t.as_literal_type();
+                let fresh = lit.regular_type.get() != Some(t);
+                match lit.value()? {
+                    LiteralValue::String(s) => Desc::String { value: s.into(), fresh },
+                    LiteralValue::Number(n) => Desc::Number { value: n.0, fresh },
+                    _ => return None,
+                }
+            } else if flags.intersects(TypeFlags::Union) {
+                if t.as_union_type().origin().is_some() {
+                    return None;
+                }
+                let mut members = Vec::with_capacity(t.types().len());
+                for &m in t.types() {
+                    members.push(self.shared_results_describe_into(m, intrinsics, out, index)?);
+                }
+                Desc::Union { members: members.into() }
+            } else if flags.intersects(TypeFlags::Object) {
+                let of = t.object_flags();
+                if of.intersects(ObjectFlags::ClassOrInterface) {
+                    if !t.as_interface_type().type_parameters().is_empty() {
+                        return None;
+                    }
+                    Desc::Declared { declaration: self.shared_results_anchor(t)? }
+                } else if of.intersects(ObjectFlags::Reference) {
+                    if t.as_type_reference().node.get().is_some() {
+                        return None;
+                    }
+                    let declaration = self.shared_results_anchor(t.target()?)?;
+                    let type_args = self.get_type_arguments(t);
+                    let mut args = Vec::with_capacity(type_args.len());
+                    for &a in type_args {
+                        args.push(self.shared_results_describe_into(a, intrinsics, out, index)?);
+                    }
+                    Desc::Reference { declaration, args: args.into() }
+                } else {
+                    return None;
+                }
+            } else {
+                return None;
+            }
+        };
+        out.push(node);
+        let i = (out.len() - 1) as u32;
+        index.insert(t, i);
+        Some(i)
+    }
+
+    /// The declared type of the class or interface declared at `declaration`.
+    fn shared_results_declared(&mut self, declaration: P<Node>) -> Option<P<Type>> {
+        let s = self.get_symbol_of_declaration(declaration)?;
+        let t = self.get_declared_type_of_symbol(s);
+        t.object_flags().intersects(ObjectFlags::ClassOrInterface).then_some(t)
+    }
+
+    /// The type a description stands for, built in this checker.
+    fn shared_results_build(&mut self, desc: &[Desc]) -> Option<P<Type>> {
+        let intrinsics = self.shared_results_intrinsics();
+        let mut built: Vec<P<Type>> = Vec::with_capacity(desc.len());
+        for d in desc {
+            let t = match d {
+                Desc::Intrinsic(i) => intrinsics[*i as usize],
+                Desc::String { value, fresh } => {
+                    let r = self.get_string_literal_type(value);
+                    if *fresh { self.get_fresh_type_of_literal_type(r) } else { r }
+                }
+                Desc::Number { value, fresh } => {
+                    let r = self.get_number_literal_type(jsnum::Number(*value));
+                    if *fresh { self.get_fresh_type_of_literal_type(r) } else { r }
+                }
+                Desc::Declared { declaration } => self.shared_results_declared(*declaration)?,
+                Desc::Reference { declaration, args } => {
+                    let target = self.shared_results_declared(*declaration)?;
+                    let args: Vec<P<Type>> = args.iter().map(|&i| built[i as usize]).collect();
+                    self.create_type_reference(target, &args)
+                }
+                Desc::Union { members } => {
+                    let members: Vec<P<Type>> = members.iter().map(|&i| built[i as usize]).collect();
+                    self.get_union_type(&members)
+                }
+            };
+            built.push(t);
+        }
+        built.last().copied()
+    }
+
+    /// Prints the process totals when `TSRS_SHARED_RESULTS_STATS` is set or in shadow mode (call at exit).
+    pub fn shared_results_finish() {
+        if !stats_on() {
+            return;
+        }
+        let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        eprintln!(
+            "tsrs: shared results: {} imported, {} published, {} not clean, {} not describable, {} builds failed, {} shadow checks equal",
+            g(&IMPORTED),
+            g(&PUBLISHED),
+            g(&NOT_CLEAN),
+            g(&NOT_DESCRIBABLE),
+            g(&BUILD_FAILED),
+            g(&SHADOW_SAME)
+        );
+    }
+}

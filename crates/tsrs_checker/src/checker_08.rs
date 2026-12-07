@@ -3095,7 +3095,11 @@ impl Checker {
         if links.resolved_type.get().is_none() {
             #[cfg(feature = "share-trace")]
             let span = crate::sharetrace::begin(self);
-            let t = self.get_type_of_variable_or_parameter_or_property_worker(symbol);
+            let t = if self.shared_results == crate::sharedresults::SharedResultsMode::Off {
+                self.get_type_of_variable_or_parameter_or_property_worker(symbol)
+            } else {
+                self.get_type_of_variable_shared(symbol)
+            };
             #[cfg(feature = "share-trace")]
             if let Some(declaration) = symbol.value_declaration() {
                 crate::sharetrace::end(self, span, declaration, symbol.name(), 'V', t);
@@ -3131,7 +3135,7 @@ impl Checker {
     }
 
     // checker.go:16901
-    fn get_type_of_variable_or_parameter_or_property_worker(
+    pub(crate) fn get_type_of_variable_or_parameter_or_property_worker(
         &mut self,
         symbol: P<Symbol>,
     ) -> P<Type> {

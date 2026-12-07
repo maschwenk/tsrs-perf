@@ -125,6 +125,8 @@ fn main() -> std::process::ExitCode {
     tsrs_compiler::Checker::cond_discriminant_finish();
     // TSRS_SHARE_TRACE (share-trace builds): the sharing-potential trace.
     tsrs_compiler::Checker::share_trace_finish();
+    // TSRS_SHARED_RESULTS_STATS / TSRS_SHARED_RESULTS=shadow: the shared-results prototype's totals.
+    tsrs_compiler::Checker::shared_results_finish();
     tsrs_core::memsplit::report("exit");
     let _ = std::io::Write::flush(&mut std::io::stdout());
     let _ = std::io::Write::flush(&mut std::io::stderr());
