@@ -182,7 +182,7 @@ peak RSS 0.995.
 
 **Single-threaded instructions** (22 projects, `--fast --singleThreaded`, where one checker has nobody to share
 with): final + sharing / base geomean 0.99723, against 0.99643 for final alone, so the bookkeeping costs about
-+0.08%; per project +0.03..+0.25% except t3code-server.
++0.08%; per project -0.02..+0.25% except t3code-server.
 
 **Off (the default).** Default-mode single-threaded instructions, final / base: geomean 1.00038, every project
 +0.02..+0.07% except mui-docs (-0.01%); the measurement's own noise (base against a copy of itself) is ±0.01% per
@@ -194,8 +194,8 @@ off-mode branches of call resolution and variable-type computation. Wall pairs i
 **Exactness.** Output byte-identical to base on all 22 projects at `--checkers 1`, 4 checkers and `--fast`
 (16), with sharing on and in shadow mode. Conformance suite plus tsrs_cli integration tests, canonical history at 4
 checkers: 14066 passes, 0 differences, 131/131 integration tests, the same as base, with sharing on and in shadow
-mode. Shadow mode on the two targets: 7,512 (t3code-server) and 9,974 (opencode-core) imports checked equal per run,
-none different.
+mode. Shadow mode on the two targets (28fc8d590, before the last two commits moved the code out of line): 7,512
+(t3code-server) and 9,974 (opencode-core) imports checked equal per run, none different.
 
 **Development path** (screen builds, t3code-server `--fast`, base 1.43 s on that box): the first version (variables
 only, intrinsic, literal, reference and union results, any taint unclean) 1.05 s; counting only state older than
