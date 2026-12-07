@@ -27,8 +27,9 @@
 //!
 //! `TSRS_SHARED_RESULTS=1` imports; `=shadow` computes every time and, when the store had the declaration before the
 //! computation started, builds the description too and panics unless both are the same type. Off under
-//! Go-compatible history. `TSRS_SHARED_RESULTS_STATS=1` prints the totals at exit (shadow mode prints nothing unless
-//! asked, so outputs compare).
+//! Go-compatible history. `TSRS_SHARED_RESULTS_LOG=1` prints each publishing decision on stderr;
+//! `TSRS_SHARED_RESULTS_STATS=1` prints the totals at exit (shadow mode prints nothing unless asked, so outputs
+//! compare).
 
 use crate::*;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -83,6 +84,11 @@ pub(crate) fn join(program: &'static dyn Program) -> (SharedResultsMode, Option<
     }
     active.1 += 1;
     (env_mode(), Some(Guard))
+}
+
+fn log_on() -> bool {
+    static LOG: OnceLock<bool> = OnceLock::new();
+    *LOG.get_or_init(|| std::env::var("TSRS_SHARED_RESULTS_LOG").is_ok_and(|v| !v.is_empty() && v != "0"))
 }
 
 fn stats_on() -> bool {
@@ -272,15 +278,28 @@ impl Checker {
             return t;
         }
         if found.is_none() {
-            if !clean {
+            // Not clean depends on this checker's history: another checker's computation may still publish it.
+            // Not describable depends on the type only.
+            let outcome = if !clean {
                 count(&NOT_CLEAN);
-                store().put(key, Entry::No);
-            } else if let Some(desc) = self.shared_results_describe(t) {
-                count(&PUBLISHED);
-                store().put(key, Entry::Desc(desc.into()));
+                Err("not clean")
             } else {
-                count(&NOT_DESCRIBABLE);
-                store().put(key, Entry::No);
+                match self.shared_results_describe(t) {
+                    Ok(desc) => {
+                        count(&PUBLISHED);
+                        store().put(key, Entry::Desc(desc.into()));
+                        Ok(())
+                    }
+                    Err(reason) => {
+                        count(&NOT_DESCRIBABLE);
+                        store().put(key, Entry::No);
+                        Err(reason)
+                    }
+                }
+            };
+            if log_on() {
+                let file = ast::get_source_file_of_node(declaration).map_or("?", |f| f.get().file_name());
+                eprintln!("tsrs: shared results: {} {} {file}: {:?}", symbol.name(), t.id.0, outcome);
             }
         }
         t
@@ -293,13 +312,13 @@ impl Checker {
         })
     }
 
-    /// The post-order description of `t`, or None when it has a part outside the category.
-    fn shared_results_describe(&mut self, t: P<Type>) -> Option<Vec<Desc>> {
+    /// The post-order description of `t`, or what part of it is outside the category.
+    fn shared_results_describe(&mut self, t: P<Type>) -> Result<Vec<Desc>, &'static str> {
         let mut out = Vec::new();
         let mut index: FxHashMap<P<Type>, u32> = FxHashMap::default();
         let intrinsics = self.shared_results_intrinsics();
         self.shared_results_describe_into(t, &intrinsics, &mut out, &mut index)?;
-        Some(out)
+        Ok(out)
     }
 
     /// The declaration that anchors a class or interface target, if it leads back to `target` in this checker.
@@ -321,31 +340,34 @@ impl Checker {
         intrinsics: &[P<Type>; 20],
         out: &mut Vec<Desc>,
         index: &mut FxHashMap<P<Type>, u32>,
-    ) -> Option<u32> {
+    ) -> Result<u32, &'static str> {
         if let Some(&i) = index.get(&t) {
-            return Some(i);
+            return Ok(i);
         }
         if out.len() > 4096 {
-            return None;
+            return Err("too large");
         }
         let node = if let Some(i) = intrinsics.iter().position(|&x| x == t) {
             Desc::Intrinsic(i as u8)
         } else {
             let flags = t.flags();
-            if t.alias().is_some() || flags.intersects(TypeFlags::EnumLiteral) {
-                return None;
+            if t.alias().is_some() {
+                return Err("alias");
+            }
+            if flags.intersects(TypeFlags::EnumLiteral) {
+                return Err("enum literal");
             }
             if flags.intersects(TypeFlags::StringLiteral | TypeFlags::NumberLiteral) {
                 let lit = t.as_literal_type();
                 let fresh = lit.regular_type.get() != Some(t);
-                match lit.value()? {
-                    LiteralValue::String(s) => Desc::String { value: s.into(), fresh },
-                    LiteralValue::Number(n) => Desc::Number { value: n.0, fresh },
-                    _ => return None,
+                match lit.value() {
+                    Some(LiteralValue::String(s)) => Desc::String { value: s.into(), fresh },
+                    Some(LiteralValue::Number(n)) => Desc::Number { value: n.0, fresh },
+                    _ => return Err("literal kind"),
                 }
             } else if flags.intersects(TypeFlags::Union) {
                 if t.as_union_type().origin().is_some() {
-                    return None;
+                    return Err("union origin");
                 }
                 let mut members = Vec::with_capacity(t.types().len());
                 for &m in t.types() {
@@ -356,31 +378,38 @@ impl Checker {
                 let of = t.object_flags();
                 if of.intersects(ObjectFlags::ClassOrInterface) {
                     if !t.as_interface_type().type_parameters().is_empty() {
-                        return None;
+                        return Err("generic declared type");
                     }
-                    Desc::Declared { declaration: self.shared_results_anchor(t)? }
+                    Desc::Declared { declaration: self.shared_results_anchor(t).ok_or("anchor")? }
                 } else if of.intersects(ObjectFlags::Reference) {
                     if t.as_type_reference().node.get().is_some() {
-                        return None;
+                        return Err("deferred reference");
                     }
-                    let declaration = self.shared_results_anchor(t.target()?)?;
+                    let declaration =
+                        t.target().and_then(|target| self.shared_results_anchor(target)).ok_or("anchor")?;
                     let type_args = self.get_type_arguments(t);
                     let mut args = Vec::with_capacity(type_args.len());
                     for &a in type_args {
                         args.push(self.shared_results_describe_into(a, intrinsics, out, index)?);
                     }
                     Desc::Reference { declaration, args: args.into() }
+                } else if of.intersects(ObjectFlags::Anonymous) {
+                    return Err("anonymous object");
+                } else if of.intersects(ObjectFlags::Mapped) {
+                    return Err("mapped");
                 } else {
-                    return None;
+                    return Err("other object");
                 }
+            } else if flags.intersects(TypeFlags::Intersection) {
+                return Err("intersection");
             } else {
-                return None;
+                return Err("other type");
             }
         };
         out.push(node);
         let i = (out.len() - 1) as u32;
         index.insert(t, i);
-        Some(i)
+        Ok(i)
     }
 
     /// The declared type of the class or interface declared at `declaration`.
