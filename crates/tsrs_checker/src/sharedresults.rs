@@ -101,11 +101,7 @@ pub struct Track {
 
 impl Track {
     fn boxed(guard: Option<Guard>) -> Box<Self> {
-        Box::new(Self {
-            events: 0,
-            loop_serial: u32::MAX,
-            _guard: guard,
-        })
+        Box::new(Self { events: 0, loop_serial: u32::MAX, _guard: guard })
     }
 }
 
