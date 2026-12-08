@@ -502,6 +502,8 @@ struct Global {
     flow_sampled_invocations: u64,
     rel_union: FxHashMap<(u8, u8, u8), Stat>,
     rel_union_late: FxHashMap<(u8, u8), Stat>,
+    // Research: per (category, key), how many checkers recorded it (each checker's census adds 1).
+    holders: FxHashMap<(Cat, String), u32>,
 }
 
 static GLOBAL: Mutex<Option<Global>> = Mutex::new(None);
@@ -553,7 +555,9 @@ impl Checker {
             (*cat, std::cmp::Reverse(s.incl_ns), std::cmp::Reverse(s.count))
         });
         for ((cat, key), s) in rows {
-            let e = g.stats.entry((cat, key.label())).or_default();
+            let label = key.label();
+            *g.holders.entry((cat, label.clone())).or_default() += 1;
+            let e = g.stats.entry((cat, label)).or_default();
             add_stat(e, &s);
         }
         let mut fan: Vec<((P<ConditionalRoot>, u32), Stat)> =
@@ -906,4 +910,21 @@ fn census_report() {
         );
     }
     std::fs::write(path, out).expect("TSRS_WORK_CENSUS");
+    // Research: every key with its checker count, `<path>.keys.tsv`: category, checkers, calls, key incl ms, self ms, key.
+    let mut keys = String::new();
+    let mut rows: Vec<(&(Cat, String), &Stat)> = g.stats.iter().collect();
+    rows.sort_by(|x, y| y.1.key_incl_ns.cmp(&x.1.key_incl_ns).then(x.0.cmp(y.0)));
+    for ((cat, label), s) in rows {
+        let _ = writeln!(
+            keys,
+            "{}\t{}\t{}\t{:.3}\t{:.3}\t{}",
+            cat.name(),
+            g.holders.get(&(*cat, label.clone())).copied().unwrap_or(0),
+            s.count,
+            ms(s.key_incl_ns),
+            ms(s.self_ns),
+            label.replace('\t', " ")
+        );
+    }
+    std::fs::write(format!("{path}.keys.tsv"), keys).expect("TSRS_WORK_CENSUS keys");
 }

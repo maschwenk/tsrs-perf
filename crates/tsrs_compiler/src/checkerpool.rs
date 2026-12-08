@@ -551,6 +551,17 @@ pub(crate) fn write_file_times(program: &'static Program) {
         let _ = writeln!(out, "\t{:.6}\t{}\t{}", t.start, t.queue, t.weight);
     }
     std::fs::write(path, out).expect("TSRS_FILE_TIMES");
+    // Research: `<path>.checkers`, per checker: index, types, instantiations, symbols it created.
+    let rows: Vec<Mutex<String>> =
+        std::iter::repeat_with(|| Mutex::new(String::new())).take(state.checkers.len()).collect();
+    program.for_each_checker_parallel(|idx, c| {
+        *rows[idx].lock().unwrap() = format!(
+            "{idx}\t{}\t{}\t{}\n",
+            c.type_count, c.total_instantiation_count, c.symbol_count
+        );
+    });
+    let out: String = rows.into_iter().map(|r| r.into_inner().unwrap()).collect();
+    std::fs::write(format!("{path}.checkers"), out).expect("TSRS_FILE_TIMES checkers");
 }
 
 // One TSRS_FILE_TIMES record (see `file_times_path`).
@@ -994,8 +1005,12 @@ impl CheckerPoolImpl {
                 .take(associations.len())
                 .collect();
             let associations_for_reuse = associations;
-            let weights =
-                if self.checker_count > 1 { checked_file_weights(program) } else { Vec::new() };
+            let weights = if self.checker_count > 1 {
+                measured_steal_weights(program, self.checker_count)
+                    .unwrap_or_else(|| checked_file_weights(program))
+            } else {
+                Vec::new()
+            };
             PoolState {
                 shared_graph: shared,
                 checkers,
@@ -2046,6 +2061,56 @@ fn checker_cost_cache_path() -> Option<&'static str> {
 
 const COST_CACHE_MAGIC: &str = "# tsrs checker cost cache v2";
 
+// Research: `TSRS_COST_CACHE_MODE=<comma list>` changes how the cost cache is used (empty = main's behavior).
+//   noplace:      the placement ignores the cache (the same groups and checkers as without it)
+//   fennel:       groups are placed by FENNEL and the module affinity on measured costs, not from the previous run's
+//                 checkers
+//   staticgroups: groups are formed by static weight (the same groups as without the cache)
+//   steal:        stealing and heavy-files-first use measured costs instead of static weights
+//   gate=<pct>:   use the cached placement only when it predicts a slowest checker at least <pct>% below the no-cache
+//                 placement's (both judged on measured costs); otherwise the no-cache placement
+#[derive(Default)]
+struct CostCacheMode {
+    noplace: bool,
+    fennel: bool,
+    static_groups: bool,
+    steal: bool,
+    gate: Option<f64>,
+}
+
+fn cost_cache_mode() -> &'static CostCacheMode {
+    static MODE: OnceLock<CostCacheMode> = OnceLock::new();
+    MODE.get_or_init(|| {
+        let mut mode = CostCacheMode::default();
+        for part in std::env::var("TSRS_COST_CACHE_MODE").unwrap_or_default().split(',') {
+            match part.trim() {
+                "" => {}
+                "noplace" => mode.noplace = true,
+                "fennel" => mode.fennel = true,
+                "staticgroups" => mode.static_groups = true,
+                "steal" => mode.steal = true,
+                p => match p.strip_prefix("gate=").and_then(|v| v.parse::<f64>().ok()) {
+                    Some(v) => mode.gate = Some(v),
+                    None => panic!("TSRS_COST_CACHE_MODE: unknown part {p:?}"),
+                },
+            }
+        }
+        mode
+    })
+}
+
+// Research: the measured costs stealing balances on (`CostCacheMode::steal`), or None.
+fn measured_steal_weights(program: &Program, checker_count: usize) -> Option<Vec<i64>> {
+    if !cost_cache_mode().steal {
+        return None;
+    }
+    let path = checker_cost_cache_path()?;
+    let weights = checked_file_weights(program);
+    let order: Vec<usize> = (0..program.files.len()).filter(|&i| weights[i] > 0).collect();
+    measured_file_costs(&read_cost_cache(path), checker_count, &program.files, &order, &weights)
+        .map(|m| m.costs)
+}
+
 // One cost cache entry: the check CPU seconds a file took in the previous run and the checker that ran it.
 #[derive(Clone, Copy)]
 struct CostEntry {
@@ -2378,12 +2443,14 @@ fn locality_associations_with(
     }
 
     // With a cost cache, groups are formed and placed by measured cost (see measured_file_costs).
-    let measured = checker_cost_cache_path().and_then(|path| {
+    let mode = cost_cache_mode();
+    let measured = checker_cost_cache_path().filter(|_| !mode.noplace).and_then(|path| {
         measured_file_costs(&read_cost_cache(path), checker_count, files, &order, &weights)
     });
     let costs: &[i64] = measured.as_ref().map_or(&weights, |m| &m.costs);
+    let group_costs: &[i64] = if mode.static_groups { &weights } else { costs };
 
-    let total: i64 = order.iter().map(|&i| costs[i]).sum();
+    let total: i64 = order.iter().map(|&i| group_costs[i]).sum();
     let threshold = total / (checker_count as i64 * LOCALITY_GROUP_FRACTION);
 
     // Checked weight of every directory subtree (keys are path prefixes ending before a '/').
@@ -2391,7 +2458,7 @@ fn locality_associations_with(
     for &i in &order {
         let path: &str = files[i].path();
         for (pos, _) in path.match_indices('/') {
-            *subtree_weights.entry(&path[..pos]).or_default() += costs[i];
+            *subtree_weights.entry(&path[..pos]).or_default() += group_costs[i];
         }
     }
     let mut group_ids: FxHashMap<&str, usize> = FxHashMap::default();
@@ -2450,6 +2517,7 @@ fn locality_associations_with(
     };
     let group_associations = match &measured {
         None => fennel(&group_weights),
+        Some(_) if mode.fennel => fennel(&group_weights),
         Some(measured) => {
             // Each group starts on the checker that ran most of its cached cost in the previous run, so that
             // costs are used in the context they were measured in; then a few groups are moved.
@@ -2496,8 +2564,55 @@ fn locality_associations_with(
             result
         }
     };
+    // Research gate: keep the no-cache placement unless the cached one predicts a clearly lower slowest checker.
+    let group_associations = match (mode.gate, &measured) {
+        (Some(pct), Some(_)) => {
+            let max_load = |placed: &[usize]| {
+                let mut loads = vec![0i64; checker_count];
+                for (g, &c) in placed.iter().enumerate() {
+                    loads[c] += group_weights[g];
+                }
+                loads.into_iter().max().unwrap_or(0) as f64
+            };
+            // The no-cache placement of the same groups, judged on measured costs: FENNEL on static group weights.
+            let mut static_group_weights = vec![0i64; group_weights.len()];
+            for &i in &order {
+                static_group_weights[group_of_file[i]] += weights[i];
+            }
+            let plain = fennel(&static_group_weights);
+            let (cached_max, plain_max) = (max_load(&group_associations), max_load(&plain));
+            if std::env::var("TSRS_COST_CACHE_LOG").is_ok() {
+                eprintln!(
+                    "tsrs: cost cache gate: cached max {:.3} s, plain max {:.3} s, gain {:.1}%",
+                    cached_max / 1e9,
+                    plain_max / 1e9,
+                    100.0 * (1.0 - cached_max / plain_max)
+                );
+            }
+            if cached_max < plain_max * (1.0 - pct / 100.0) { group_associations } else { plain }
+        }
+        _ => group_associations,
+    };
     for &i in &order {
         associations[i] = group_associations[group_of_file[i]];
+    }
+    // Research: `TSRS_ASSIGNMENT_GROUPS=<path>`: per checked file, its group, the group's cost, its checker, its path.
+    if let Ok(path) = std::env::var("TSRS_ASSIGNMENT_GROUPS") {
+        use std::fmt::Write;
+        let mut out = String::new();
+        for &i in &order {
+            let g = group_of_file[i];
+            let _ = writeln!(
+                out,
+                "{i}\t{g}\t{}\t{}\t{}\t{}\t{}",
+                group_weights[g],
+                costs[i],
+                weights[i],
+                associations[i],
+                files[i].path() as &str
+            );
+        }
+        std::fs::write(path, out).expect("TSRS_ASSIGNMENT_GROUPS");
     }
     let deep = deep_files(&import_targets, &weights, &associations);
     (associations, deep)
