@@ -3,6 +3,46 @@ use tsrs_ast as ast;
 
 // Non-function declarations of inference.go (InferenceKey, InferenceState) are in inference_types.rs.
 
+// TSRS_TRACE_INFER_WALK=<min steps> (research instrumentation, max/elysia-infer-trace): after every top-level
+// `inferTypes` walk that took at least that many `inferFromTypes` steps, print a summary on stderr: new and repeated
+// `invokeOnce` pairs, stack depth, types and instantiations created, and the most frequent (source, target) symbol
+// pairs of new `invokeOnce` visits.
+pub(crate) mod infer_walk_trace {
+    use rustc_hash::FxHashMap;
+    use std::cell::RefCell;
+    use std::sync::OnceLock;
+
+    pub(crate) fn min_steps() -> Option<u64> {
+        static MIN: OnceLock<Option<u64>> = OnceLock::new();
+        *MIN.get_or_init(|| std::env::var("TSRS_TRACE_INFER_WALK").ok().and_then(|v| v.parse().ok()))
+    }
+
+    #[derive(Default)]
+    pub(crate) struct Frame {
+        pub(crate) new_pairs: u64,
+        pub(crate) hits: u64,
+        pub(crate) both_expanding: u64,
+        pub(crate) max_stack: usize,
+        pub(crate) by_depth: [u64; 16],
+        pub(crate) pairs: FxHashMap<(&'static str, &'static str), u64>,
+        pub(crate) props: FxHashMap<&'static str, u64>,
+        pub(crate) sig_pairs: u64,
+    }
+
+    thread_local! {
+        pub(crate) static FRAMES: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
+        pub(crate) static TOTALS: RefCell<[u64; 6]> = const { RefCell::new([0; 6]) };
+    }
+
+    pub(crate) fn with_top(f: impl FnOnce(&mut Frame)) {
+        FRAMES.with(|frames| {
+            if let Some(top) = frames.borrow_mut().last_mut() {
+                f(top);
+            }
+        });
+    }
+}
+
 // Go `min` over InferencePriority values (Circularity sorts before every bit-flag priority).
 fn min_priority(a: InferencePriority, b: InferencePriority) -> InferencePriority {
     a.min(b)
@@ -64,8 +104,52 @@ impl Checker {
         n.priority.set(priority);
         n.inference_priority.set(InferencePriority::MAX_VALUE);
         n.contravariant.set(contravariant);
+        let trace = infer_walk_trace::min_steps();
+        let before = (self.infer_memo.steps, self.type_count, self.total_instantiation_count);
+        if trace.is_some() {
+            infer_walk_trace::FRAMES.with(|f| f.borrow_mut().push(infer_walk_trace::Frame::default()));
+        }
         self.infer_from_types_memo(n, original_source, original_target);
         self.put_inference_state(n);
+        if let Some(min) = trace {
+            let frame = infer_walk_trace::FRAMES.with(|f| f.borrow_mut().pop()).unwrap_or_default();
+            let steps = u64::from(self.infer_memo.steps.wrapping_sub(before.0));
+            let types = self.type_count.wrapping_sub(before.1);
+            let insts = self.total_instantiation_count.wrapping_sub(before.2);
+            let nested = infer_walk_trace::FRAMES.with(|f| f.borrow().len());
+            if nested == 0 {
+                infer_walk_trace::TOTALS.with(|t| {
+                    let mut t = t.borrow_mut();
+                    t[0] += 1;
+                    t[1] += steps;
+                    t[2] += frame.new_pairs;
+                    t[3] += u64::from(types);
+                    t[4] += u64::from(insts);
+                    t[5] += frame.hits;
+                });
+            }
+            if steps >= min {
+                let mut src = self.type_to_string(original_source, None);
+                let mut tgt = self.type_to_string(original_target, None);
+                src.truncate(160);
+                tgt.truncate(160);
+                eprintln!(
+                    "infer walk: nested {nested} priority {:?} steps {steps} new pairs {} repeated {} both-expanding {} max stack {} by depth {:?} types +{types} instantiations +{insts} sig pairs {}",
+                    priority, frame.new_pairs, frame.hits, frame.both_expanding, frame.max_stack, frame.by_depth, frame.sig_pairs
+                );
+                eprintln!("  source: {src}");
+                eprintln!("  target: {tgt}");
+                let mut pairs: Vec<_> = frame.pairs.into_iter().collect();
+                pairs.sort_by(|a, b| b.1.cmp(&a.1));
+                for ((s, t), count) in pairs.into_iter().take(12) {
+                    eprintln!("  pair {count:>9}  {s} -> {t}");
+                }
+                let mut props: Vec<_> = frame.props.into_iter().collect();
+                props.sort_by(|a, b| b.1.cmp(&a.1));
+                let top: Vec<String> = props.into_iter().take(25).map(|(p, c)| format!("{p}={c}")).collect();
+                eprintln!("  target props walked: {}", top.join(" "));
+            }
+        }
     }
 
     // inference.go:65
@@ -555,6 +639,9 @@ impl Checker {
             }
         };
         if let Some(status) = status {
+            if infer_walk_trace::min_steps().is_some() {
+                infer_walk_trace::with_top(|f| f.hits += 1);
+            }
             n.inference_priority.set(min_priority(n.inference_priority.get(), status));
             return;
         }
@@ -577,6 +664,23 @@ impl Checker {
             if self.is_deeply_nested_on_stack(target, &target_stack, 2) {
                 n.expanding_flags.set(n.expanding_flags.get() | ExpandingFlags::Target);
             }
+        }
+        if infer_walk_trace::min_steps().is_some() {
+            let depth = n.source_stack.borrow().len();
+            let both = n.expanding_flags.get() == ExpandingFlags::Both;
+            let name = |t: P<Type>| -> &'static str {
+                t.symbol().map(|s| s.name()).or_else(|| t.alias().and_then(|a| a.symbol()).map(|s| s.name())).unwrap_or("<anon>")
+            };
+            let pair = (name(source), name(target));
+            infer_walk_trace::with_top(|f| {
+                f.new_pairs += 1;
+                if both {
+                    f.both_expanding += 1;
+                }
+                f.max_stack = f.max_stack.max(depth);
+                f.by_depth[depth.min(15)] += 1;
+                *f.pairs.entry(pair).or_default() += 1;
+            });
         }
         if n.expanding_flags.get() == ExpandingFlags::Both {
             n.inference_priority.set(InferencePriority::CIRCULARITY);
@@ -1348,6 +1452,10 @@ impl Checker {
         let properties = self.get_properties_of_object_type(target);
         for &target_prop in properties {
             let source_prop = self.get_property_of_type(source, target_prop.name());
+            if source_prop.is_some() && infer_walk_trace::min_steps().is_some() {
+                let name = target_prop.name();
+                infer_walk_trace::with_top(|f| *f.props.entry(name).or_default() += 1);
+            }
             if let Some(source_prop) = source_prop {
                 let declarations = source_prop.declarations();
                 if !declarations.iter().any(|&d| self.is_skip_direct_inference_node(d)) {
@@ -1386,6 +1494,9 @@ impl Checker {
                 let source_index = (source_len + i).saturating_sub(target_len);
                 let base_signature = self.get_base_signature(source_signatures[source_index]);
                 let erased_signature = self.get_erased_signature(target_signature);
+                if infer_walk_trace::min_steps().is_some() {
+                    infer_walk_trace::with_top(|f| f.sig_pairs += 1);
+                }
                 self.infer_from_signature(n, base_signature, erased_signature);
             }
         }
