@@ -1395,6 +1395,7 @@ impl CheckerPoolImpl {
         };
         run_work_group(single, active.len(), |k| run(active[k]));
         if allow_steal && cost_cache {
+            // Relaxed: read by `write_cost_cache` after this pass's threads joined.
             state.check_seconds.store(
                 pass_start.elapsed().as_secs_f64().to_bits(),
                 std::sync::atomic::Ordering::Relaxed,
@@ -2161,6 +2162,7 @@ fn measured_steal_weights(program: &Program, checker_count: usize) -> Option<Vec
     let mode = cost_cache_mode();
     if !mode.steal && !mode.big_apart
         || mode.big_apart && mode.no_boost
+        // Relaxed: stored by the assignment earlier on this thread.
         || mode.guard && GUARD_CHOICE.load(std::sync::atomic::Ordering::Relaxed) == GUARD_PLAIN
     {
         return None;
@@ -2278,7 +2280,7 @@ pub(crate) fn write_cost_cache(program: &'static Program) {
     let (mut plain, mut cached, runs) = read_cost_cache_guard(path);
     let seconds = f64::from_bits(state.check_seconds.load(std::sync::atomic::Ordering::Relaxed));
     // An average over runs (each new run counts half), so that one slow run does not decide.
-    let update = |old: Option<f64>| Some(old.map_or(seconds, |old| (old + seconds) / 2.0));
+    let update = |old: Option<f64>| Some(old.map_or(seconds, |old| f64::midpoint(old, seconds)));
     match GUARD_CHOICE.load(std::sync::atomic::Ordering::Relaxed) {
         GUARD_CACHED => cached = update(cached),
         _ => plain = update(plain),
@@ -2562,6 +2564,7 @@ fn locality_associations_with(
         if !use_cache {
             measured = None;
         }
+        // Relaxed: read later in the same compilation, after the checker threads joined.
         GUARD_CHOICE.store(
             if use_cache { GUARD_CACHED } else { GUARD_PLAIN },
             std::sync::atomic::Ordering::Relaxed,
