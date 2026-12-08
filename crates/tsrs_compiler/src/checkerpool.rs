@@ -2082,6 +2082,8 @@ const COST_CACHE_MAGIC: &str = "# tsrs checker cost cache v2";
 //                 that no checker holds two while another holds none, and big files start first in their queue
 //   prevapart:    main's placement (previous checkers, then refine) with the big groups spread before the refine
 //   noboost:      bigapart without starting big files first
+//   boost:        with prevapart, big files start first in their queue (as bigapart does)
+//   smooth:       the cache keeps the mean of the cached and the measured cost of each file instead of the last
 //   guard:        alternate measurement: the cache file also keeps the last type-check wall time of a run placed
 //                 without the cache and of one placed with it; a run uses the cached placement until both are known,
 //                 then only while it measured at least GUARD_MARGIN faster
@@ -2095,6 +2097,8 @@ struct CostCacheMode {
     steal: bool,
     big_apart: bool,
     prev_apart: bool,
+    smooth: bool,
+    boost: bool,
     no_boost: bool,
     guard: bool,
     gate: Option<f64>,
@@ -2120,6 +2124,8 @@ fn cost_cache_mode() -> &'static CostCacheMode {
                 "steal" => mode.steal = true,
                 "bigapart" => mode.big_apart = true,
                 "prevapart" => mode.prev_apart = true,
+                "smooth" => mode.smooth = true,
+                "boost" => mode.boost = true,
                 "noboost" => mode.no_boost = true,
                 "guard" => mode.guard = true,
                 p => match p.strip_prefix("gate=").and_then(|v| v.parse::<f64>().ok()) {
@@ -2160,7 +2166,8 @@ fn read_cost_cache_guard(path: &str) -> (Option<f64>, Option<f64>, u64) {
 // Research: the measured costs stealing balances on (`CostCacheMode::steal`), or None.
 fn measured_steal_weights(program: &Program, checker_count: usize) -> Option<Vec<i64>> {
     let mode = cost_cache_mode();
-    if !mode.steal && !mode.big_apart
+    let boosts = mode.big_apart || mode.prev_apart && mode.boost;
+    if !mode.steal && !boosts
         || mode.big_apart && mode.no_boost
         // Relaxed: stored by the assignment earlier on this thread.
         || mode.guard && GUARD_CHOICE.load(std::sync::atomic::Ordering::Relaxed) == GUARD_PLAIN
@@ -2263,12 +2270,18 @@ pub(crate) fn write_cost_cache(program: &'static Program) {
             measured[i] = measured[i].max(0.0) + seconds;
         }
     }
+    // Research (`CostCacheMode::smooth`): each file's cost is the mean of this run's and the cached one.
+    let previous = cost_cache_mode().smooth.then(|| read_cost_cache(path).0);
     let mut entries: Vec<(&str, f64, usize)> = Vec::new();
     entries.extend(program.files.iter().enumerate().filter_map(|(i, file)| {
         let skipped = (file.is_declaration_file.get() || ast::is_json_source_file(*file))
             && program.skip_type_checking(*file, false);
         if measured[i] >= 0.0 && !skipped {
-            Some((file.path().as_str(), measured[i], state.owner_at(i)))
+            let seconds = match previous.as_ref().and_then(|p| p.get(file.path() as &str)) {
+                Some(old) => f64::midpoint(old.seconds, measured[i]),
+                None => measured[i],
+            };
+            Some((file.path().as_str(), seconds, state.owner_at(i)))
         } else {
             None
         }
