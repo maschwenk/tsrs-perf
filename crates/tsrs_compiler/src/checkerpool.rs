@@ -2083,6 +2083,7 @@ const COST_CACHE_MAGIC: &str = "# tsrs checker cost cache v2";
 //   prevapart:    main's placement (previous checkers, then refine) with the big groups spread before the refine
 //   noboost:      bigapart without starting big files first
 //   boost:        with prevapart, big files start first in their queue (as bigapart does)
+//   keepapart:    with prevapart, the refine never moves a big group to a checker that holds one
 //   smooth:       the cache keeps the mean of the cached and the measured cost of each file instead of the last
 //   guard:        alternate measurement: the cache file also keeps the last type-check wall time of a run placed
 //                 without the cache and of one placed with it; a run uses the cached placement until both are known,
@@ -2099,6 +2100,7 @@ struct CostCacheMode {
     prev_apart: bool,
     smooth: bool,
     boost: bool,
+    keep_apart: bool,
     no_boost: bool,
     guard: bool,
     gate: Option<f64>,
@@ -2126,6 +2128,7 @@ fn cost_cache_mode() -> &'static CostCacheMode {
                 "prevapart" => mode.prev_apart = true,
                 "smooth" => mode.smooth = true,
                 "boost" => mode.boost = true,
+                "keepapart" => mode.keep_apart = true,
                 "noboost" => mode.no_boost = true,
                 "guard" => mode.guard = true,
                 p => match p.strip_prefix("gate=").and_then(|v| v.parse::<f64>().ok()) {
@@ -2714,7 +2717,14 @@ fn locality_associations_with(
             if mode.prev_apart {
                 spread_big_groups(&mut result, &group_weights, checker_count);
             }
-            refine_group_associations(&mut result, &group_weights, &group_adjacency, checker_count);
+            let keep_apart = mode.prev_apart && mode.keep_apart;
+            refine_group_associations(
+                &mut result,
+                &group_weights,
+                &group_adjacency,
+                checker_count,
+                keep_apart,
+            );
             result
         }
     };
@@ -2870,10 +2880,19 @@ fn refine_group_associations(
     costs: &[i64],
     adjacency: &[Vec<usize>],
     checker_count: usize,
+    keep_apart: bool,
 ) {
     let mut loads = vec![0f64; checker_count];
     for (g, &c) in associations.iter().enumerate() {
         loads[c] += costs[g] as f64;
+    }
+    // Research (`CostCacheMode::keep_apart`): a big group never moves to a checker that holds one.
+    let big = costs.iter().sum::<i64>() / (checker_count as i64 * big_div());
+    let mut bigs_on = vec![0usize; checker_count];
+    for (g, &c) in associations.iter().enumerate() {
+        if costs[g] >= big {
+            bigs_on[c] += 1;
+        }
     }
     let mean = loads.iter().sum::<f64>() / checker_count as f64;
     let min_gain = mean * 0.0025;
@@ -2899,7 +2918,7 @@ fn refine_group_associations(
             }
             let cost = (*element) as f64;
             for dest in 0..checker_count {
-                if dest == heavy {
+                if dest == heavy || keep_apart && costs[g] >= big && bigs_on[dest] > 0 {
                     continue;
                 }
                 let mut new_max =
@@ -2926,6 +2945,10 @@ fn refine_group_associations(
         loads[heavy] -= costs[g] as f64;
         loads[dest] = (costs[g] as f64).mul_add(MOVE_COST_PREMIUM, loads[dest]);
         associations[g] = dest;
+        if costs[g] >= big {
+            bigs_on[heavy] -= 1;
+            bigs_on[dest] += 1;
+        }
     }
 }
 
