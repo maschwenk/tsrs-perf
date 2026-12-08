@@ -1434,6 +1434,64 @@ impl Checker {
         self.infer_type_arguments_worker(node, signature, args, check_mode, context)
     }
 
+    /// Research prototype (`TSRS_DEAD_RETURN_INFERENCE`, branch max/elysia-infer-trace; on by default only outside
+    /// Go-compatible history): true if inference from the contextual type to the return type of `signature` cannot
+    /// add a candidate, because the declared return type names none of the signature's type parameters. Only for a
+    /// declared, uninstantiated signature without a body (a declaration file, a function type, a method or call
+    /// signature), so the return type annotation can refer to nothing declared inside the signature besides its
+    /// type parameters. A `typeof` query or `this` type in the annotation counts as a mention. Skipping the walk
+    /// skips what it would have instantiated, so type ids, instantiation counts and any error those instantiations
+    /// report (TS2589) can change: never on under Go-compatible history unless forced.
+    fn return_type_mentions_no_type_parameter(&mut self, signature: P<Signature>) -> bool {
+        use std::sync::OnceLock;
+        static MODE: OnceLock<Option<bool>> = OnceLock::new();
+        let forced = *MODE.get_or_init(|| match std::env::var("TSRS_DEAD_RETURN_INFERENCE").as_deref() {
+            Ok("0" | "off") => Some(false),
+            Ok("1" | "on") => Some(true),
+            _ => None,
+        });
+        if !forced.unwrap_or_else(|| !tsrs_core::compat::go_compatible_history()) {
+            return false;
+        }
+        if signature.target().is_some() || signature.type_parameters().is_empty() {
+            return false;
+        }
+        let Some(declaration) = signature.declaration() else {
+            return false;
+        };
+        let bodiless = matches!(
+            declaration.kind(),
+            Kind::FunctionType
+                | Kind::ConstructorType
+                | Kind::CallSignature
+                | Kind::ConstructSignature
+                | Kind::MethodSignature
+        ) || ast::get_source_file_of_node(declaration).is_some_and(|f| f.is_declaration_file());
+        if !bodiless {
+            return false;
+        }
+        let Some(return_type) = declaration.type_node() else {
+            return false;
+        };
+        let names: Vec<&'static str> = signature
+            .type_parameters()
+            .iter()
+            .filter_map(|p| p.symbol().map(|s| s.name()))
+            .collect();
+        if names.len() != signature.type_parameters().len() {
+            return false;
+        }
+        fn mentions(node: P<Node>, names: &[&'static str]) -> bool {
+            match node.kind() {
+                Kind::Identifier if names.contains(&node.text()) => return true,
+                Kind::TypeQuery | Kind::ThisType | Kind::JSDocTypeExpression => return true,
+                _ => {}
+            }
+            node.for_each_child(&mut |child| mentions(child, names))
+        }
+        !mentions(return_type, &names)
+    }
+
     fn infer_type_arguments_worker(
         &mut self,
         node: P<Node>,
@@ -1467,7 +1525,9 @@ impl Checker {
                     census.infer_args.push(contextual_type.id.0 | 0x8000_0000);
                 }
                 let inference_target_type = self.get_return_type_of_signature(signature);
-                if self.could_contain_type_variables(inference_target_type) {
+                if self.could_contain_type_variables(inference_target_type)
+                    && !self.return_type_mentions_no_type_parameter(signature)
+                {
                     let outer_context = self.get_inference_context(node);
                     let is_from_binding_pattern = !skip_binding_patterns
                         && self.get_contextual_type(node, ContextFlags::SkipBindingPatterns)
