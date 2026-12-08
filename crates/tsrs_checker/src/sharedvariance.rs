@@ -45,6 +45,13 @@ fn stats_on() -> bool {
     flag("TSRS_SHARED_VARIANCE_STATS", &STATS)
 }
 
+/// `TSRS_SHARED_VARIANCE_NOWAIT=1`: a checker that finds the declaration being measured by another measures it
+/// itself instead of waiting (first publisher wins).
+fn no_wait() -> bool {
+    static NOWAIT: OnceLock<bool> = OnceLock::new();
+    flag("TSRS_SHARED_VARIANCE_NOWAIT", &NOWAIT)
+}
+
 fn log_on() -> bool {
     static LOG: OnceLock<bool> = OnceLock::new();
     flag("TSRS_SHARED_VARIANCE_LOG", &LOG)
@@ -164,7 +171,7 @@ impl Checker {
                     return SharedVariance::Found(v.clone());
                 }
                 Some(Slot::Measuring) => {
-                    if mode == SharedVarianceMode::Shadow {
+                    if mode == SharedVarianceMode::Shadow || no_wait() {
                         return SharedVariance::Measure;
                     }
                     if !waited {
