@@ -2079,6 +2079,8 @@ const COST_CACHE_MAGIC: &str = "# tsrs checker cost cache v2";
 //   bigapart:     the groups and placement of a run without the cache, then only the big groups (measured cost at
 //                 least 1/BIG_DIV of an average checker's load; `TSRS_COST_CACHE_BIG_DIV`, default 4) are spread so
 //                 that no checker holds two while another holds none, and big files start first in their queue
+//   prevapart:    main's placement (previous checkers, then refine) with the big groups spread before the refine
+//   noboost:      bigapart without starting big files first
 //   guard:        alternate measurement: the cache file also keeps the last type-check wall time of a run placed
 //                 without the cache and of one placed with it; a run uses the cached placement until both are known,
 //                 then only while it measured at least GUARD_MARGIN faster
@@ -2091,6 +2093,8 @@ struct CostCacheMode {
     static_groups: bool,
     steal: bool,
     big_apart: bool,
+    prev_apart: bool,
+    no_boost: bool,
     guard: bool,
     gate: Option<f64>,
 }
@@ -2114,6 +2118,8 @@ fn cost_cache_mode() -> &'static CostCacheMode {
                 "staticgroups" => mode.static_groups = true,
                 "steal" => mode.steal = true,
                 "bigapart" => mode.big_apart = true,
+                "prevapart" => mode.prev_apart = true,
+                "noboost" => mode.no_boost = true,
                 "guard" => mode.guard = true,
                 p => match p.strip_prefix("gate=").and_then(|v| v.parse::<f64>().ok()) {
                     Some(v) => mode.gate = Some(v),
@@ -2132,10 +2138,13 @@ static GUARD_CHOICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::
 // The cached placement must beat the plain one by this fraction of its check time to be kept.
 const GUARD_MARGIN: f64 = 0.03;
 
-// The `plain=` and `cached=` check seconds of the cache file's header.
-fn read_cost_cache_guard(path: &str) -> (Option<f64>, Option<f64>) {
+// Every GUARD_PROBE_EVERY-th run uses the other placement, so that its measurement stays current.
+const GUARD_PROBE_EVERY: u64 = 8;
+
+// The `plain=` and `cached=` check seconds and the `runs=` count of the cache file's header.
+fn read_cost_cache_guard(path: &str) -> (Option<f64>, Option<f64>, u64) {
     let Ok(text) = tsrs_core::utf8::read_to_string(path) else {
-        return (None, None);
+        return (None, None, 0);
     };
     let header = text.lines().next().unwrap_or("");
     let field = |name: &str| {
@@ -2144,13 +2153,14 @@ fn read_cost_cache_guard(path: &str) -> (Option<f64>, Option<f64>) {
             .find_map(|part| part.strip_prefix(name))
             .and_then(|v| v.parse::<f64>().ok())
     };
-    (field("plain="), field("cached="))
+    (field("plain="), field("cached="), field("runs=").map_or(0, |r| r as u64))
 }
 
 // Research: the measured costs stealing balances on (`CostCacheMode::steal`), or None.
 fn measured_steal_weights(program: &Program, checker_count: usize) -> Option<Vec<i64>> {
     let mode = cost_cache_mode();
     if !mode.steal && !mode.big_apart
+        || mode.big_apart && mode.no_boost
         || mode.guard && GUARD_CHOICE.load(std::sync::atomic::Ordering::Relaxed) == GUARD_PLAIN
     {
         return None;
@@ -2265,13 +2275,15 @@ pub(crate) fn write_cost_cache(program: &'static Program) {
     let mut out = String::with_capacity(entries.len() * 100);
     // Research (`CostCacheMode::guard`): the last measured type-check wall of each placement kind, this run's replacing
     // the one for the placement it used.
-    let (mut plain, mut cached) = read_cost_cache_guard(path);
+    let (mut plain, mut cached, runs) = read_cost_cache_guard(path);
     let seconds = f64::from_bits(state.check_seconds.load(std::sync::atomic::Ordering::Relaxed));
+    // An average over runs (each new run counts half), so that one slow run does not decide.
+    let update = |old: Option<f64>| Some(old.map_or(seconds, |old| (old + seconds) / 2.0));
     match GUARD_CHOICE.load(std::sync::atomic::Ordering::Relaxed) {
-        GUARD_CACHED => cached = Some(seconds),
-        _ => plain = Some(seconds),
+        GUARD_CACHED => cached = update(cached),
+        _ => plain = update(plain),
     }
-    let _ = write!(out, "{COST_CACHE_MAGIC} checkers={}", state.checkers.len());
+    let _ = write!(out, "{COST_CACHE_MAGIC} checkers={} runs={}", state.checkers.len(), runs + 1);
     if let Some(p) = plain {
         let _ = write!(out, " plain={p:.6}");
     }
@@ -2540,9 +2552,12 @@ fn locality_associations_with(
     if mode.guard {
         let use_cache = measured.is_some()
             && match read_cost_cache_guard(checker_cost_cache_path().unwrap_or("")) {
-                (_, None) => true,
-                (None, Some(_)) => false,
-                (Some(plain), Some(cached)) => cached < plain * (1.0 - GUARD_MARGIN),
+                (_, None, _) => true,
+                (None, Some(_), _) => false,
+                (Some(plain), Some(cached), runs) => {
+                    (cached < plain * (1.0 - GUARD_MARGIN))
+                        != (runs % GUARD_PROBE_EVERY == GUARD_PROBE_EVERY - 1)
+                }
             };
         if !use_cache {
             measured = None;
@@ -2635,36 +2650,7 @@ fn locality_associations_with(
                 static_group_weights[group_of_file[i]] += weights[i];
             }
             let mut placed = fennel(&static_group_weights);
-            let total: i64 = group_weights.iter().sum();
-            let big = total / (checker_count as i64 * big_div());
-            let mut bigs: Vec<usize> =
-                (0..group_weights.len()).filter(|&g| group_weights[g] >= big).collect();
-            bigs.sort_by(|&a, &b| group_weights[b].cmp(&group_weights[a]).then(a.cmp(&b)));
-            let mut loads = vec![0i64; checker_count];
-            for (g, &c) in placed.iter().enumerate() {
-                if group_weights[g] < big {
-                    loads[c] += group_weights[g];
-                }
-            }
-            let mut big_loads = vec![0i64; checker_count];
-            let mut moved = 0;
-            for &g in &bigs {
-                let mut c = placed[g];
-                if big_loads[c] > 0 {
-                    let best =
-                        (0..checker_count).min_by_key(|&d| (big_loads[d], loads[d], d)).unwrap();
-                    if big_loads[best] < big_loads[c] {
-                        c = best;
-                        moved += 1;
-                    }
-                }
-                placed[g] = c;
-                big_loads[c] += group_weights[g];
-                loads[c] += group_weights[g];
-            }
-            if std::env::var("TSRS_COST_CACHE_LOG").is_ok() {
-                eprintln!("tsrs: cost cache bigapart: {} big groups, {moved} moved", bigs.len());
-            }
+            spread_big_groups(&mut placed, &group_weights, checker_count);
             placed
         }
         Some(measured) => {
@@ -2708,6 +2694,9 @@ fn locality_associations_with(
                 let c = (0..checker_count).min_by_key(|&c| (loads[c], c)).unwrap();
                 result[g] = c;
                 loads[c] += group_weights[g];
+            }
+            if mode.prev_apart {
+                spread_big_groups(&mut result, &group_weights, checker_count);
             }
             refine_group_associations(&mut result, &group_weights, &group_adjacency, checker_count);
             result
@@ -2765,6 +2754,41 @@ fn locality_associations_with(
     }
     let deep = deep_files(&import_targets, &weights, &associations);
     (associations, deep)
+}
+
+// Research (`CostCacheMode::big_apart`, `prev_apart`): spreads the big groups (measured cost at least 1/BIG_DIV of an
+// average checker's load), largest first: a big group stays unless its checker already holds a big group; otherwise it
+// goes to the checker with the least big load, then the least measured load. Small groups stay.
+fn spread_big_groups(placed: &mut [usize], group_weights: &[i64], checker_count: usize) {
+    let total: i64 = group_weights.iter().sum();
+    let big = total / (checker_count as i64 * big_div());
+    let mut bigs: Vec<usize> =
+        (0..group_weights.len()).filter(|&g| group_weights[g] >= big).collect();
+    bigs.sort_by(|&a, &b| group_weights[b].cmp(&group_weights[a]).then(a.cmp(&b)));
+    let mut loads = vec![0i64; checker_count];
+    for (g, &c) in placed.iter().enumerate() {
+        if group_weights[g] < big {
+            loads[c] += group_weights[g];
+        }
+    }
+    let mut big_loads = vec![0i64; checker_count];
+    let mut moved = 0;
+    for &g in &bigs {
+        let mut c = placed[g];
+        if big_loads[c] > 0 {
+            let best = (0..checker_count).min_by_key(|&d| (big_loads[d], loads[d], d)).unwrap();
+            if big_loads[best] < big_loads[c] {
+                c = best;
+                moved += 1;
+            }
+        }
+        placed[g] = c;
+        big_loads[c] += group_weights[g];
+        loads[c] += group_weights[g];
+    }
+    if std::env::var("TSRS_COST_CACHE_LOG").is_ok() {
+        eprintln!("tsrs: cost cache spread: {} big groups, {moved} moved", bigs.len());
+    }
 }
 
 struct MeasuredCosts {
