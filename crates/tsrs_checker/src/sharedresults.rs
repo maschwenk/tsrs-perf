@@ -11,9 +11,11 @@
 //!
 //! - **Publish.** A checker that computes such a type wraps the computation in a transparent flow memo frame
 //!   (flowmemo.rs). If the frame saw no transient state older than itself (an in-progress or circular resolution, a
-//!   resolving signature, a loop label, a `flowTypeCache` entry), and the computation added no diagnostic, met no
-//!   circularity and reported no TS2590, the result is a function of the program, not of this checker's history. It
-//!   is described in post order (`Desc`) and put in a process-wide store keyed by the program and the declaration.
+//!   loop label, a `flowTypeCache` entry), and the computation added no diagnostic, met no circularity and reported no
+//!   TS2590, the result is a function of the program, not of this checker's history. It is described in post order
+//!   (`Desc`) and put in a process-wide store keyed by the program and the declaration. A computation that re-entered
+//!   an outer call still being resolved (a resolving signature, a non-final contextual type) publishes too: such a
+//!   result can depend on where that checker was, an order dependence `--fast` accepts.
 //! - **Import.** A checker about to compute the type of a declaration that is in the store, and not in progress on its
 //!   own resolution stack, builds the type from the description with its own constructors instead: declared types of
 //!   the anchoring declarations, `createTypeReference`, literal types and `getUnionType`, all of which intern. It
@@ -87,14 +89,10 @@ impl Drop for Guard {
 }
 
 /// A checker's bookkeeping for the store, behind one pointer so that the checker grows by little while the prototype is
-/// off. `events`, `reentry_min` and `loop_serial` are written at the flow memo's taint sites in every mode.
+/// off. `events` and `loop_serial` are written at the flow memo's taint sites in every mode.
 pub struct Track {
     /// Which flow memo taint sources fired (bits below).
     pub(crate) events: u8,
-    /// The call nodes whose signatures are being resolved, innermost last (sharing on or in shadow mode).
-    pub(crate) resolving_calls: Vec<P<Node>>,
-    /// The lowest `resolving_calls` index re-entered (`usize::MAX`: none).
-    pub(crate) reentry_min: usize,
     /// The oldest flow loop stack serial whose in-process types were read (`u32::MAX`: none).
     pub(crate) loop_serial: u32,
     /// Keeps this checker's program the store's while the checker lives; held for its drop.
@@ -105,8 +103,6 @@ impl Track {
     fn boxed(guard: Option<Guard>) -> Box<Self> {
         Box::new(Self {
             events: 0,
-            resolving_calls: Vec::new(),
-            reentry_min: usize::MAX,
             loop_serial: u32::MAX,
             _guard: guard,
         })
@@ -254,9 +250,7 @@ pub struct Pending {
     found: Option<Entry>,
     before: Effects,
     events_before: u8,
-    reentry_before: usize,
     loop_before: u32,
-    calls_before: usize,
     inline_before: u32,
     serial_before: u32,
     frame: crate::flowmemo::FlowFrame,
@@ -352,9 +346,7 @@ impl Checker {
         }
         let before = self.shared_results_effects();
         let events_before = std::mem::take(&mut self.shared_track.events);
-        let reentry_before = std::mem::replace(&mut self.shared_track.reentry_min, usize::MAX);
         let loop_before = std::mem::replace(&mut self.shared_track.loop_serial, u32::MAX);
-        let calls_before = self.shared_track.resolving_calls.len();
         let inline_before = self.inline_level;
         let serial_before = self.flow_memo.source_now();
         let frame = self.flow_frame_begin();
@@ -364,9 +356,7 @@ impl Checker {
             found,
             before,
             events_before,
-            reentry_before,
             loop_before,
-            calls_before,
             inline_before,
             serial_before,
             frame,
@@ -383,9 +373,7 @@ impl Checker {
             found,
             before,
             events_before,
-            reentry_before,
             loop_before,
-            calls_before,
             inline_before,
             serial_before,
             frame,
@@ -396,15 +384,11 @@ impl Checker {
         let track = &mut *self.shared_track;
         let events = track.events;
         track.events |= events_before;
-        let reentry = track.reentry_min;
-        track.reentry_min = reentry_before.min(reentry);
         let loop_serial = track.loop_serial;
         track.loop_serial = loop_before.min(loop_serial);
         // The flow memo's transient taint is stricter than this needs: it also counts state that began inside this
         // computation. Only what began before it makes the result depend on this checker's history.
-        let unclean = if reentry < calls_before {
-            Some("not clean: re-entered an outer call")
-        } else if loop_serial < serial_before {
+        let unclean = if loop_serial < serial_before {
             Some("not clean: outer flow loop")
         } else if events & HISTORY_FLOW_LIMITS != 0
             && (inline_before > 0 || events & HISTORY_FLOW_DEPTH != 0)
@@ -475,29 +459,6 @@ impl Checker {
                     outcome
                 );
             }
-        }
-    }
-
-    /// `getResolvedSignature` starts resolving `node` (sharing on or in shadow mode).
-    #[inline(never)]
-    pub(crate) fn shared_results_call_enter(&mut self, node: P<Node>) {
-        self.shared_track.resolving_calls.push(node);
-    }
-
-    #[inline(never)]
-    pub(crate) fn shared_results_call_exit(&mut self) {
-        self.shared_track.resolving_calls.pop();
-    }
-
-    /// A call whose signature is being resolved was asked for again (`getResolvedSignature`,
-    /// `getContextualTypeForArgumentAtIndex`): remember how far out it is.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn note_call_reentry(&mut self, node: P<Node>) {
-        if self.shared_results != SharedResultsMode::Off {
-            let track = &mut *self.shared_track;
-            let at = track.resolving_calls.iter().rposition(|&n| n == node).unwrap_or(0);
-            track.reentry_min = track.reentry_min.min(at);
         }
     }
 
