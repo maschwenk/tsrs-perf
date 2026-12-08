@@ -143,6 +143,7 @@ pub(crate) mod flow;
 mod infermemo;
 mod relater_2;
 mod sharedresults;
+mod sharedvariance;
 mod unioncache;
 mod uniontrace;
 pub(crate) use flow::*;

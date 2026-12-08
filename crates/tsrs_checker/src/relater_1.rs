@@ -2901,6 +2901,23 @@ impl Checker {
         };
         if links.variances.get().is_none() {
             let stack_index = self.get_variance_stack_index(symbol);
+            // Research prototype (sharedvariance.rs): variances another checker of this program measured.
+            let mut shared = None;
+            if stack_index.is_none()
+                && self.variance_stack.is_empty()
+                && self.shared_track.variance_depth == 0
+            {
+                let mode = self.shared_variance_mode();
+                if mode != crate::sharedvariance::SharedVarianceMode::Off {
+                    let lookup = self.shared_variance_lookup(symbol, type_parameters.len(), mode);
+                    if let crate::sharedvariance::SharedVariance::Found(v) = lookup {
+                        links.variances.set(Some(alloc_vec(v.into_vec())));
+                        return links.variances.get().unwrap();
+                    }
+                    shared = Some((lookup, self.flow_frame_begin(), self.diagnostic_adds));
+                    self.shared_track.variance_depth += 1;
+                }
+            }
             if stack_index.is_none() {
                 let save_resolution_start = self.resolution_start;
                 if self.variance_stack.is_empty() {
@@ -2981,6 +2998,22 @@ impl Checker {
                 self.variance_stack.pop();
                 if self.variance_stack.is_empty() {
                     self.resolution_start = save_resolution_start;
+                }
+                if let Some((lookup, frame, diagnostic_adds)) = shared {
+                    self.shared_track.variance_depth -= 1;
+                    let (taint, _, _) = self.flow_memo.end_transparent(frame);
+                    let measured = links.variances.get().unwrap();
+                    match lookup {
+                        crate::sharedvariance::SharedVariance::Claimed(claim) => {
+                            if taint.is_pure() && diagnostic_adds == self.diagnostic_adds {
+                                claim.publish(measured);
+                            }
+                        }
+                        crate::sharedvariance::SharedVariance::Compare(v) => {
+                            self.shared_variance_compare(symbol, &v, measured);
+                        }
+                        _ => {}
+                    }
                 }
             } else if let Some(stack_index) = stack_index {
                 // We've detected a circularity. Since we may compute different variances depending on where

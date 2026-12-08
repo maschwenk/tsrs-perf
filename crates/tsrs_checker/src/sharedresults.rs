@@ -97,6 +97,9 @@ pub struct Track {
     pub(crate) reentry_min: usize,
     /// The oldest flow loop stack serial whose in-process types were read (`u32::MAX`: none).
     pub(crate) loop_serial: u32,
+    /// Research prototype (sharedvariance.rs): variance measurements in progress that this checker claimed or
+    /// compares; a nested measurement inside one neither waits for the table nor publishes.
+    pub(crate) variance_depth: u32,
     /// Keeps this checker's program the store's while the checker lives; held for its drop.
     _guard: Option<Guard>,
 }
@@ -108,6 +111,7 @@ impl Track {
             resolving_calls: Vec::new(),
             reentry_min: usize::MAX,
             loop_serial: u32::MAX,
+            variance_depth: 0,
             _guard: guard,
         })
     }
@@ -132,6 +136,7 @@ pub fn join(program: &'static dyn Program) -> (SharedResultsMode, Box<Track>) {
         for shard in &store().shards {
             shard.lock().unwrap().clear();
         }
+        crate::sharedvariance::clear();
         active.0 = addr;
     } else if active.0 != addr {
         return (SharedResultsMode::Off, Track::boxed(None));
@@ -146,6 +151,25 @@ fn log_on() -> bool {
         std::env::var("TSRS_SHARED_RESULTS_LOG").is_ok_and(|v| !v.is_empty() && v != "0")
     })
 }
+
+/// Research prototype: `TSRS_SHARED_RESULTS_REENTRY=1` publishes results computed while an outer call's resolution
+/// was re-entered (normally "not clean").
+fn reentry_allowed() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("TSRS_SHARED_RESULTS_REENTRY").is_ok_and(|v| !v.is_empty() && v != "0")
+    })
+}
+
+/// Research prototype: `TSRS_SHARED_RESULTS_SHADOW_COUNT=1` makes shadow mode count differences instead of panicking.
+fn shadow_count() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("TSRS_SHARED_RESULTS_SHADOW_COUNT").is_ok_and(|v| !v.is_empty() && v != "0")
+    })
+}
+
+static SHADOW_DIFF: AtomicU64 = AtomicU64::new(0);
 
 fn stats_on() -> bool {
     static STATS: OnceLock<bool> = OnceLock::new();
@@ -402,7 +426,7 @@ impl Checker {
         track.loop_serial = loop_before.min(loop_serial);
         // The flow memo's transient taint is stricter than this needs: it also counts state that began inside this
         // computation. Only what began before it makes the result depend on this checker's history.
-        let unclean = if reentry < calls_before {
+        let unclean = if reentry < calls_before && !reentry_allowed() {
             Some("not clean: re-entered an outer call")
         } else if loop_serial < serial_before {
             Some("not clean: outer flow loop")
@@ -427,6 +451,20 @@ impl Checker {
         {
             match self.shared_results_build(desc) {
                 Some(built) if built == t => count(&SHADOW_SAME),
+                built if shadow_count() => {
+                    count(&SHADOW_DIFF);
+                    if log_on() {
+                        let local = self.type_to_string_exported(t);
+                        let other = built.map_or_else(
+                            || "(not buildable)".to_string(),
+                            |b| self.type_to_string_exported(b),
+                        );
+                        eprintln!(
+                            "tsrs: shared results: shadow difference {}: local `{local}`, shared `{other}`, clean here: {clean}",
+                            symbol.name()
+                        );
+                    }
+                }
                 built => {
                     let name = symbol.name();
                     let file = ast::get_source_file_of_node(declaration)
@@ -718,19 +756,21 @@ impl Checker {
 
     /// Prints the process totals when `TSRS_SHARED_RESULTS_STATS` is set (call at exit).
     pub fn shared_results_finish() {
+        Self::shared_variance_finish();
         if !stats_on() {
             return;
         }
         // Relaxed: read at exit, after the checker threads that counted were joined.
         let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
         eprintln!(
-            "tsrs: shared results: {} imported, {} published, {} not clean, {} not describable, {} builds failed, {} shadow checks equal",
+            "tsrs: shared results: {} imported, {} published, {} not clean, {} not describable, {} builds failed, {} shadow checks equal, {} shadow differences",
             g(&IMPORTED),
             g(&PUBLISHED),
             g(&NOT_CLEAN),
             g(&NOT_DESCRIBABLE),
             g(&BUILD_FAILED),
-            g(&SHADOW_SAME)
+            g(&SHADOW_SAME),
+            g(&SHADOW_DIFF)
         );
     }
 }
