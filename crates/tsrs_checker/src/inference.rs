@@ -620,12 +620,20 @@ impl Checker {
         target: P<Type>,
         mut action: impl FnMut(&mut Checker, P<InferenceState>, P<Type>, P<Type>),
     ) {
-        let key = InferenceKey {
-            source: source.id,
-            target: target.id,
-            priority: n.priority.get(),
-            contravariant: n.contravariant.get(),
-            bivariant: n.bivariant.get(),
+        // Research switch (TSRS_INFER_KEY_PAIR_ONLY=1, branch max/elysia-infer-trace): key `visited` by the type pair
+        // alone, as bun's checker does, to measure how many repeat walks the priority and variance bits cause.
+        static PAIR_ONLY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let pair_only = *PAIR_ONLY.get_or_init(|| std::env::var("TSRS_INFER_KEY_PAIR_ONLY").is_ok_and(|v| v == "1"));
+        let key = if pair_only {
+            InferenceKey { source: source.id, target: target.id, ..InferenceKey::default() }
+        } else {
+            InferenceKey {
+                source: source.id,
+                target: target.id,
+                priority: n.priority.get(),
+                contravariant: n.contravariant.get(),
+                bivariant: n.bivariant.get(),
+            }
         };
         // End the map borrow before the action can recursively visit this inference state.
         let status = {
