@@ -1,5 +1,7 @@
 use std::fmt::Display;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
+
+use arc_swap::{ArcSwap, ArcSwapOption};
 
 use tsrs_ast::{SourceFile, SourceFileParseOptions};
 use tsrs_compiler::CompilerHost;
@@ -40,13 +42,15 @@ pub struct CompilerHostImpl {
     pub(crate) session_options: Arc<SessionOptions>,
 
     pub(crate) source_fs: Arc<SourceFS>,
-    config_file_registry: RwLock<Option<Arc<ConfigFileRegistry>>>,
+    config_file_registry: ArcSwapOption<ConfigFileRegistry>,
 
     // Go keeps `project *Project`, the project being updated, and reads its ID and (in ContentMapperProject) its
     // command line with typings files, which the project memoizes before its program is built.
-    project: RwLock<Option<(ID, Option<P<ParsedCommandLine>>)>>,
-    builder: RwLock<Option<HostBuilder>>,
-    logger: RwLock<LogTree>,
+    // `project`, `builder`, `logger` and `config_file_registry` are written only by `freeze`, after the program build
+    // that read them has joined (see `SourceFS`).
+    project: ArcSwapOption<(ID, Option<P<ParsedCommandLine>>)>,
+    builder: ArcSwapOption<HostBuilder>,
+    logger: ArcSwap<LogTree>,
     // Go: contentMapperProject + contentMapperOnce.
     content_mapper_project: OnceLock<Option<Arc<dyn contentmapper::Project>>>,
 }
@@ -67,18 +71,21 @@ pub fn new_compiler_host(
             Arc::<crate::snapshotfs::SnapshotFSBuilder>::clone(&builder.fs),
             Arc::clone(&builder.to_path),
         )),
-        config_file_registry: RwLock::new(None),
+        config_file_registry: ArcSwapOption::empty(),
 
-        project: RwLock::new(Some((project.id(), project.get_command_line_with_typings_files()))),
-        builder: RwLock::new(Some(HostBuilder {
+        project: ArcSwapOption::from_pointee((
+            project.id(),
+            project.get_command_line_with_typings_files(),
+        )),
+        builder: ArcSwapOption::from_pointee(HostBuilder {
             parse_cache: Arc::clone(&builder.parse_cache),
             content_mapped_parse_cache: Arc::clone(&builder.content_mapped_parse_cache),
             parse_cache_journal: Arc::clone(&builder.parse_cache_journal),
             config_file_registry_builder: Arc::clone(&builder.config_file_registry_builder),
             content_mapper_host: builder.content_mapper_host.clone(),
             ctx: builder.ctx.clone(),
-        })),
-        logger: RwLock::new(logger),
+        }),
+        logger: ArcSwap::from_pointee(logger),
         content_mapper_project: OnceLock::new(),
     })
 }
@@ -92,27 +99,26 @@ impl CompilerHostImpl {
         snapshot_fs: Arc<SnapshotFS>,
         config_file_registry: Arc<ConfigFileRegistry>,
     ) {
-        let mut builder = self.builder.write().unwrap();
-        assert!(!builder.is_none(), "freeze can only be called once");
+        assert!(self.builder.load().is_some(), "freeze can only be called once");
         self.source_fs.set_source(snapshot_fs);
         self.source_fs.disable_tracking();
-        *self.config_file_registry.write().unwrap() = Some(config_file_registry);
-        *builder = None;
-        *self.project.write().unwrap() = None;
-        *self.logger.write().unwrap() = LogTree::nil();
+        self.config_file_registry.store(Some(config_file_registry));
+        self.builder.store(None);
+        self.project.store(None);
+        self.logger.store(Arc::new(LogTree::nil()));
     }
 
     // compilerhost.go:69
     fn ensure_alive(&self) {
         assert!(
-            !(self.builder.read().unwrap().is_none() || self.project.read().unwrap().is_none()),
+            !(self.builder.load().is_none() || self.project.load().is_none()),
             "method must not be called after snapshot initialization"
         );
     }
 
     /// The builder's parse cache and the journal of the references its programs take.
     pub(crate) fn builder_parse_cache_journal(&self) -> (Arc<ParseCache>, Arc<ParseCacheJournal>) {
-        let builder = self.builder.read().unwrap();
+        let builder = self.builder.load();
         let builder =
             builder.as_ref().expect("method must not be called after snapshot initialization");
         (Arc::clone(&builder.parse_cache), Arc::clone(&builder.parse_cache_journal))
@@ -120,14 +126,14 @@ impl CompilerHostImpl {
 
     /// The builder's content-mapped parse cache (Go `c.builder.contentMappedParseCache`).
     pub(crate) fn builder_content_mapped_parse_cache(&self) -> Arc<ContentMappedParseCache> {
-        let builder = self.builder.read().unwrap();
+        let builder = self.builder.load();
         let builder =
             builder.as_ref().expect("method must not be called after snapshot initialization");
         Arc::clone(&builder.content_mapped_parse_cache)
     }
 
     pub(crate) fn builder_ctx(&self) -> Context {
-        self.builder.read().unwrap().as_ref().map_or_default(|b| b.ctx.clone())
+        self.builder.load().as_ref().map_or_default(|b| b.ctx.clone())
     }
 }
 
@@ -156,14 +162,14 @@ impl CompilerHost for CompilerHostImpl {
         // Config files outlive the program that asks for them (the registry keeps them): never in the program's
         // memory region.
         let _arena = tsrs_core::arena::enter_thread_arena();
-        let builder = self.builder.read().unwrap();
+        let builder = self.builder.load();
         match builder.as_ref() {
-            None => self.config_file_registry.read().unwrap().as_ref().unwrap().get_config(&path),
+            None => self.config_file_registry.load().as_ref().unwrap().get_config(&path),
             Some(builder) => {
                 // acquireConfigForProject will bypass sourceFS, so track the file here.
                 self.source_fs.track(file_name);
-                let project = self.project.read().unwrap().as_ref().unwrap().0.clone();
-                let logger = self.logger.read().unwrap().clone();
+                let project = self.project.load().as_ref().unwrap().0.clone();
+                let logger = LogTree::clone(&self.logger.load());
                 builder
                     .config_file_registry_builder
                     .acquire_config_for_project(file_name, &path, &project, &logger)
@@ -178,8 +184,11 @@ impl CompilerHost for CompilerHostImpl {
         self.ensure_alive();
         let fh = self.source_fs.get_file_by_path(&opts.file_name, &opts.path)?;
         let key = new_parse_cache_key(opts, fh.hash(), fh.kind());
-        let (cache, journal) = self.builder_parse_cache_journal();
-        Some(journal.acquire(&cache, key, fh))
+        // Borrowed, not cloned: every program of a snapshot build shares these two `Arc`s.
+        let builder = self.builder.load();
+        let builder =
+            builder.as_ref().expect("method must not be called after snapshot initialization");
+        Some(builder.parse_cache_journal.acquire(&builder.parse_cache, key, fh))
     }
 
     // compilerhost.go:113
@@ -246,12 +255,12 @@ impl CompilerHost for CompilerHostImpl {
     fn content_mapper_project(&self) -> Option<Arc<dyn contentmapper::Project>> {
         self.content_mapper_project
             .get_or_init(|| {
-                let builder = self.builder.read().unwrap();
+                let builder = self.builder.load();
                 let content_mapper_host = builder.as_ref()?.content_mapper_host.as_ref()?;
                 // References into the command line's own list (an arena object): the host keys the project by
                 // their addresses.
                 let command_line: &'static ParsedCommandLine =
-                    self.project.read().unwrap().as_ref()?.1?.get();
+                    self.project.load().as_ref()?.1?.get();
                 if command_line.content_mappers().is_empty() {
                     return None;
                 }
@@ -266,6 +275,6 @@ impl CompilerHost for CompilerHostImpl {
 
     // compilerhost.go:172
     fn trace(&self, msg: &'static Message, args: &[&dyn Display]) {
-        self.logger.read().unwrap().log(&msg.localize(args));
+        self.logger.load().log(&msg.localize(args));
     }
 }
