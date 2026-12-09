@@ -30,6 +30,7 @@ tsrs_contentmapper.workspace = true
 tsrs_lsproto.workspace = true
 tsrs_ls.workspace = true
 tsrs_projectutil.workspace = true
+arc-swap.workspace = true
 rustc-hash.workspace = true
 xxhash-rust.workspace = true
 
