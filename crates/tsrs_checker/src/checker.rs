@@ -1164,6 +1164,8 @@ pub struct Checker {
     /// tsrs-only: a file whose statements this checker and others already checked in pieces
     /// (`check_source_file_piece`); the next `check_source_file` of it runs only the file-level steps.
     pub(crate) statements_checked_in_pieces: Option<P<SourceFile>>,
+    // The block split across checkers and the statements that stayed on this checker.
+    pub(crate) split_functions: Option<Box<(P<Node>, Vec<P<Node>>)>>,
     /// tsrs-only: the type parameter and property name of element `i` of every tuple target
     /// (`create_tuple_target_type`).
     pub(crate) tuple_elements: Vec<(P<Type>, &'static str)>,
@@ -1738,6 +1740,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         current_node: None,
         checking_file: None,
         statements_checked_in_pieces: None,
+        split_functions: None,
         tuple_elements: Vec::new(),
         deferred_type_argument_checks: FxHashMap::default(),
         variance_type_parameter: None,
@@ -2308,6 +2311,7 @@ impl Checker {
             current_node: None,
             checking_file: None,
             statements_checked_in_pieces: None,
+            split_functions: None,
             // The seed's history: its checks deferred to files it did not check run in the fork that checks them.
             deferred_type_argument_checks: base.deferred_type_argument_checks.clone(),
             variance_type_parameter: None,

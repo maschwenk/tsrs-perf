@@ -1,4 +1,4 @@
-// tsrs-only (notes/perf-next-heavy-files.md): checking one heavy declaration file on several checkers.
+// tsrs-only (notes/perf-next-heavy-files.md): checking one heavy file on several checkers.
 //
 // Stealing moves whole files, so with many checkers the type-check pass cannot end before its costliest file does. In
 // Next.js's `packages/next` that file is a checked declaration file: `@modelcontextprotocol/sdk`'s `types.d.ts`
@@ -16,16 +16,22 @@
 // per-file step, whose `check_source_file` does the file-level checks (grammar, deferred nodes, module exports) and
 // skips the statements. The file's checker for later passes stays the owner.
 //
-// Why the output is the same: a file's diagnostics are its checker's collection for the file, deduplicated and sorted
+// Declaration files: a file's diagnostics are its checker's collection for the file, deduplicated and sorted
 // (`DiagnosticsCollection`). Output already does not depend on which checker checks a file or in what order a checker
 // visits files (notes/perf-order-independence.md, the `random:<seed>` check): the diagnostics found for a node are a
 // function of the program, not of what the checker resolved before. A piece is the same thing at statement
-// granularity, a checker visiting some statements of a file without the others. Only declaration files are split:
+// granularity, a checker visiting some statements of a file without the others. This works for declaration files:
 // they have no function bodies, so no control flow, no unreachable-code or unused-identifier checks, and nothing
 // later passes need from the checker that checked them (they are not emitted, and have no declaration diagnostics).
 // Default library files are split only when they weigh most of a share (`LIB_MIN_SHARE_PERCENT`, `plan_splits`): at half a
 // share (webpack at 16 checkers) splitting lib.dom.d.ts cost 3-4% of wall time, at a whole share (webpack and
 // next-packages-next at 32) not splitting it made it the pass's tail.
+//
+// Source files: distribute only whole sibling functions within a large function body. The file's
+// checker still checks every statement outside those functions, including any statements between
+// them. A helper checks unused names inside its own functions and returns references to enclosing
+// names for the file's checker to combine before checking that scope. No types or checker links
+// move between checkers. The work is confined to a single no-emit check with no file reuse.
 //
 // `TSRS_SPLIT_FILES` (read once): unset = on in the stealing pass; `0`/`off`; a comma list of `shadow` (the pieces run
 // as usual, then the owner also checks the other checkers' pieces itself and reports the file as one checker finds
@@ -40,7 +46,9 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 
-use tsrs_ast::{Diagnostic, Kind, SourceFile, compare_diagnostics, equal_diagnostics};
+use tsrs_ast::{
+    Diagnostic, Kind, Node, SourceFile, Symbol, SymbolFlags, compare_diagnostics, equal_diagnostics,
+};
 use tsrs_core::P;
 
 use crate::checkerpool::{Checker, Context};
@@ -139,8 +147,51 @@ fn all_declarations(file: P<SourceFile>) -> bool {
 // fewer than two or a top-level statement is not a declaration (`all_declarations`).
 pub fn statement_pieces(file: P<SourceFile>, count: usize) -> Vec<Range<usize>> {
     let statements = file.statements.nodes();
+    if !all_declarations(file) {
+        return Vec::new();
+    }
+    pieces_by_length(statements, count)
+}
+
+// Search statement lists under namespaces and function declarations. For a split to repay
+// setting up the same external types on several checkers, the sibling functions must account
+// for most of the file. A smaller body cannot contain a group that qualifies.
+pub fn sibling_functions(file: P<SourceFile>, declaration_diagnostics: bool) -> Vec<P<Node>> {
+    let mut todo = vec![file.as_node()];
+    let mut best = Vec::new();
+    let mut min = u64::from(file.as_node().loc().len().unwrap_or(0)) / 2;
+    while let Some(block) = todo.pop() {
+        let mut functions = Vec::new();
+        let mut length = 0;
+        for &statement in block.statements() {
+            if matches!(statement.kind(), Kind::ModuleDeclaration | Kind::FunctionDeclaration)
+                && let Some(body) = statement.body()
+            {
+                if block.kind() == Kind::Block && statement.kind() == Kind::FunctionDeclaration {
+                    functions.push(statement);
+                    length += u64::from(statement.loc().len().unwrap_or(0));
+                }
+                if body.can_have_statements() && u64::from(body.loc().len().unwrap_or(0)) > min {
+                    todo.push(body);
+                }
+            }
+        }
+        // Even with --noEmit, declaration diagnostics can ask the file's checker to infer
+        // the enclosing function's return type. Keep those implementations together.
+        if functions.len() >= 16
+            && length > min
+            && (!declaration_diagnostics || block.parent().is_some_and(|f| f.type_node().is_some()))
+        {
+            best = functions;
+            min = length;
+        }
+    }
+    best
+}
+
+pub fn pieces_by_length(statements: &[P<Node>], count: usize) -> Vec<Range<usize>> {
     let count = count.min(statements.len());
-    if count < 2 || !all_declarations(file) {
+    if count < 2 {
         return Vec::new();
     }
     let lengths: Vec<u64> =
@@ -174,6 +225,7 @@ const DONE: u8 = 2;
 // One file checked in pieces during one pass.
 pub struct SplitFile {
     pub(crate) file: P<SourceFile>,
+    pub(crate) functions: Vec<P<Node>>,
     pieces: Vec<Range<usize>>,
     // Per piece: NOT_STARTED, RUNNING, DONE. Piece 0 is the owner's and never queued.
     states: Vec<AtomicU8>,
@@ -186,6 +238,7 @@ pub struct SplitFile {
 }
 
 struct PieceResult {
+    uses: Vec<(P<Symbol>, SymbolFlags)>,
     piece: usize,
     by_other: bool,
     diagnostics: Vec<P<Diagnostic>>,
@@ -197,6 +250,7 @@ impl SplitFile {
         let states = pieces.iter().map(|_| AtomicU8::new(NOT_STARTED)).collect();
         SplitFile {
             file,
+            functions: Vec::new(),
             pieces,
             states,
             results: Mutex::new(Vec::new()),
@@ -234,10 +288,19 @@ impl SplitFile {
     // A piece's queue item: runs the piece unless the owner already took it.
     pub(crate) fn run_queued_piece(&self, checker: &mut Checker, ctx: &Context, k: usize) {
         if self.claim(k) {
-            let (diagnostics, suggestions) =
-                checker.check_source_file_piece(ctx, self.file, self.pieces[k].clone());
-            self.finish(PieceResult { piece: k, by_other: true, diagnostics, suggestions });
+            self.finish(self.run_part(checker, ctx, k));
         }
+    }
+
+    fn run_part(&self, checker: &mut Checker, ctx: &Context, k: usize) -> PieceResult {
+        let range = self.pieces[k].clone();
+        let (diagnostics, suggestions, uses) = if self.functions.is_empty() {
+            let (d, s) = checker.check_source_file_piece(ctx, self.file, range);
+            (d, s, Vec::new())
+        } else {
+            checker.check_function_piece(ctx, self.file, &self.functions[range])
+        };
+        PieceResult { piece: k, by_other: true, diagnostics, suggestions, uses }
     }
 
     // The owner's step before the normal per-file callback: its own piece, the pieces nobody started, then (after the
@@ -248,14 +311,19 @@ impl SplitFile {
     // check again (Go's pool stops before the next file). It still claims the pieces nobody started and finishes them
     // empty, so that no one waits for them; the pool loop then stops before the file's callback.
     pub(crate) fn run_owner(&self, checker: &mut Checker, ctx: &Context) {
-        checker.check_source_file_piece(ctx, self.file, self.pieces[0].clone());
+        if self.functions.is_empty() {
+            checker.check_source_file_piece(ctx, self.file, self.pieces[0].clone());
+        } else {
+            checker.check_function_owner(ctx, self.file, &self.functions[self.pieces[0].end..]);
+        }
         for k in self.queued_pieces() {
             if self.claim(k) {
                 // On the owner's own checker: its diagnostics are in the collection already.
                 if !ctx.is_canceled() {
-                    checker.check_source_file_piece(ctx, self.file, self.pieces[k].clone());
+                    self.run_part(checker, ctx, k);
                 }
                 self.finish(PieceResult {
+                    uses: Vec::new(),
                     piece: k,
                     by_other: false,
                     diagnostics: Vec::new(),
@@ -272,7 +340,7 @@ impl SplitFile {
             let before: rustc_hash::FxHashSet<_> =
                 checker.file_diagnostics_so_far(self.file).into_iter().collect();
             for k in by_other {
-                checker.check_source_file_piece(ctx, self.file, self.pieces[k].clone());
+                self.run_part(checker, ctx, k);
             }
             *self.owner_found.lock().unwrap() = checker
                 .file_diagnostics_so_far(self.file)
@@ -281,6 +349,9 @@ impl SplitFile {
                 .collect();
             checker.add_piece_diagnostics(self.file, &[], &[]);
             return;
+        }
+        for result in results.iter() {
+            checker.add_piece_references(&result.uses);
         }
         let diagnostics: Vec<P<Diagnostic>> =
             results.iter().flat_map(|r| r.diagnostics.iter().copied()).collect();

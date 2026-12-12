@@ -44,7 +44,9 @@ fn split_check_cases_match_tsgo() {
     for case in &cases {
         let expected = std::fs::read_to_string(case.join("expected.txt")).unwrap();
         let _ = std::fs::remove_file(&stats);
-        for mode in ["0", "on", "force:2,shadow", "force:3,shadow", "force:5", "force:9,shadow"] {
+        for mode in
+            ["0", "on", "shadow", "force:2,shadow", "force:3,shadow", "force:5", "force:9,shadow"]
+        {
             assert_eq!(
                 run(case, mode, &stats),
                 expected,
@@ -59,6 +61,10 @@ fn split_check_cases_match_tsgo() {
                 "{}: a declaration file with executable statements was split: {split}",
                 case.display()
             );
+        } else if case.ends_with("sibling-functions") {
+            // Plain and shadow checks split the nested functions. The forced modes exercise
+            // declaration files only. A helper's deferred arrow can be the only use of a name.
+            assert_eq!(split.lines().count(), 2, "missing source split: {split:?}");
         } else {
             assert!(
                 split.lines().count() >= 4,

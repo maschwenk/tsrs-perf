@@ -1531,7 +1531,7 @@ impl SplitPlan {
     }
 }
 
-// Chooses the declaration files to check in pieces and queues each piece at another checker. A checked declaration
+// Chooses the files to check in pieces and queues each piece at another checker. A checked declaration
 // file that weighs at least `min_share_percent` of an average checker's share is cut into pieces of about 1/divisor of
 // a share (with `force:<k>`, every checked declaration file into k pieces); a file that would be one piece is not
 // split, nor is a file its checker has done work on (`touched`, pin_touched). Each queued piece goes to the active
@@ -1568,22 +1568,38 @@ fn plan_splits(
             } else {
                 config.min_share_percent
             };
-            if !file.is_declaration_file()
-                || w == 0
-                || (config.force.is_none() && w * 100 < share * min_share)
-                || touched(i)
-            {
+            if w == 0 || (config.force.is_none() && w * 100 < share * min_share) || touched(i) {
                 continue;
             }
             let count = config.force.unwrap_or(w.div_ceil(piece_size) as usize).min(active.len());
-            let pieces = splitcheck::statement_pieces(file, count);
+            let mut functions = Vec::new();
+            let pieces = if file.is_declaration_file() {
+                splitcheck::statement_pieces(file, count)
+            } else if program.split_functions
+                && max_memory() == 0
+                && !file.is_check_leaf()
+                && !ast::is_in_js_file(file.as_node())
+                && config.force.is_none()
+                && w >= share
+            {
+                functions =
+                    splitcheck::sibling_functions(file, program.options().get_emit_declarations());
+                // Checking bodies duplicates more work than checking declarations. Aim for half
+                // a checker's share of the work, not one eighth as for a declaration file.
+                let parts = (2 * w).div_ceil(share.max(1)) as usize;
+                splitcheck::pieces_by_length(&functions, parts.min(active.len()))
+            } else {
+                continue;
+            };
             if pieces.is_empty() {
                 continue;
             }
+            let statements =
+                if functions.is_empty() { file.statements.nodes() } else { &functions };
             let lengths: Vec<u64> = pieces
                 .iter()
                 .map(|r| {
-                    file.statements.nodes()[r.clone()]
+                    statements[r.clone()]
                         .iter()
                         .map(|s| u64::from(s.loc().len().unwrap_or(0).max(1)))
                         .sum()
@@ -1593,7 +1609,8 @@ fn plan_splits(
             let piece_weights: Vec<u64> =
                 lengths.iter().map(|&l| (w * l / length.max(1)).max(1)).collect();
             let s = plan.files.len();
-            let split_file = splitcheck::SplitFile::new(file, pieces, config.shadow);
+            let mut split_file = splitcheck::SplitFile::new(file, pieces, config.shadow);
+            split_file.functions = functions;
             plan.piece_items
                 .extend(split_file.queued_pieces().into_iter().map(|k| (s, k, piece_weights[k])));
             plan.owner_weights.push(piece_weights[0]);

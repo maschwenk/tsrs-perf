@@ -487,6 +487,10 @@ fn perform_compilation(
     let mut program_options = ProgramOptions::new(config, host);
     program_options.leaf_files = leaf_settings.mode;
     program_options.checker_recycling = leaf_freeing_allowed;
+    program_options.split_functions = testing.is_none()
+        && tsrs_core::fast::enabled()
+        && options.no_emit.is_true()
+        && !options.is_incremental();
 
     start_tracing_if_needed(sys, &config);
     let parse_start =

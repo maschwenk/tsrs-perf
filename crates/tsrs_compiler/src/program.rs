@@ -101,6 +101,9 @@ pub struct ProgramOptions {
     /// `stealing_enabled`). The test runner turns it off for the programs of a test with a check order; nothing else
     /// does.
     pub work_stealing: bool,
+    /// The one-shot CLI may distribute nested functions. Editor queries and later emits need
+    /// all the enclosing file's node links on one checker.
+    pub split_functions: bool,
     /// tsrs-only: a loader round whose files are known up front goes to a pool sized to them (`load_pool`) instead
     /// of the whole worker pool. The project system sets it: an API request or language server loads many programs
     /// one after another, most of a few hundred files, and waking every worker for each small round cost more than
@@ -130,6 +133,7 @@ impl ProgramOptions {
             min_parallel_round_files: 2,
             build_checkers: false,
             work_stealing: true,
+            split_functions: false,
             size_load_pool: false,
         }
     }
@@ -161,6 +165,7 @@ impl ProgramOptions {
             min_parallel_round_files: 2,
             build_checkers: false,
             work_stealing: true,
+            split_functions: false,
             size_load_pool: config.size_load_pool,
         }
     }
@@ -293,6 +298,7 @@ pub struct Program {
     pub(crate) build_checkers: bool,
     // tsrs-only: `ProgramOptions::work_stealing`.
     pub(crate) work_stealing: bool,
+    pub(crate) split_functions: bool,
     // tsrs-only: the file loader's synthetic imports of the files `reuse_program` replaced since the full build
     // (parented to the full build's versions), to the ones made for this program's versions
     // (`replace_synthetic_imports`).
@@ -638,6 +644,7 @@ pub fn new_program(ctx: &Context, opts: ProgramOptions) -> Result<&'static Progr
         checker_diagnostic_regions: opts.checker_diagnostic_regions,
         build_checkers: opts.build_checkers,
         work_stealing: opts.work_stealing,
+        split_functions: opts.split_functions,
         replaced_synthetic_imports: FxHashMap::default(),
         reused_from: 0,
         own_region: None,
@@ -923,6 +930,7 @@ impl Program {
             checker_diagnostic_regions: self.checker_diagnostic_regions,
             build_checkers: self.build_checkers,
             work_stealing: self.work_stealing,
+            split_functions: false,
             replaced_synthetic_imports: self.replaced_synthetic_imports.clone(),
             reused_from: std::ptr::from_ref(self) as usize,
             own_region,

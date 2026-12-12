@@ -183,24 +183,109 @@ impl Checker {
         range: std::ops::Range<usize>,
     ) -> (Vec<P<Diagnostic>>, Vec<P<Diagnostic>>) {
         debug_assert!(source_file.is_declaration_file());
+        let statements = &source_file.statements.nodes()[range.clone()];
+        self.check_piece_nodes(ctx, source_file, range, statements)
+    }
+
+    /// The file's checker walks the enclosing scope. As for declaration files, it must leave the
+    /// file open for deferred nodes from any pieces it later claims itself. Only the callback
+    /// checks unused names in the enclosing scope, once all the references are known.
+    pub fn check_function_owner(&mut self, ctx: &Context, file: P<SourceFile>, moved: &[P<Node>]) {
+        let block = moved[0].parent().unwrap();
+        // Subtract the exact sequence queued by the pool, leaving all interleaved statements
+        // in their original order. No second eligibility test can lose a declaration.
+        let mut moved = moved.iter().copied().peekable();
+        let kept =
+            block.statements().iter().copied().filter(|s| moved.next_if_eq(s).is_none()).collect();
+        assert!(moved.next().is_none());
+        self.split_functions = Some(Box::new((block, kept)));
+        let nodes = file.statements.nodes();
+        self.check_piece_nodes(ctx, file, 0..nodes.len(), nodes);
+        self.split_functions = None;
+    }
+
+    /// Check a group of whole function declarations. Only their references to names declared in
+    /// enclosing scopes can contribute to the enclosing scope's unused-name checks.
+    pub fn check_function_piece(
+        &mut self,
+        ctx: &Context,
+        file: P<SourceFile>,
+        statements: &[P<Node>],
+    ) -> (Vec<P<Diagnostic>>, Vec<P<Diagnostic>>, Vec<(P<Symbol>, SymbolFlags)>) {
+        let (diagnostics, suggestions) =
+            self.check_piece_nodes(ctx, file, 0..statements.len(), statements);
+        let mut uses = Vec::new();
+        if (self.compiler_options.no_unused_locals.is_true()
+            || self.compiler_options.no_unused_parameters.is_true())
+            && !self.was_canceled
+        {
+            // Names declared outside a function may be used only in the part this checker checked.
+            // Return the binder symbols visible from that scope and their meanings, never a checker type.
+            let mut ancestor = statements[0].parent();
+            while let Some(node) = ancestor {
+                if let Some(table) = node.locals() {
+                    for symbol in table.values() {
+                        let kinds = self.reference_kinds(symbol);
+                        if !kinds.is_empty() {
+                            uses.push((symbol, kinds));
+                        }
+                    }
+                }
+                ancestor = node.parent();
+            }
+        }
+        (diagnostics, suggestions, uses)
+    }
+
+    pub fn add_piece_references(&mut self, uses: &[(P<Symbol>, SymbolFlags)]) {
+        for &(symbol, kinds) in uses {
+            self.symbol_referenced(symbol, kinds);
+        }
+    }
+
+    fn check_piece_nodes(
+        &mut self,
+        ctx: &Context,
+        source_file: P<SourceFile>,
+        range: std::ops::Range<usize>,
+        statements: &[P<Node>],
+    ) -> (Vec<P<Diagnostic>>, Vec<P<Diagnostic>>) {
         self.check_not_canceled();
         let saved_checking_file = self.checking_file.replace(source_file);
         self.ctx = Some(ctx.clone());
-        let statements = &source_file.statements.nodes()[range.clone()];
         let span = statements
             .first()
             .zip(statements.last())
             .map(|(first, last)| TextRange::from_text_pos(first.pos(), last.end()));
         self.diagnostics.begin_file_piece(source_file, span);
         self.suggestion_diagnostics.begin_file_piece(source_file, span);
-        if !self.source_file_links.get(source_file).type_checked.get() {
+        let links = self.source_file_links.get(source_file);
+        if !links.type_checked.get() {
             if crate::uniontrace::enabled() {
                 crate::uniontrace::report_check_file(self, source_file, Some(&range));
             }
+            let functions = !source_file.is_declaration_file();
+            let local = functions && self.split_functions.is_none();
+            let before = if local { links.identifier_check_nodes.borrow().len() } else { 0 };
+            if functions {
+                self.run_deferred_type_argument_checks(source_file);
+                self.renamed_binding_elements_in_types = Vec::new();
+            }
             self.check_source_elements(statements);
             self.check_deferred_nodes(source_file);
+            if functions && !self.is_canceled() {
+                self.check_unused_renamed_binding_elements();
+            }
             self.produce_deferred_diagnostics();
             self.reported_unreachable_nodes.clear();
+            if local && !self.is_canceled() {
+                let nodes = links.identifier_check_nodes.borrow_mut().split_off(before);
+                if self.compiler_options.no_unused_locals.is_true()
+                    || self.compiler_options.no_unused_parameters.is_true()
+                {
+                    self.check_unused_identifiers(&nodes);
+                }
+            }
         }
         if self.is_canceled() {
             self.was_canceled = true;
@@ -2523,7 +2608,11 @@ impl Checker {
         }
         if ast::is_function_or_module_block(node) {
             let save_flow_analysis_disabled = self.flow_analysis_disabled;
-            self.check_source_elements(node.statements());
+            if let Some(part) = self.split_functions.take_if(|part| part.0 == node) {
+                self.check_source_elements(&part.1);
+            } else {
+                self.check_source_elements(node.statements());
+            }
             self.flow_analysis_disabled = save_flow_analysis_disabled;
         } else {
             self.check_source_elements(node.statements());
