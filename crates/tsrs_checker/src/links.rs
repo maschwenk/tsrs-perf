@@ -343,6 +343,27 @@ pub struct SymbolReferenceLinkStore {
 }
 
 impl SymbolReferenceLinkStore {
+    /// The symbol for a computed member is created by each checker independently. Project
+    /// its reads onto the binder symbols shared by all checkers, including both declarations
+    /// of a getter/setter pair. Do this only when handing off a piece, leaving the checker's
+    /// own reference table and the common path for recording reads unchanged.
+    pub(crate) fn for_piece(&self, late: &LinkStore<Symbol, LateBoundLinks>) -> Self {
+        let mut references = Self { slots: self.slots.clone() };
+        for index in 0..late.len {
+            if let Some(symbol) = late.at(index).late_symbol.get() {
+                let kinds = self.reference_kinds(symbol);
+                if !kinds.is_empty() {
+                    for declaration in symbol.declarations() {
+                        if let Some(original) = declaration.symbol() {
+                            references.add_reference_kinds(original, kinds);
+                        }
+                    }
+                }
+            }
+        }
+        references
+    }
+
     /// Shared graph: a copy (the slots are heap data of the frozen seed checker).
     #[must_use]
     pub(crate) fn fork(&'static self) -> Self {

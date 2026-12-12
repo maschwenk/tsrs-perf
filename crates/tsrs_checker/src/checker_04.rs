@@ -1300,6 +1300,9 @@ impl Checker {
                     }
                     let symbol = self.get_symbol_of_declaration(member).unwrap();
                     if !self.is_referenced(symbol)
+                        && !self.piece_references.iter().any(|piece| {
+                            !piece.reference_kinds(member.symbol().unwrap()).is_empty()
+                        })
                         && (has_modifier(member, ModifierFlags::Private)
                             || member.name().is_some_and(is_private_identifier))
                         && !member.flags().intersects(NodeFlags::Ambient)

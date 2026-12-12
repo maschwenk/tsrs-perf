@@ -224,9 +224,7 @@ impl Checker {
                 || self.compiler_options.no_unused_parameters.is_true()))
         .then(|| PieceReferences {
             scopes: self.source_file_links.get(file).identifier_check_nodes.take(),
-            references: SymbolReferenceLinkStore {
-                slots: self.symbol_reference_links.slots.clone(),
-            },
+            references: self.symbol_reference_links.for_piece(&self.late_bound_links),
         });
         (diagnostics, suggestions, uses)
     }
