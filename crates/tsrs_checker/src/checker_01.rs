@@ -725,7 +725,11 @@ impl Checker {
     /// creates empty links for a symbol never referenced; the links hold nothing but the flags, so a read makes none
     /// (the unused-locals checks ask about every local).
     pub(crate) fn reference_kinds(&self, symbol: P<Symbol>) -> SymbolFlags {
-        self.symbol_reference_links.reference_kinds(symbol)
+        self.piece_references
+            .iter()
+            .fold(self.symbol_reference_links.reference_kinds(symbol), |kinds, piece| {
+                kinds | piece.reference_kinds(symbol)
+            })
     }
 
     // checker.go:1544

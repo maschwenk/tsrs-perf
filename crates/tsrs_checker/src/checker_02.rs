@@ -162,6 +162,7 @@ impl Checker {
             if !source_file.is_declaration_file() && !self.is_canceled() {
                 let identifier_check_nodes = links.identifier_check_nodes.borrow().clone();
                 self.check_unused_identifiers(&identifier_check_nodes);
+                self.piece_references.clear();
             }
             links.unused_checked.set(true);
         }
@@ -189,7 +190,7 @@ impl Checker {
 
     /// The file's checker walks the enclosing scope. As for declaration files, it must leave the
     /// file open for deferred nodes from any pieces it later claims itself. Only the callback
-    /// checks unused names in the enclosing scope, once all the references are known.
+    /// checks unused names, once all the references are known.
     pub fn check_function_owner(&mut self, ctx: &Context, file: P<SourceFile>, moved: &[P<Node>]) {
         let block = moved[0].parent().unwrap();
         // Subtract the exact sequence queued by the pool, leaving all interleaved statements
@@ -204,43 +205,36 @@ impl Checker {
         self.split_functions = None;
     }
 
-    /// Check a group of whole function declarations. Only their references to names declared in
-    /// enclosing scopes can contribute to the enclosing scope's unused-name checks.
+    /// Unused-name checks depend on the whole file. A piece can read a class member outside
+    /// its lexical scope, or return a local class whose members are read by another piece.
+    /// Return the scopes to check and a snapshot of all reference meanings, including those
+    /// recorded during earlier, cached resolutions. Only the keys are compared, never dereferenced.
     pub fn check_function_piece(
         &mut self,
         ctx: &Context,
         file: P<SourceFile>,
         statements: &[P<Node>],
-    ) -> (Vec<P<Diagnostic>>, Vec<P<Diagnostic>>, Vec<(P<Symbol>, SymbolFlags)>) {
+        by_other: bool,
+    ) -> (Vec<P<Diagnostic>>, Vec<P<Diagnostic>>, Option<PieceReferences>) {
         let (diagnostics, suggestions) =
             self.check_piece_nodes(ctx, file, 0..statements.len(), statements);
-        let mut uses = Vec::new();
-        if (self.compiler_options.no_unused_locals.is_true()
-            || self.compiler_options.no_unused_parameters.is_true())
+        let uses = (by_other
             && !self.was_canceled
-        {
-            // Names declared outside a function may be used only in the part this checker checked.
-            // Return the binder symbols visible from that scope and their meanings, never a checker type.
-            let mut ancestor = statements[0].parent();
-            while let Some(node) = ancestor {
-                if let Some(table) = node.locals() {
-                    for symbol in table.values() {
-                        let kinds = self.reference_kinds(symbol);
-                        if !kinds.is_empty() {
-                            uses.push((symbol, kinds));
-                        }
-                    }
-                }
-                ancestor = node.parent();
-            }
-        }
+            && (self.compiler_options.no_unused_locals.is_true()
+                || self.compiler_options.no_unused_parameters.is_true()))
+        .then(|| PieceReferences {
+            scopes: self.source_file_links.get(file).identifier_check_nodes.take(),
+            references: SymbolReferenceLinkStore {
+                slots: self.symbol_reference_links.slots.clone(),
+            },
+        });
         (diagnostics, suggestions, uses)
     }
 
-    pub fn add_piece_references(&mut self, uses: &[(P<Symbol>, SymbolFlags)]) {
-        for &(symbol, kinds) in uses {
-            self.symbol_referenced(symbol, kinds);
-        }
+    pub fn add_piece_references(&mut self, file: P<SourceFile>, uses: PieceReferences) {
+        let links = self.source_file_links.get(file);
+        links.identifier_check_nodes.borrow_mut().extend(uses.scopes);
+        self.piece_references.push(uses.references);
     }
 
     fn check_piece_nodes(
@@ -265,8 +259,6 @@ impl Checker {
                 crate::uniontrace::report_check_file(self, source_file, Some(&range));
             }
             let functions = !source_file.is_declaration_file();
-            let local = functions && self.split_functions.is_none();
-            let before = if local { links.identifier_check_nodes.borrow().len() } else { 0 };
             if functions {
                 self.run_deferred_type_argument_checks(source_file);
                 self.renamed_binding_elements_in_types = Vec::new();
@@ -278,14 +270,6 @@ impl Checker {
             }
             self.produce_deferred_diagnostics();
             self.reported_unreachable_nodes.clear();
-            if local && !self.is_canceled() {
-                let nodes = links.identifier_check_nodes.borrow_mut().split_off(before);
-                if self.compiler_options.no_unused_locals.is_true()
-                    || self.compiler_options.no_unused_parameters.is_true()
-                {
-                    self.check_unused_identifiers(&nodes);
-                }
-            }
         }
         if self.is_canceled() {
             self.was_canceled = true;

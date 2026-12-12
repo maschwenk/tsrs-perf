@@ -29,9 +29,9 @@
 //
 // Source files: distribute only whole sibling functions within a large function body. The file's
 // checker still checks every statement outside those functions, including any statements between
-// them. A helper checks unused names inside its own functions and returns references to enclosing
-// names for the file's checker to combine before checking that scope. No types or checker links
-// move between checkers. The work is confined to a single no-emit check with no file reuse.
+// them. Helpers return diagnostics, scopes and symbol reference flags. The file's checker checks
+// for unused names once all the reads are known. No types move between checkers. The work is
+// confined to a single no-emit check with no file reuse.
 //
 // `TSRS_SPLIT_FILES` (read once): unset = on in the stealing pass; `0`/`off`; a comma list of `shadow` (the pieces run
 // as usual, then the owner also checks the other checkers' pieces itself and reports the file as one checker finds
@@ -46,9 +46,8 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 
-use tsrs_ast::{
-    Diagnostic, Kind, Node, SourceFile, Symbol, SymbolFlags, compare_diagnostics, equal_diagnostics,
-};
+use tsrs_ast::{Diagnostic, Kind, Node, SourceFile, compare_diagnostics, equal_diagnostics};
+use tsrs_checker::PieceReferences;
 use tsrs_core::P;
 
 use crate::checkerpool::{Checker, Context};
@@ -238,7 +237,7 @@ pub struct SplitFile {
 }
 
 struct PieceResult {
-    uses: Vec<(P<Symbol>, SymbolFlags)>,
+    uses: Option<PieceReferences>,
     piece: usize,
     by_other: bool,
     diagnostics: Vec<P<Diagnostic>>,
@@ -288,19 +287,25 @@ impl SplitFile {
     // A piece's queue item: runs the piece unless the owner already took it.
     pub(crate) fn run_queued_piece(&self, checker: &mut Checker, ctx: &Context, k: usize) {
         if self.claim(k) {
-            self.finish(self.run_part(checker, ctx, k));
+            self.finish(self.run_part(checker, ctx, k, true));
         }
     }
 
-    fn run_part(&self, checker: &mut Checker, ctx: &Context, k: usize) -> PieceResult {
+    fn run_part(
+        &self,
+        checker: &mut Checker,
+        ctx: &Context,
+        k: usize,
+        by_other: bool,
+    ) -> PieceResult {
         let range = self.pieces[k].clone();
         let (diagnostics, suggestions, uses) = if self.functions.is_empty() {
             let (d, s) = checker.check_source_file_piece(ctx, self.file, range);
-            (d, s, Vec::new())
+            (d, s, None)
         } else {
-            checker.check_function_piece(ctx, self.file, &self.functions[range])
+            checker.check_function_piece(ctx, self.file, &self.functions[range], by_other)
         };
-        PieceResult { piece: k, by_other: true, diagnostics, suggestions, uses }
+        PieceResult { piece: k, by_other, diagnostics, suggestions, uses }
     }
 
     // The owner's step before the normal per-file callback: its own piece, the pieces nobody started, then (after the
@@ -320,10 +325,10 @@ impl SplitFile {
             if self.claim(k) {
                 // On the owner's own checker: its diagnostics are in the collection already.
                 if !ctx.is_canceled() {
-                    self.run_part(checker, ctx, k);
+                    self.run_part(checker, ctx, k, false);
                 }
                 self.finish(PieceResult {
-                    uses: Vec::new(),
+                    uses: None,
                     piece: k,
                     by_other: false,
                     diagnostics: Vec::new(),
@@ -331,7 +336,7 @@ impl SplitFile {
                 });
             }
         }
-        let results = self.wait_for_pieces();
+        let mut results = self.wait_for_pieces();
         if self.shadow && !ctx.is_canceled() {
             let mut by_other: Vec<usize> =
                 results.iter().filter(|r| r.by_other).map(|r| r.piece).collect();
@@ -340,7 +345,7 @@ impl SplitFile {
             let before: rustc_hash::FxHashSet<_> =
                 checker.file_diagnostics_so_far(self.file).into_iter().collect();
             for k in by_other {
-                self.run_part(checker, ctx, k);
+                self.run_part(checker, ctx, k, false);
             }
             *self.owner_found.lock().unwrap() = checker
                 .file_diagnostics_so_far(self.file)
@@ -350,8 +355,10 @@ impl SplitFile {
             checker.add_piece_diagnostics(self.file, &[], &[]);
             return;
         }
-        for result in results.iter() {
-            checker.add_piece_references(&result.uses);
+        for result in results.iter_mut() {
+            if let Some(uses) = result.uses.take() {
+                checker.add_piece_references(self.file, uses);
+            }
         }
         let diagnostics: Vec<P<Diagnostic>> =
             results.iter().flat_map(|r| r.diagnostics.iter().copied()).collect();

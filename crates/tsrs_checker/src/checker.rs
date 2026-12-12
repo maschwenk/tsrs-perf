@@ -83,6 +83,12 @@ pub struct TypeResolution {
     pub(crate) serial: u32,
 }
 
+/// Inputs to the file's unused-name check from a group of sibling functions.
+pub struct PieceReferences {
+    pub(crate) scopes: Vec<P<Node>>,
+    pub(crate) references: SymbolReferenceLinkStore,
+}
+
 /// tsrs-only: a constraint cached while base types were being resolved (`Checker::base_types_constraint_log`).
 #[derive(Clone, Copy)]
 pub(crate) enum WindowConstraint {
@@ -1286,6 +1292,8 @@ pub struct Checker {
     pub(crate) jsx_element_links: LinkStore<Node, JsxElementLinks>,
     pub(crate) computed_name_links: LinkStore<Node, ComputedNameNodeLinks>,
     pub(crate) symbol_reference_links: SymbolReferenceLinkStore,
+    // The other pieces' read sets, only during a split source file's unused-name check.
+    pub(crate) piece_references: Vec<SymbolReferenceLinkStore>,
     pub(crate) value_symbol_links: SymbolArenaLinkStore<ValueSymbolLinks>,
     pub(crate) mapped_symbol_links: LinkStore<Symbol, MappedSymbolLinks>,
     pub(crate) deferred_symbol_links: LinkStore<Symbol, DeferredSymbolLinks>,
@@ -1844,6 +1852,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
         jsx_element_links: LinkStore::default(),
         computed_name_links: LinkStore::default(),
         symbol_reference_links: SymbolReferenceLinkStore::default(),
+        piece_references: Vec::new(),
         value_symbol_links: SymbolArenaLinkStore::default(),
         mapped_symbol_links: LinkStore::default(),
         deferred_symbol_links: LinkStore::default(),
@@ -2408,6 +2417,7 @@ impl Checker {
             jsx_element_links: base.jsx_element_links.fork(),
             computed_name_links: base.computed_name_links.fork(),
             symbol_reference_links: base.symbol_reference_links.fork(),
+            piece_references: Vec::new(),
             value_symbol_links: base.value_symbol_links.fork(),
             mapped_symbol_links: base.mapped_symbol_links.fork(),
             deferred_symbol_links: base.deferred_symbol_links.fork(),

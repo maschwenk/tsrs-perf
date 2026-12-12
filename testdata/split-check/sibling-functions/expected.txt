@@ -1,8 +1,9 @@
 main.ts(2,43): error TS6133: 'unused' is declared but its value is never read.
-main.ts(4,14): error TS6196: 'Callback' is declared but never used.
-main.ts(4,34): error TS2842: 'string' is an unused renaming of 'value'. Did you intend to use it as a type annotation?
-main.ts(4,34): error TS7031: Binding element 'string' implicitly has an 'any' type.
-main.ts(14,15): error TS6133: 'neverRead' is declared but its value is never read.
-main.ts(24,18): error TS6133: 'bad' is declared but its value is never read.
-main.ts(25,19): error TS6133: 'hidden' is declared but its value is never read.
-main.ts(26,34): error TS2322: Type 'string' is not assignable to type 'number'.
+main.ts(7,21): error TS6133: 'writeOnly' is declared but its value is never read.
+main.ts(9,14): error TS6196: 'Callback' is declared but never used.
+main.ts(9,34): error TS2842: 'string' is an unused renaming of 'value'. Did you intend to use it as a type annotation?
+main.ts(9,34): error TS7031: Binding element 'string' implicitly has an 'any' type.
+main.ts(19,15): error TS6133: 'neverRead' is declared but its value is never read.
+main.ts(37,18): error TS6133: 'bad' is declared but its value is never read.
+main.ts(38,19): error TS6133: 'hidden' is declared but its value is never read.
+main.ts(39,34): error TS2322: Type 'string' is not assignable to type 'number'.
