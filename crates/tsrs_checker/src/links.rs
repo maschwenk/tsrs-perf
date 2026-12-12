@@ -344,20 +344,16 @@ pub struct SymbolReferenceLinkStore {
 
 impl SymbolReferenceLinkStore {
     /// The symbol for a computed member is created by each checker independently. Project
-    /// its reads onto the binder symbols shared by all checkers, including both declarations
-    /// of a getter/setter pair. Do this only when handing off a piece, leaving the checker's
-    /// own reference table and the common path for recording reads unchanged.
+    /// its reads onto the binder keys shared by all checkers, including both declarations
+    /// of a getter/setter pair. Read only the checker's links and keys. The syntax tree and
+    /// symbols of a leaf file checked earlier may already have been freed.
     pub(crate) fn for_piece(&self, late: &LinkStore<Symbol, LateBoundLinks>) -> Self {
         let mut references = Self { slots: self.slots.clone() };
-        for index in 0..late.len {
-            if let Some(symbol) = late.at(index).late_symbol.get() {
+        for slot in &late.slots {
+            if let Some(symbol) = late.at(slot.index).late_symbol.get() {
                 let kinds = self.reference_kinds(symbol);
                 if !kinds.is_empty() {
-                    for declaration in symbol.declarations() {
-                        if let Some(original) = declaration.symbol() {
-                            references.add_reference_kinds(original, kinds);
-                        }
-                    }
+                    references.add_kinds(slot.key, kinds);
                 }
             }
         }
@@ -395,7 +391,12 @@ impl SymbolReferenceLinkStore {
     #[inline]
     #[cfg_attr(feature = "site-counts", track_caller)]
     pub fn add_reference_kinds(&mut self, symbol: P<Symbol>, meaning: SymbolFlags) {
-        let key = symbol.key();
+        self.add_kinds(symbol.key(), meaning);
+    }
+
+    #[inline]
+    #[cfg_attr(feature = "site-counts", track_caller)]
+    fn add_kinds(&mut self, key: PKey, meaning: SymbolFlags) {
         let slot = match self.slots.entry(Self::hash(key), |s| s.key == key, |s| Self::hash(s.key))
         {
             hashbrown::hash_table::Entry::Occupied(slot) => slot.into_mut(),
