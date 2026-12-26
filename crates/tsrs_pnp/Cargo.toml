@@ -19,7 +19,6 @@ workspace = true
 tsrs_core.workspace = true
 tsrs_vfs.workspace = true
 rustc-hash.workspace = true
-regex.workspace = true
 regress = "0.12.0"
 
 [lib]

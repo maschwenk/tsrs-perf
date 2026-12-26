@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
+use flate2 as _;
 use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_core::tspath;
 use zip::ZipArchive;

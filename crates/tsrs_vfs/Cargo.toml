@@ -24,6 +24,8 @@ tsrs_core.workspace = true
 rustc-hash.workspace = true
 rayon.workspace = true
 bitflags.workspace = true
+# Select flate2's Rust backend for zip, which disables flate2's default features.
+flate2.workspace = true
 zip.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

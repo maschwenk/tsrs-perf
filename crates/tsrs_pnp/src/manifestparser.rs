@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, LazyLock};
 
-use regex::Regex;
+use regress::Regex;
 use rustc_hash::FxHashMap;
 use tsrs_core::json::{self, JsonMap, Value};
 use tsrs_core::tspath;
