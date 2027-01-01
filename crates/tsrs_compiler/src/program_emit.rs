@@ -32,6 +32,9 @@ pub struct WriteFileData {
     pub diagnostics: Vec<P<Diagnostic>>,
     pub skipped_dts_write: bool,
     pub source_file: Option<P<SourceFile>>,
+    /// tsrs-only: `EmitResolver::exports_type_missing_from_declarations` of the source file, set with its declaration
+    /// output.
+    pub misses_exported_type: bool,
 }
 
 // program.go:1853. Called from the checker threads, hence `Sync`.
@@ -383,6 +386,7 @@ impl Program {
                     times: &times,
                     pending_js: None,
                     pending_declaration: None,
+                    misses_exported_type: false,
                     emit_context,
                 };
                 checker_slot.lend(c, || e.transform());

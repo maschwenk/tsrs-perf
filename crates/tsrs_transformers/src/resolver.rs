@@ -56,6 +56,11 @@ impl Resolver {
         self.lock(|c| tsrs_checker::shapetext::shows_implementation(c, node))
     }
 
+    /// tsrs-only: `EmitResolver::exports_type_missing_from_declarations`.
+    pub fn exports_type_missing_from_declarations(self, file: P<SourceFile>) -> bool {
+        self.lock(|c| self.r.exports_type_missing_from_declarations(c, file))
+    }
+
     pub fn is_definitely_reference_to_global_symbol_object(self, node: P<Node>) -> bool {
         self.lock(|c| self.r.is_definitely_reference_to_global_symbol_object(c, node))
     }

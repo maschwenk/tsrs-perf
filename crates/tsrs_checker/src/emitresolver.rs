@@ -980,6 +980,46 @@ impl EmitResolver {
         false
     }
 
+    /// tsrs-only: whether `file` exports a dotted name (`export default a.B`, `export = a.B`, `exports.b = a.B`) that
+    /// other files can use as a type or a namespace. The declaration output has a variable with the type of the value
+    /// for it, `any` if there is none, and so does not show what the name stands for. A name that does not resolve
+    /// counts, because using it as a type is no error.
+    #[expect(
+        clippy::unused_self,
+        reason = "EmitResolver methods implement the instance resolver API used by declaration and JavaScript transforms."
+    )]
+    pub fn exports_type_missing_from_declarations(
+        &self,
+        c: &mut Checker,
+        file: P<SourceFile>,
+    ) -> bool {
+        let ambient_modules = file
+            .statements()
+            .nodes()
+            .iter()
+            .copied()
+            .filter(|&statement| ast::is_module_with_string_literal_name(statement));
+        std::iter::once(file.as_node())
+            .chain(ambient_modules)
+            .filter_map(|module| module.symbol()?.exports())
+            .flat_map(|exports| exports.entries())
+            .any(|(_, exported)| {
+                exported.declarations().iter().any(|&declaration| {
+                    let expression = match declaration.kind() {
+                        Kind::ExportAssignment => declaration.expression().unwrap(),
+                        Kind::BinaryExpression => declaration.as_binary_expression().right(),
+                        _ => return false,
+                    };
+                    !ast::is_identifier(expression)
+                        && ast::is_entity_name_expression(expression)
+                        && c.get_symbol_of_declaration(declaration).is_some_and(|symbol| {
+                            c.get_symbol_flags(symbol)
+                                .intersects(SymbolFlags::Type | SymbolFlags::Namespace)
+                        })
+                })
+            })
+    }
+
     // emitresolver.go:764
     #[expect(
         clippy::unused_self,

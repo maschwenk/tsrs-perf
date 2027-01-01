@@ -40,7 +40,7 @@ const CONFIGS: [&str; 2] = [
 ];
 
 // The texts each file takes; the first is its initial text.
-const VARIANTS: [(&str, &[&str]); 8] = [
+const VARIANTS: [(&str, &[&str]); 11] = [
     (
         "/src/a.ts",
         &[
@@ -85,6 +85,29 @@ const VARIANTS: [(&str, &[&str]); 8] = [
     (
         "/src/useglob.ts",
         &["export const u: number = G;\n", "export const u: number = G;\n// u comment\n"],
+    ),
+    (
+        "/src/types.ts",
+        &[
+            "export const T = 1;\nexport interface T { a: number }\nexport const U = 1;\nexport interface U { b: number }\n",
+        ],
+    ),
+    // The declaration output is the same for the first three.
+    (
+        "/src/type.ts",
+        &[
+            "import * as t from './types';\nexport default t.T;\n",
+            "import * as t from './types';\nexport default t.U;\n",
+            "import * as t from './types';\nexport default t.T;\n// type comment\n",
+            "import * as t from './types';\nexport default t;\n",
+        ],
+    ),
+    (
+        "/src/usetype.ts",
+        &[
+            "import T from './type';\nexport const t: T = { a: 1 };\n",
+            "import T from './type';\nexport const t: T = { b: 1 };\n",
+        ],
     ),
 ];
 
@@ -319,4 +342,32 @@ fn signatures_wait_for_pending_changes() {
     );
     assert_eq!(new.snapshot.changed_files_set.size(), 1);
     assert_eq!(new.compute_placeholder_signatures(&ctx, 3), 0);
+}
+
+// A file that exports a type its declaration output does not show has a signature that changes with its text. The
+// files importing one that exports only a value need no check after an edit that keeps the value's type.
+#[test]
+fn only_a_hidden_type_makes_the_signature_follow_the_text() {
+    let ctx = Context::default();
+    let signature = |text: &str| {
+        let mut texts: BTreeMap<&'static str, String> =
+            VARIANTS.iter().map(|&(name, variants)| (name, variants[0].to_string())).collect();
+        texts.insert("/src/type.ts", text.to_string());
+        let files = files_of(CONFIGS[0], &texts);
+        let program: &'static Program = Box::leak(Box::new(tsrs_incremental::new_program(
+            compiler_program(&files),
+            None,
+            tsrs_incremental::create_host(compiler_host(&files)),
+            None,
+            false,
+        )))
+        .get();
+        program.compute_placeholder_signatures(&ctx, 100);
+        program.snapshot.file_infos.load(&Path::from("/src/type.ts")).unwrap().signature
+    };
+    let follows_text = |text: &str| signature(text) != signature(&format!("{text}// edited\n"));
+    assert!(follows_text("import * as t from './types';\nexport default t.T;\n"));
+    assert!(!follows_text("const slice = { reducer: () => 1 };\nexport default slice.reducer;\n"));
+    assert!(!follows_text("import * as a from './a';\nexport default a.f;\n"));
+    assert!(!follows_text("import { T } from './types';\nexport default T;\n"));
 }

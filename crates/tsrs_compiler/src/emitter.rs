@@ -213,6 +213,8 @@ mod emit {
         pub(crate) times: &'a EmitTimes,
         pub(crate) pending_js: Option<PendingPrint>,
         pub(crate) pending_declaration: Option<PendingPrint>,
+        // `WriteFileData::misses_exported_type`, found while the emitter has the checker.
+        pub(crate) misses_exported_type: bool,
         pub(crate) emit_context: P<EmitContext>,
     }
 
@@ -449,6 +451,10 @@ mod emit {
             let emit_context = self.emit_context;
             let (source_file, diags) =
                 self.run_declaration_transformers(source_file, declaration_file_path);
+            self.misses_exported_type = self
+                .host
+                .get_emit_resolver()
+                .exports_type_missing_from_declarations(content_mapped_source);
 
             for &elem in &diags {
                 // Add declaration transform diagnostics to emit diagnostics
@@ -637,6 +643,7 @@ mod emit {
                 source_map_url_pos,
                 diagnostics: self.emitter_diagnostics.get_diagnostics(),
                 source_file: Some(self.source_file),
+                misses_exported_type: self.misses_exported_type,
                 ..Default::default()
             };
             let err = self.write_text(js_file_path, &text, &mut data);

@@ -541,6 +541,11 @@ impl Snapshot {
         for &diag in &data.diagnostics {
             diagnostic_to_string_builder(Some(diag), file, &mut builder);
         }
+        // tsrs-only: tsc misses this. The declaration output stays the same when the file exports another type, so any
+        // edit of the file counts as a change of its shape.
+        if data.misses_exported_type {
+            builder.push_str(file.text());
+        }
         self.compute_hash(&builder)
     }
 

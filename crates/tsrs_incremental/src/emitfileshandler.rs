@@ -372,7 +372,8 @@ impl<'a> EmitFilesHandler<'a> {
                         data,
                     );
                     // With d.ts diagnostics they are also part of the signature so emitSignature will be different from it since its just hash of d.ts
-                    if data.diagnostics.is_empty() {
+                    // (tsrs-only: and so is the file's text with an exported type that the d.ts misses)
+                    if data.diagnostics.is_empty() && !data.misses_exported_type {
                         emit_signature.clone_from(&signature);
                     }
                     if signature != info.signature {
