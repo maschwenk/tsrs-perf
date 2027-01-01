@@ -11,6 +11,7 @@ pub mod fileregions;
 mod filesparser;
 mod host;
 mod includeprocessor;
+pub mod partial;
 mod processing_diagnostic;
 mod program;
 pub mod program_emit;
@@ -41,6 +42,9 @@ pub use fileregions::{
 pub use host::{
     CompilerHost, TraceFn, get_content_mapped_source_files_with, new_cached_fs_compiler_host,
     new_compiler_host,
+};
+pub use partial::{
+    PartialFileSpec, PartialProgramOutcome, PreparsedFile, StatStubGraph, new_partial_program,
 };
 pub use program::{
     AssignCheckers, CreateCheckerPool, CreateModuleResolver, Program, ProgramConfig,

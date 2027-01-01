@@ -99,6 +99,10 @@ pub(super) fn shapes(
 
 /// `name` relative to the tsconfig's directory, so that a signature holds in another checkout.
 pub(super) fn relative_name(program: &Program, root: &str, name: &str) -> String {
+    relative_name_with_case(program.use_case_sensitive_file_names(), root, name)
+}
+
+pub(super) fn relative_name_with_case(case_sensitive: bool, root: &str, name: &str) -> String {
     if name.starts_with("bundled:")
         || tspath::path_is_absolute(root) != tspath::path_is_absolute(name)
     {
@@ -109,7 +113,7 @@ pub(super) fn relative_name(program: &Program, root: &str, name: &str) -> String
         name,
         &ComparePathsOptions {
             current_directory: root.to_owned(),
-            use_case_sensitive_file_names: program.use_case_sensitive_file_names(),
+            use_case_sensitive_file_names: case_sensitive,
         },
     )
 }

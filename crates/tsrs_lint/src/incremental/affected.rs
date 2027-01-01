@@ -37,6 +37,11 @@ impl Affected {
     }
 }
 
+pub(super) enum AffectedOutcome {
+    Computed(Affected),
+    NeedMoreFiles(Vec<usize>),
+}
+
 /// `circular` has the files with an error about a declaration that refers to itself.
 pub(super) fn affected_files(
     program: &'static Program,
@@ -46,9 +51,38 @@ pub(super) fn affected_files(
     facts: &ProgramFacts,
     circular: &FxHashSet<Path>,
 ) -> Affected {
+    match affected_files_partial(program, root, old, snapshot, facts, circular) {
+        AffectedOutcome::Computed(affected) => affected,
+        AffectedOutcome::NeedMoreFiles(_) => Affected::default(),
+    }
+}
+
+/// Like [`affected_files`], reporting any unloaded stat-stub referring files that must be hydrated
+/// before affected-file propagation can continue accurately.
+pub(super) fn affected_files_partial(
+    program: &'static Program,
+    root: &str,
+    old: &OldState,
+    snapshot: &Snapshot,
+    facts: &ProgramFacts,
+    circular: &FxHashSet<Path>,
+) -> AffectedOutcome {
     let mut shapes = FxHashMap::default();
-    let files = reached_files(program, root, old, snapshot, facts, circular, &mut shapes);
-    Affected { files, shapes }
+    let mut needed_stubs = Vec::new();
+    let files = reached_files(
+        program,
+        root,
+        old,
+        snapshot,
+        facts,
+        circular,
+        &mut shapes,
+        &mut needed_stubs,
+    );
+    if !needed_stubs.is_empty() {
+        return AffectedOutcome::NeedMoreFiles(needed_stubs);
+    }
+    AffectedOutcome::Computed(Affected { files, shapes })
 }
 
 /// [`Affected::files`]. Adds the shapes that it computes to `shapes`.
@@ -60,6 +94,7 @@ fn reached_files(
     facts: &ProgramFacts,
     circular: &FxHashSet<Path>,
     shapes: &mut FxHashMap<P<SourceFile>, Shape>,
+    needed_stubs: &mut Vec<usize>,
 ) -> Option<FxHashSet<Path>> {
     let old_snapshot: &Snapshot = &old.program.snapshot;
     if tsrs_incremental::global_file_order_changed(old_snapshot, snapshot) {
@@ -178,6 +213,12 @@ fn reached_files(
 
             for path in facts.referring_files(&snapshot.referenced_map, &path) {
                 let referring_file = source_file(&path);
+                if let Some(rf) = referring_file
+                    && let Some(stub) = rf.stat_stub()
+                {
+                    needed_stubs.push(stub.file_index as usize);
+                    continue;
+                }
                 let uses_names = match (referring_file, file) {
                     (Some(referring), Some(file)) => {
                         used_names(program, referring, file).has_one_of(&names)
@@ -197,6 +238,11 @@ fn reached_files(
                 affected.insert(path);
             }
             affected.insert(path);
+        }
+        if !needed_stubs.is_empty() {
+            needed_stubs.sort_unstable();
+            needed_stubs.dedup();
+            return None;
         }
         let referring = sorted(std::mem::take(&mut referring));
         let missing: Vec<P<SourceFile>> =

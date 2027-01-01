@@ -250,10 +250,16 @@ impl Checker {
         file_name: &'static str,
     ) -> Option<P<SourceFile>> {
         let key = (file_name.as_ptr() as usize, file_name.len());
-        *self
+        let file = *self
             .resolved_module_source_files
             .entry(key)
-            .or_insert_with(|| self.program.get_source_file_for_resolved_module(file_name))
+            .or_insert_with(|| self.program.get_source_file_for_resolved_module(file_name));
+        if let Some(file) = file
+            && let Some(stub) = file.stat_stub()
+        {
+            self.program.note_stat_stub_hit(stub.file_index);
+        }
+        file
     }
 
     fn external_module_location_mode(&self, location: P<Node>) -> (P<SourceFile>, ResolutionMode) {

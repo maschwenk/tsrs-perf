@@ -166,6 +166,40 @@ impl tsrs_checker::Program for Program {
     fn hidden_by_ts_ignore(&self, diagnostic: P<Diagnostic>) -> bool {
         diagnostic.file().is_some_and(|file| self.ts_ignore_hides(file, diagnostic))
     }
+
+    fn can_skip_stat_stub_alias_exporter(
+        &self,
+        stub: P<SourceFile>,
+        symbol_declaring_files: &[P<SourceFile>],
+    ) -> bool {
+        let Some(graph) = &self.stat_stub_graph else {
+            self.hit_unloaded_stub.store(true, std::sync::atomic::Ordering::Relaxed);
+            return false;
+        };
+        let Some(info) = stub.stat_stub() else {
+            self.hit_unloaded_stub.store(true, std::sync::atomic::Ordering::Relaxed);
+            return false;
+        };
+        let mut target_indices = Vec::with_capacity(symbol_declaring_files.len());
+        for &decl_file in symbol_declaring_files {
+            if let Some(idx) = graph.index_of(decl_file.path()) {
+                target_indices.push(idx);
+            } else {
+                self.hit_unloaded_stub.store(true, std::sync::atomic::Ordering::Relaxed);
+                return false;
+            }
+        }
+        if graph.stub_cannot_reach(info.file_index, &target_indices) {
+            true
+        } else {
+            self.note_stat_stub_hit_index(info.file_index);
+            false
+        }
+    }
+
+    fn note_stat_stub_hit(&self, file_index: u32) {
+        self.note_stat_stub_hit_index(file_index);
+    }
 }
 
 // Go `*compiler.Program` satisfies `modulespecifiers.ModuleSpecifierGenerationHost` structurally (its supertrait

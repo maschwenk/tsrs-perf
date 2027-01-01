@@ -73,6 +73,16 @@ pub fn read_build_info_program(
 ) -> Option<P<Program>> {
     // Read buildInfo file
     let build_info = reader.read_build_info(&config)?;
+    program_from_build_info(&build_info, config, host)
+}
+
+/// Constructs an incremental [`Program`] snapshot from an already-parsed [`BuildInfo`] without
+/// taking ownership or cloning it.
+pub fn program_from_build_info(
+    build_info: &BuildInfo,
+    config: P<ParsedCommandLine>,
+    host: &dyn CompilerHost,
+) -> Option<P<Program>> {
     if !build_info.is_valid_version() || !build_info.is_incremental() {
         return None;
     }
@@ -87,6 +97,6 @@ pub fn read_build_info_program(
     Some(Program::new_from_snapshot(tsrs_core::phases::time(
         config.compiler_options().unwrap().diagnostics_enabled(),
         "BuildInfo read: to snapshot",
-        || build_info_to_snapshot(&build_info, &config, host),
+        || build_info_to_snapshot(build_info, &config, host),
     )))
 }

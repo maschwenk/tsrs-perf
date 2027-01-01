@@ -189,6 +189,7 @@ fn tsc_compilation(
     command_line: P<ParsedCommandLine>,
     testing: Option<&'static dyn tsc::CommandLineTesting>,
 ) -> CommandLineResult {
+    let scan_clock = tsrs_incremental::SnapshotClock::now();
     let mut config_file_name = String::new();
     let command_line_options = command_line.compiler_options().unwrap();
     let report_diagnostic = create_diagnostic_reporter(sys, Some(&command_line_options));
@@ -403,6 +404,7 @@ fn tsc_compilation(
             &report_error_summary,
             extended_config_cache,
             compile_times,
+            scan_clock,
             testing,
         );
     }
@@ -574,6 +576,7 @@ fn perform_incremental_compilation(
     report_error_summary: &tsc::DiagnosticsReporter,
     extended_config_cache: Arc<ExtendedConfigCache>,
     mut compile_times: CompileTimes,
+    scan_clock: tsrs_incremental::SnapshotClock,
     testing: Option<&'static dyn tsc::CommandLineTesting>,
 ) -> CommandLineResult {
     let content_mapper_host =
@@ -605,6 +608,50 @@ fn perform_incremental_compilation(
         tsrs_compiler::Checker::enable_shared_results_by_default();
     }
     let options = config.compiler_options().unwrap();
+    let stat_cache_eligible = testing.is_none()
+        && options.no_emit.is_true()
+        && content_mapper_host.is_none()
+        && config.content_mappers().is_empty()
+        && config.resolved_project_reference_paths().is_empty()
+        && !options.trace_resolution.is_true()
+        && !options.list_files.is_true()
+        && !options.list_files_only.is_true()
+        && !options.explain_files.is_true()
+        && options.generate_trace.is_empty()
+        && config.errors.is_empty()
+        && !config.config_name().is_empty()
+        && !config.get_build_info_file_name().is_empty();
+    let build_info_abs = stat_cache_eligible.then(|| {
+        tspath::get_normalized_absolute_path(
+            &config.get_build_info_file_name(),
+            sys.get_current_directory(),
+        )
+    });
+    let stat_cache_file = build_info_abs
+        .as_deref()
+        .map(|p| tsrs_incremental::stat_cache_path_for(std::path::Path::new(p)));
+
+    // Try stat-first zero-open / partial-load path before parsing all source files.
+    if let (Some(build_info_path), Some(stat_path)) =
+        (build_info_abs.as_deref(), stat_cache_file.as_deref())
+        && stat_path.exists()
+        && let Some(fast_result) = try_incremental_stat_fast_path(
+            ctx,
+            sys,
+            &host,
+            config,
+            build_info_path,
+            stat_path,
+            report_diagnostic,
+            format_diagnostic,
+            report_error_summary,
+            &mut compile_times,
+            scan_clock,
+        )
+    {
+        return fast_result;
+    }
+
     let read_build_info = || {
         let start = tsc::DiagnosticTimer::new(sys, options.diagnostics_enabled());
         let old_program = tsrs_incremental::read_build_info_program(
@@ -679,6 +726,22 @@ fn perform_incremental_compilation(
     if let Some(content_mapper_host) = &content_mapper_host {
         compile_times.content_mapper_times = content_mapper_host.timings();
     }
+    // When leaf freeing is active, leaf ASTs are retired during `emit_and_report_statistics`, so
+    // snapshot the stat cache metadata before checking and stamp its build_info_hash afterwards.
+    let mut pre_emit_stat_cache =
+        if stat_cache_eligible && leaf_settings.mode != tsrs_compiler::LeafMode::Off {
+            tsrs_incremental::StatCache::build_from_program(
+                incremental_program.get_program(),
+                config.get(),
+                "",
+                scan_clock,
+                tsrs_incremental::statcache::compute_cli_options_hash(&options),
+                None,
+            )
+        } else {
+            None
+        };
+
     let (result, _) = emit_and_report_statistics(
         ctx,
         &EmitInput {
@@ -697,6 +760,38 @@ fn perform_incremental_compilation(
         },
     );
 
+    if let (Some(build_info_path), Some(stat_path)) =
+        (build_info_abs.as_deref(), stat_cache_file.as_deref())
+        && let Ok(build_info_text) = std::fs::read_to_string(build_info_path)
+    {
+        let clean_zero_errors = result.status == ExitStatus::Success
+            && incremental_program.get_program().get_program_diagnostics().is_empty();
+        let stat_cache = if let Some(mut pre) = pre_emit_stat_cache.take() {
+            pre.set_build_info_meta(&build_info_text, clean_zero_errors);
+            Some(pre)
+        } else if leaf_settings.mode == tsrs_compiler::LeafMode::Off {
+            tsrs_incremental::StatCache::build_from_program(
+                incremental_program.get_program(),
+                config.get(),
+                &build_info_text,
+                scan_clock,
+                tsrs_incremental::statcache::compute_cli_options_hash(&options),
+                None,
+            )
+            .map(|mut sc| {
+                sc.clean_zero_errors = clean_zero_errors;
+                sc
+            })
+        } else {
+            None
+        };
+        if let Some(stat_cache) = stat_cache {
+            let _ = tsrs_incremental::write_stat_cache(stat_path, &stat_cache);
+        } else {
+            let _ = std::fs::remove_file(stat_path);
+        }
+    }
+
     if let Some(testing) = testing {
         testing.on_program(incremental_program);
     }
@@ -704,6 +799,336 @@ fn perform_incremental_compilation(
         eprint!("{line}");
     }
     CommandLineResult { watcher: None, status: result.status }
+}
+
+const MAX_CLI_PARTIAL_DIRTY_FILES: usize = 256;
+
+struct PartialProgramGuard(&'static tsrs_compiler::Program);
+
+impl Drop for PartialProgramGuard {
+    fn drop(&mut self) {
+        // SAFETY: this partial program is unshared and all checkers/incremental wrappers
+        // referencing it have been dropped before this guard runs.
+        unsafe {
+            tsrs_compiler::free_unshared_program(self.0);
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shares the compilation context from perform_incremental_compilation"
+)]
+fn try_incremental_stat_fast_path(
+    ctx: &Context,
+    sys: &'static dyn System,
+    host: &Arc<dyn tsrs_compiler::CompilerHost>,
+    config: P<ParsedCommandLine>,
+    build_info_path: &str,
+    stat_path: &std::path::Path,
+    report_diagnostic: &tsc::DiagnosticReporter,
+    format_diagnostic: Option<&tsc::DiagnosticFormatter>,
+    report_error_summary: &tsc::DiagnosticsReporter,
+    compile_times: &mut CompileTimes,
+    scan_clock: tsrs_incremental::SnapshotClock,
+) -> Option<CommandLineResult> {
+    let options = config.compiler_options().unwrap();
+    let single_threaded = tsrs_core::NO_THREADS || options.single_threaded.is_true();
+    let read_start = tsc::DiagnosticTimer::new(sys, options.diagnostics_enabled());
+    let build_info_text = std::fs::read_to_string(build_info_path).ok()?;
+    let mut stat_cache = tsrs_incremental::read_stat_cache(stat_path, &build_info_text)?;
+    let options_hash = tsrs_incremental::statcache::compute_cli_options_hash(&options);
+    let tsrs_incremental::StatDiff::Valid { dirty } = stat_cache.validate_and_diff(
+        config.get(),
+        host.fs(),
+        sys.get_current_directory(),
+        sys.default_library_path(),
+        options_hash,
+        single_threaded,
+    ) else {
+        return None;
+    };
+
+    // Fast Case 0: zero stat-dirty files AND last run had zero errors -> skip 30 MB JSON unmarshal!
+    if dirty.is_empty() && stat_cache.clean_zero_errors {
+        compile_times.build_info_read_time = read_start.elapsed();
+        if options.diagnostics_enabled() {
+            compile_times.total_time = sys.since_start();
+            let stats = tsc::statistics_from_stat_cache(
+                stat_cache.files.len(),
+                stat_cache.total_lines as usize,
+                stat_cache.total_identifiers as usize,
+                stat_cache.total_symbols as usize,
+                compile_times.clone(),
+            );
+            stats.report(&|t: &str| sys.write(t), None);
+        }
+        return Some(CommandLineResult { watcher: None, status: ExitStatus::Success });
+    }
+
+    let build_info =
+        tsrs_incremental::BuildInfo::unmarshal_with_canonical_diagnostics(&build_info_text, true)
+            .ok()?;
+    if !build_info.is_valid_version() || !build_info.is_incremental() {
+        return None;
+    }
+    if stat_cache.files.len() != build_info.file_infos.len() {
+        return None;
+    }
+    let build_info_dir = tspath::get_directory_path(build_info_path);
+    let old_options = build_info.get_compiler_options(&build_info_dir);
+    let can_reuse_semantics = !tsrs_tsoptions::compiler_options_affect_semantic_diagnostics(
+        Some(&old_options),
+        Some(&options),
+    ) && options.skip_lib_check.is_true()
+        == old_options.skip_lib_check.is_true()
+        && options.skip_default_lib_check.is_true() == old_options.skip_default_lib_check.is_true();
+    if !can_reuse_semantics
+        || build_info.errors
+        || build_info.check_pending
+        || !build_info.change_file_set.is_empty()
+    {
+        return None;
+    }
+
+    let mut verified_unchanged: Vec<usize> = Vec::new();
+    let mut actually_changed: Vec<usize> = Vec::new();
+    if !dirty.is_empty() {
+        if dirty.len() > MAX_CLI_PARTIAL_DIRTY_FILES {
+            return None;
+        }
+        for &idx in &dirty {
+            let text = host.fs().read_file(&stat_cache.files[idx].file_name)?;
+            let hash = tsrs_incremental::compute_hash(&text, false);
+            let old_version = build_info.file_infos[idx].get_file_info().version;
+            if hash == old_version {
+                verified_unchanged.push(idx);
+            } else {
+                actually_changed.push(idx);
+            }
+        }
+    }
+
+    // Collect any files that had cached diagnostics (or lacked cached diagnostics).
+    let mut diag_seeds: Vec<usize> = Vec::new();
+    for entry in &build_info.semantic_diagnostics_per_file {
+        if entry.file_id != 0 {
+            let idx = (entry.file_id as usize).checked_sub(1)?;
+            if idx >= stat_cache.files.len() {
+                return None;
+            }
+            diag_seeds.push(idx);
+        } else if let Some(diags) = &entry.diagnostics {
+            let idx = (diags.file_id as usize).checked_sub(1)?;
+            if idx >= stat_cache.files.len() {
+                return None;
+            }
+            diag_seeds.push(idx);
+            for d in &diags.diagnostics {
+                if d.file != 0 {
+                    let fidx = (d.file as usize).checked_sub(1)?;
+                    if fidx < stat_cache.files.len() {
+                        diag_seeds.push(fidx);
+                    }
+                }
+                for rel in &d.related_information {
+                    if rel.file != 0 {
+                        let fidx = (rel.file as usize).checked_sub(1)?;
+                        if fidx < stat_cache.files.len() {
+                            diag_seeds.push(fidx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    diag_seeds.sort_unstable();
+    diag_seeds.dedup();
+    compile_times.build_info_read_time = read_start.elapsed();
+
+    // Case 0: Zero files changed and zero cached diagnostics!
+    if actually_changed.is_empty() && diag_seeds.is_empty() {
+        if !verified_unchanged.is_empty()
+            && stat_cache.refresh_verified_clean(&verified_unchanged, scan_clock)
+        {
+            let _ = tsrs_incremental::write_stat_cache(stat_path, &stat_cache);
+        }
+        if options.diagnostics_enabled() {
+            compile_times.total_time = sys.since_start();
+            let stats = tsc::statistics_from_stat_cache(
+                stat_cache.files.len(),
+                stat_cache.total_lines as usize,
+                stat_cache.total_identifiers as usize,
+                stat_cache.total_symbols as usize,
+                compile_times.clone(),
+            );
+            stats.report(&|t: &str| sys.write(t), None);
+        }
+        return Some(CommandLineResult { watcher: None, status: ExitStatus::Success });
+    }
+
+    // Case 1: Small set of pure external modules changed (or a few cached error files need formatting).
+    if actually_changed.iter().any(|&idx| stat_cache.files[idx].must_always_load()) {
+        return None;
+    }
+    if !verified_unchanged.is_empty() {
+        stat_cache.refresh_verified_clean(&verified_unchanged, scan_clock);
+    }
+
+    let total_files = stat_cache.files.len();
+    let max_load_files = (total_files / 4).max(2048);
+    let mut seeds = actually_changed.clone();
+    seeds.extend_from_slice(&diag_seeds);
+    let (shell_set, mut demand_set) = stat_cache.initial_shell_and_demand(&seeds);
+    if shell_set.union(&demand_set).count() > max_load_files {
+        return None;
+    }
+
+    let (specs, redirects, base_graph) = stat_cache.to_partial_inputs();
+    let mut preparsed: rustc_hash::FxHashMap<usize, tsrs_compiler::PreparsedFile> =
+        rustc_hash::FxHashMap::default();
+    let mut current_module_imports = base_graph.module_imports;
+    let mut current_forward = base_graph.forward;
+    let ambient_files = base_graph.ambient_files;
+    let file_indices: rustc_hash::FxHashMap<tspath::Path, u32> =
+        specs.iter().enumerate().map(|(i, s)| (s.path.clone(), i as u32)).collect();
+    let regions = Arc::new(tsrs_compiler::ProgramRegions::default());
+
+    let parse_start = tsc::DiagnosticTimer::new(sys, options.diagnostics_enabled());
+    let mut stub_retries = 0usize;
+    loop {
+        let graph = tsrs_compiler::StatStubGraph::new(
+            current_module_imports.clone(),
+            current_forward.clone(),
+            ambient_files.clone(),
+            file_indices.clone(),
+        );
+        let mut program_options = ProgramOptions::new(config, Arc::clone(host));
+        program_options.suggestions = false;
+        program_options.regions = Some(Arc::clone(&regions));
+        program_options.checker_regions = true;
+        let built = match tsrs_compiler::new_partial_program(
+            ctx,
+            program_options,
+            &specs,
+            &redirects,
+            &shell_set,
+            &mut demand_set,
+            &mut preparsed,
+            graph,
+            max_load_files,
+        ) {
+            Ok(tsrs_compiler::PartialProgramOutcome::Built(p)) => PartialProgramGuard(p),
+            Ok(tsrs_compiler::PartialProgramOutcome::FallbackRequired) => return None,
+            Err(_) => {
+                return Some(CommandLineResult { watcher: None, status: ExitStatus::Cancelled });
+            }
+        };
+        let program = built.0;
+
+        let edited_stayed_pure = actually_changed.iter().all(|&idx| {
+            let sf = program.get_source_files()[idx];
+            !sf.is_stat_stub()
+                && tsrs_ast::is_external_module(sf)
+                && matches!(
+                    sf.script_kind.get(),
+                    tsrs_core::ScriptKind::TS | tsrs_core::ScriptKind::TSX
+                )
+                && sf.module_augmentations().is_empty()
+                && sf.ambient_module_names().is_empty()
+                && sf.pattern_ambient_modules().is_empty()
+                && sf.global_exports().is_none_or(|g| g.is_empty())
+                && sf.check_js_directive.get().is_none()
+        });
+        if !edited_stayed_pure || !program.get_program_diagnostics().is_empty() {
+            return None;
+        }
+        #[expect(clippy::iter_over_hash_type, reason = "writes independent vector slots by index")]
+        for (&idx, entry) in &preparsed {
+            current_module_imports[idx].clone_from(&entry.module_import_targets);
+            current_forward[idx].clone_from(&entry.all_targets);
+        }
+
+        let old_program = tsrs_incremental::program_from_build_info(&build_info, config, &**host)?;
+        let changes_start = tsc::DiagnosticTimer::new(sys, options.diagnostics_enabled());
+        let incremental_program = tsrs_incremental::new_program(
+            program,
+            Some(old_program),
+            tsrs_incremental::create_host(Arc::clone(host)),
+            Some(std::time::Instant::now),
+            false,
+        );
+        compile_times.changes_compute_time = changes_start.elapsed();
+
+        match incremental_program.prepare_partial_affected(ctx) {
+            tsrs_incremental::PartialAffectedOutcome::NeedMoreFiles(needed) => {
+                let prev_len = demand_set.len();
+                demand_set.extend(needed);
+                stub_retries += 1;
+                if demand_set.len() == prev_len
+                    || stub_retries > 4
+                    || shell_set.union(&demand_set).count() > max_load_files
+                {
+                    return None;
+                }
+                drop(built);
+                continue;
+            }
+            tsrs_incremental::PartialAffectedOutcome::Fallback => return None,
+            tsrs_incremental::PartialAffectedOutcome::Ready => {}
+        }
+        if program.hit_unloaded_stub() {
+            let hit = program.take_hit_stub_indices();
+            let prev_len = demand_set.len();
+            demand_set.extend(hit);
+            stub_retries += 1;
+            if demand_set.len() == prev_len
+                || stub_retries > 4
+                || shell_set.union(&demand_set).count() > max_load_files
+            {
+                return None;
+            }
+            drop(built);
+            continue;
+        }
+
+        compile_times.parse_time = parse_start.elapsed();
+        let (result, _) = emit_and_report_statistics(
+            ctx,
+            &EmitInput {
+                sys,
+                program,
+                config,
+                report_diagnostic,
+                format_diagnostic,
+                report_error_summary,
+                compile_times: compile_times.clone(),
+                incremental: Some(incremental_program),
+                writer: None,
+                write_file: None,
+                testing: None,
+                testing_m_times_cache: None,
+            },
+        );
+
+        if let Ok(new_build_info_text) = std::fs::read_to_string(build_info_path) {
+            if let Some(mut new_stat_cache) = tsrs_incremental::StatCache::build_from_program(
+                program,
+                config.get(),
+                &new_build_info_text,
+                scan_clock,
+                options_hash,
+                Some(&stat_cache),
+            ) {
+                new_stat_cache.clean_zero_errors = result.status == ExitStatus::Success
+                    && program.get_program_diagnostics().is_empty();
+                let _ = tsrs_incremental::write_stat_cache(stat_path, &new_stat_cache);
+            } else {
+                let _ = std::fs::remove_file(stat_path);
+            }
+        }
+        return Some(CommandLineResult { watcher: None, status: result.status });
+    }
 }
 
 // tsrs-only (notes/mem-lazy-dts-members.md): no declaration file of this program is type-checked.

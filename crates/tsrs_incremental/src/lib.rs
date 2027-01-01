@@ -13,12 +13,14 @@ mod programtosnapshot;
 pub mod referencemap;
 pub mod snapshot;
 mod snapshottobuildinfo;
+pub mod statcache;
 
+pub use affectedfileshandler::PartialAffectedOutcome;
 pub use buildinfo::*;
 pub use host::{Host, create_host, get_m_time};
 pub use incremental::{
     BuildInfoReader, new_build_info_reader, new_build_info_reader_with_canonical_diagnostics,
-    read_build_info_program, register_build_info_read_phases,
+    program_from_build_info, read_build_info_program, register_build_info_read_phases,
 };
 pub use program::{
     Program, SemanticDiagnosticsState, SignatureUpdateKind, TestingData, new_program,
@@ -27,3 +29,7 @@ pub use program::{
 pub use programtosnapshot::global_file_order_changed;
 pub use snapshot::{FileEmitKind, FileInfo, compute_hash, get_file_emit_kind};
 pub use snapshottobuildinfo::snapshot_to_build_info;
+pub use statcache::{
+    CachedFileEntry, CachedFileFlags, EntryStat, FileStat, SnapshotClock, StatCache, StatDiff,
+    hash_config_files, hash_root_files, read_stat_cache, stat_cache_path_for, write_stat_cache,
+};

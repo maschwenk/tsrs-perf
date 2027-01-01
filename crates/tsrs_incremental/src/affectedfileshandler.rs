@@ -47,6 +47,8 @@ struct AffectedFilesHandler<'a> {
     // Declaration signatures computed ahead of update_shape_signature by one emit for many files
     // (collect_all_affected_files, a change that affects the global scope).
     precomputed: RefCell<FxHashMap<Path, String>>,
+    // Stat-stub file indices encountered while propagating affected files in a partial program.
+    needed_stubs: RefCell<Vec<usize>>,
 }
 
 impl AffectedFilesHandler<'_> {
@@ -223,6 +225,10 @@ impl AffectedFilesHandler<'_> {
         let Some(file) = self.program.p().get_source_file_by_path(path) else {
             return;
         };
+        if let Some(stub) = file.stat_stub() {
+            self.needed_stubs.borrow_mut().push(stub.file_index as usize);
+            return;
+        }
 
         if !self.update_shape_signature(file, false) {
             result.insert(file);
@@ -271,10 +277,17 @@ impl AffectedFilesHandler<'_> {
                     let Some(current_file) = self.program.p().get_source_file_by_path(&path) else {
                         continue;
                     };
+                    if let Some(stub) = current_file.stat_stub() {
+                        self.needed_stubs.borrow_mut().push(stub.file_index as usize);
+                        continue;
+                    }
                     if result.insert(current_file) {
                         level.push(current_file);
                     }
                 }
+            }
+            if !self.needed_stubs.borrow().is_empty() {
+                return;
             }
             let to_compute: Vec<P<SourceFile>> =
                 level.iter().copied().filter(|&f| self.needs_dts_signature(f)).collect();
@@ -538,6 +551,10 @@ impl AffectedFilesHandler<'_> {
         let Some(file) = self.program.p().get_source_file_by_path(path) else {
             return;
         };
+        if let Some(stub) = file.stat_stub() {
+            self.needed_stubs.borrow_mut().push(stub.file_index as usize);
+            return;
+        }
         self.remove_semantic_diagnostics_of(path.clone());
         // Even though the js emit doesnt change and we are already handling dts emit and semantic diagnostics
         // we need to update the signature to reflect correctness of the signature(which is output d.ts emit) of this file
@@ -609,10 +626,31 @@ fn sorted(mut paths: Vec<Path>) -> Vec<Path> {
     paths
 }
 
+pub enum PartialAffectedOutcome {
+    Ready,
+    NeedMoreFiles(Vec<usize>),
+    Fallback,
+}
+
 // affectedfileshandler.go:361
 pub fn collect_all_affected_files(ctx: &Context, program: &Program) {
+    let _ = collect_all_affected_files_inner(ctx, program, false);
+}
+
+pub fn collect_all_affected_files_partial(
+    ctx: &Context,
+    program: &Program,
+) -> PartialAffectedOutcome {
+    collect_all_affected_files_inner(ctx, program, true)
+}
+
+fn collect_all_affected_files_inner(
+    ctx: &Context,
+    program: &Program,
+    partial: bool,
+) -> PartialAffectedOutcome {
     if program.snapshot.changed_files_set.size() == 0 {
-        return;
+        return PartialAffectedOutcome::Ready;
     }
 
     let handler = AffectedFilesHandler {
@@ -625,14 +663,26 @@ pub fn collect_all_affected_files(ctx: &Context, program: &Program) {
         cleaned_diagnostics_of_lib_files: Cell::new(false),
         seen_file_and_references: RefCell::new(FxHashMap::default()),
         precomputed: RefCell::new(FxHashMap::default()),
+        needed_stubs: RefCell::new(Vec::new()),
     };
     let mut result: FxHashSet<P<SourceFile>> = FxHashSet::default();
     for file in sorted(program.snapshot.changed_files_set.keys()) {
         handler.collect_files_affected_by(&file, &mut result);
+        if partial {
+            if handler.has_all_files_excluding_default_library_file.get() {
+                return PartialAffectedOutcome::Fallback;
+            }
+            if !handler.needed_stubs.borrow().is_empty() {
+                let mut stubs = std::mem::take(&mut *handler.needed_stubs.borrow_mut());
+                stubs.sort_unstable();
+                stubs.dedup();
+                return PartialAffectedOutcome::NeedMoreFiles(stubs);
+            }
+        }
     }
 
     if ctx.err().is_some() {
-        return;
+        return PartialAffectedOutcome::Ready;
     }
 
     // For all the affected files, get all the files that would need to change their dts or js files,
@@ -644,6 +694,9 @@ pub fn collect_all_affected_files(ctx: &Context, program: &Program) {
     // one in turn, one emit per file. Compute them with one emit instead: each checker still emits its files in
     // the same (sorted) order, so every checker goes through the same states and the signatures are the same.
     if handler.has_all_files_excluding_default_library_file.get() {
+        if partial {
+            return PartialAffectedOutcome::Fallback;
+        }
         let to_compute: Vec<P<SourceFile>> =
             result.iter().copied().filter(|&f| handler.needs_dts_signature(f)).collect();
         if to_compute.len() > 1 {
@@ -660,8 +713,15 @@ pub fn collect_all_affected_files(ctx: &Context, program: &Program) {
         // remove the cached semantic diagnostics and handle dts emit and js emit if needed
         let dts_may_change = handler.get_dts_may_change(file.path().clone(), emit_kind);
         handler.handle_dts_may_change_of_affected_file(&dts_may_change, file);
+        if partial && !handler.needed_stubs.borrow().is_empty() {
+            let mut stubs = std::mem::take(&mut *handler.needed_stubs.borrow_mut());
+            stubs.sort_unstable();
+            stubs.dedup();
+            return PartialAffectedOutcome::NeedMoreFiles(stubs);
+        }
     }
 
     // Update the snapshot with the new state
     handler.update_snapshot();
+    PartialAffectedOutcome::Ready
 }

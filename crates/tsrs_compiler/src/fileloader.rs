@@ -167,7 +167,7 @@ pub struct JsxRuntimeImportSpecifier {
 
 // fileloader.go:337 (Go runs it on the loader before creating the resolver; it only needs the options and the host,
 // and returns the builder the loader keeps)
-fn add_project_reference_tasks(
+pub(crate) fn add_project_reference_tasks(
     ctx: &Context,
     opts: &ProgramConfig,
     host: &Arc<dyn CompilerHost>,
@@ -1101,22 +1101,22 @@ pub(crate) fn parse_options_for(
 // sequential load consumes them exactly as if it had resolved on the spot.
 pub(crate) struct PrefetchedResolutions {
     pub(crate) referenced_files: Vec<(String, Option<SourceFileFromReferenceDiagnostic>)>,
-    synthetic_imports: SyntheticImports,
+    pub(crate) synthetic_imports: SyntheticImports,
     pub(crate) imports: Vec<Option<PrefetchedImport>>,
     pub(crate) type_references: Vec<(P<ResolvedTypeReferenceDirective>, Vec<DiagAndArgs>)>,
     // The task's path as its include reasons store it (`parseTask::reason_path`), when a prepared sub task needed one.
     pub(crate) reason_path: Option<&'static str>,
     // The file's resolutions keyed by module name and mode, inserted in import order: the map the sequential load
     // would build.
-    resolutions_in_file: ModeAwareCache<P<ResolvedModule>>,
+    pub(crate) resolutions_in_file: ModeAwareCache<P<ResolvedModule>>,
 }
 
 /// The imports that `importHelpers` (`tslib`) and the automatic JSX runtime add to a file, in the order in which they
 /// precede its own (the start of Go's resolveImportsAndModuleAugmentations).
 #[derive(Default)]
-struct SyntheticImports {
-    helpers: Option<P<Node>>,
-    jsx_runtime: Option<P<JsxRuntimeImportSpecifier>>,
+pub(crate) struct SyntheticImports {
+    pub(crate) helpers: Option<P<Node>>,
+    pub(crate) jsx_runtime: Option<P<JsxRuntimeImportSpecifier>>,
 }
 
 impl SyntheticImports {
@@ -1167,7 +1167,7 @@ impl PrefetchedResolutions {
 }
 
 pub(crate) struct PrefetchedImport {
-    resolution: Result<(P<ResolvedModule>, Vec<DiagAndArgs>), String>,
+    pub(crate) resolution: Result<(P<ResolvedModule>, Vec<DiagAndArgs>), String>,
     // The import's resolution mode.
     mode: ResolutionMode,
     // For a resolved module that `resolved_import_sub_task` adds to the program: the sub task's fields, so the
@@ -1195,13 +1195,13 @@ pub(crate) struct PrefetchContext<'a> {
     pub(crate) host: &'a dyn CompilerHost,
     pub(crate) resolver: &'a dyn Resolver,
     pub(crate) project_references: &'a ProjectReferenceFileMapperBuilder,
-    supported_extensions: &'a [Vec<String>],
-    supported_extensions_with_json: &'a [Vec<String>],
-    content_mapper_mu: &'a Mutex<ContentMapperBookkeeping>,
+    pub(crate) supported_extensions: &'a [Vec<String>],
+    pub(crate) supported_extensions_with_json: &'a [Vec<String>],
+    pub(crate) content_mapper_mu: &'a Mutex<ContentMapperBookkeeping>,
     pub(crate) default_library_path: &'a str,
     // The tasks that exist when the round starts (read-only until its sequential load).
     pub(crate) task_data_by_path: &'a FxHashMap<Path, crate::filesparser::DataId>,
-    datas: &'a [crate::filesparser::ParseTaskData],
+    pub(crate) datas: &'a [crate::filesparser::ParseTaskData],
 }
 
 impl FileLoader {
@@ -2241,7 +2241,7 @@ fn get_inferred_library_name_resolve_from(
     )
 }
 
-fn get_mode_for_type_reference_directive_in_file(
+pub(crate) fn get_mode_for_type_reference_directive_in_file(
     ref_: P<FileReference>,
     file: P<SourceFile>,
     meta: &SourceFileMetaData,

@@ -1844,6 +1844,17 @@ pub trait HasFileName {
 const CHECK_LEAF: u8 = 1;
 const CHECK_LEAF_EXPORTS: u8 = 2;
 
+/// Metadata preserved on an unloaded stub `SourceFile` created for a stat-verified unchanged
+/// external module during partial incremental loading.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StatStubInfo {
+    pub text_len: u32,
+    pub import_count: u32,
+    pub has_exports: bool,
+    pub has_alias_exports: bool,
+    pub file_index: u32,
+}
+
 pub struct SourceFile {
     node: OwnedCell<Option<P<Node>>>, // back pointer to the SourceFile node, set by the factory
     pub(crate) declaration_base: DeclarationBase,
@@ -1915,6 +1926,8 @@ pub struct SourceFile {
     // (`tsrs_compiler` fileregions.rs): `CHECK_LEAF`, with `CHECK_LEAF_EXPORTS` added when its export table has an
     // entry, else 0. See `is_check_leaf`.
     check_leaf: AtomicU8,
+    // tsrs-only: set on an unloaded stub `SourceFile` during stat-first partial incremental loading.
+    stat_stub: OwnedCell<Option<StatStubInfo>>,
 
     // Fields set by ECMALineMap
     ecma_line_map: OnceLock<&'static [u32]>,
@@ -2005,6 +2018,7 @@ impl NodeFactory {
                 global_exports: OwnedCell::new(None),
                 has_expando_assignments: OwnedCell::new(false),
                 check_leaf: AtomicU8::new(0),
+                stat_stub: OwnedCell::new(None),
                 ecma_line_map: OnceLock::new(),
                 position_map: OnceLock::new(),
                 token_cache: std::sync::Mutex::new(FxHashMap::default()),
@@ -2442,6 +2456,35 @@ impl SourceFile {
         };
         // Relaxed: see `is_check_leaf`.
         self.check_leaf.store(state, Ordering::Relaxed);
+    }
+
+    /// Whether this `SourceFile` is a lightweight placeholder for an unchanged external module
+    /// whose bytes were verified via filesystem metadata during incremental loading.
+    #[inline]
+    pub fn is_stat_stub(&self) -> bool {
+        self.stat_stub.get().is_some()
+    }
+
+    #[inline]
+    pub fn stat_stub(&self) -> Option<StatStubInfo> {
+        self.stat_stub.get()
+    }
+
+    pub fn set_stat_stub(&self, info: StatStubInfo) {
+        self.stat_stub.set(Some(info));
+        self.is_bound.store(true, Ordering::Release);
+    }
+
+    /// Byte length used for checker-assignment weights: real text length or cached stub length.
+    #[inline]
+    pub fn text_len_for_weight(&self) -> usize {
+        self.stat_stub.get().map_or(self.text.len(), |stub| stub.text_len as usize)
+    }
+
+    /// Import count used for checker-assignment weights: real imports length or cached stub count.
+    #[inline]
+    pub fn imports_len_for_weight(&self) -> usize {
+        self.stat_stub.get().map_or_else(|| self.imports().len(), |stub| stub.import_count as usize)
     }
 
     // GetPositionMap returns the PositionMap for this source file, computing it lazily.

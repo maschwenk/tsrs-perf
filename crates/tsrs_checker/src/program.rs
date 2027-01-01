@@ -98,4 +98,20 @@ pub trait Program: Send + Sync {
     fn hidden_by_ts_ignore(&self, _diagnostic: P<Diagnostic>) -> bool {
         false
     }
+
+    /// Called when a whole-program export scan encounters an unloaded stat-stub module that
+    /// re-exports symbols from other modules. Returns `true` if the stub provably cannot re-export
+    /// any symbol declared in `symbol_declaring_files`; otherwise records that a full reload is
+    /// required and returns `false`.
+    fn can_skip_stat_stub_alias_exporter(
+        &self,
+        _stub: P<SourceFile>,
+        _symbol_declaring_files: &[P<SourceFile>],
+    ) -> bool {
+        false
+    }
+
+    /// Records that type checking attempted to resolve or inspect an unloaded stat-stub file at
+    /// `file_index`, requiring hydration or a full program load.
+    fn note_stat_stub_hit(&self, _file_index: u32) {}
 }

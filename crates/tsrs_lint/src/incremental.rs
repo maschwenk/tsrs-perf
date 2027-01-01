@@ -33,21 +33,24 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_ast::{self as ast, Kind, Node, SourceFile};
 use tsrs_compiler::Program;
+use tsrs_compiler::partial::{PartialFileSpec, PartialRedirectSpec, PreparsedFile, StatStubGraph};
 use tsrs_core::tspath::{self, Path};
 use tsrs_core::{CompilerOptions, P, Tristate, json, json::Value};
+use tsrs_incremental::BuildInfo;
 use tsrs_incremental::referencemap::ReferenceMap;
 use tsrs_incremental::snapshot::Snapshot;
-use tsrs_incremental::{BuildInfo, BuildInfoReader};
+use tsrs_incremental::statcache::{SnapshotClock, StatCache, StatDiff};
 use tsrs_tsoptions::ParsedCommandLine;
+use tsrs_vfs::FS;
 use xxhash_rust::xxh3::{Xxh3, xxh3_64, xxh3_128};
 
 use crate::engine::Options;
 use crate::payload::{ConfiguredRule, Payload};
 use crate::type_matches_specifier::unexpected_package_name;
-use affected::{Affected, affected_files};
+use affected::{Affected, AffectedOutcome, affected_files, affected_files_partial};
 use cache::{Cache, Entry, Frame};
 use parts::{Name, PartHashes, declared_names, has_alias, names_from_others};
-use shape::{module_file, relative_name};
+use shape::{module_file, relative_name, relative_name_with_case};
 
 /// Where `--incremental` keeps its files.
 #[derive(Clone, Debug)]
@@ -79,9 +82,52 @@ pub(crate) enum Outcome {
     Rerun,
 }
 
+/// Maximum number of stat-dirty files for which partial program loading is attempted before
+/// falling back to a full program load.
+const MAX_PARTIAL_DIRTY_FILES: usize = 256;
+
+/// Outcome of the pre-program stat-first check in `engine::lint_program`.
+pub(crate) enum StatFastPath {
+    /// Zero files changed and every requested file was served from `.lintcache` without building a `Program`.
+    Done,
+    /// A small number of external modules changed (or need re-linting): build a partial `Program`.
+    Partial { stat_cache: Box<StatCache>, actually_changed: Vec<usize>, extra_seeds: Vec<usize> },
+    /// Fall back to full `create_program` + `Session::lint`.
+    Fallback,
+}
+
+/// Outcome of [`Session::lint_partial`].
+pub(crate) enum PartialLintOutcome {
+    /// Output written and cache updated.
+    Done,
+    /// Unlocated diagnostic: full non-incremental rerun required.
+    Rerun,
+    /// Partial assumptions broke (e.g. hub export edit, new external file, or unloaded alias exporter):
+    /// nothing was written; caller should fall back to full `create_program` + `Session::lint`.
+    Fallback(Session),
+}
+
 struct Stored {
-    build_info: BuildInfo,
+    build_info_text: String,
+    build_info_hash: u128,
+    build_info: Option<BuildInfo>,
     cache: Cache,
+    stat_cache: Option<StatCache>,
+}
+
+impl Stored {
+    fn ensure_build_info(&mut self) -> Option<&BuildInfo> {
+        if self.build_info.is_none() {
+            let parsed =
+                BuildInfo::unmarshal_with_canonical_diagnostics(&self.build_info_text, true)
+                    .ok()?;
+            if !has_valid_ids(&parsed) {
+                return None;
+            }
+            self.build_info = Some(parsed);
+        }
+        self.build_info.as_ref()
+    }
 }
 
 enum Loaded {
@@ -98,7 +144,10 @@ pub(crate) struct Session {
     root: String,
     build_info_file: PathBuf,
     cache_file: PathBuf,
+    clock: SnapshotClock,
     stored: Option<JoinHandle<Loaded>>,
+    /// Already-joined result from `try_stat_fast_path`, reused by `lint` or `lint_partial`.
+    loaded: Option<Loaded>,
     /// What the client asked for besides rules, for `ProgramFacts::fingerprint`.
     request: String,
     /// `--fix` or `--fix-suggestions`: a report must come with its edits, which are not stored.
@@ -130,25 +179,46 @@ fn load_stored(cache_file: &FilePath, build_info_file: &FilePath) -> Loaded {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Loaded::Missing,
         Err(_) => return Loaded::Unusable,
     };
-    let Ok(build_info) = std::fs::read_to_string(build_info_file) else {
+    let Ok(build_info_text) = std::fs::read_to_string(build_info_file) else {
         return Loaded::Unusable;
     };
-    let Some(cache) = Cache::decode(&cache, &build_info) else {
+    let Some(mut cache) = Cache::decode(&cache, &build_info_text) else {
         return Loaded::Unusable;
     };
-    let Ok(build_info) = BuildInfo::unmarshal_with_canonical_diagnostics(&build_info, true) else {
-        // `Cache::decode` already verified magic, checksum, and the 128-bit hash of `build_info`,
-        // so valid JSON rejected here belongs to another diagnostic policy (e.g. `TSRS_FAST=0`).
-        return if json::unmarshal(&build_info).is_ok() {
-            Loaded::Incompatible
-        } else {
-            Loaded::Unusable
+    let build_info_hash = xxh3_128(build_info_text.as_bytes());
+    let stat_cache_bytes = std::mem::take(&mut cache.stat_cache);
+    let stat_cache = if stat_cache_bytes.is_empty() {
+        None
+    } else {
+        StatCache::decode(&stat_cache_bytes, &build_info_text)
+    };
+    // When a valid `StatCache` is embedded, defer unmarshaling the `.tsbuildinfo` JSON until needed
+    // so Case 0 (zero files changed) skips JSON parsing completely.
+    let build_info = if stat_cache.is_some() {
+        None
+    } else {
+        let Ok(parsed) = BuildInfo::unmarshal_with_canonical_diagnostics(&build_info_text, true)
+        else {
+            // `Cache::decode` already verified magic, checksum, and the 128-bit hash of `build_info`,
+            // so valid JSON rejected here belongs to another diagnostic policy (e.g. `TSRS_FAST=0`).
+            return if json::unmarshal(&build_info_text).is_ok() {
+                Loaded::Incompatible
+            } else {
+                Loaded::Unusable
+            };
         };
+        if !has_valid_ids(&parsed) {
+            return Loaded::Unusable;
+        }
+        Some(parsed)
     };
-    if !has_valid_ids(&build_info) {
-        return Loaded::Unusable;
-    }
-    Loaded::Valid(Box::new(Stored { build_info, cache }))
+    Loaded::Valid(Box::new(Stored {
+        build_info_text,
+        build_info_hash,
+        build_info,
+        cache,
+        stat_cache,
+    }))
 }
 
 impl Session {
@@ -161,6 +231,7 @@ impl Session {
         options: Options,
         cwd: &str,
         requested_count: usize,
+        clock: SnapshotClock,
     ) -> Option<Session> {
         let compiler_options = config.compiler_options()?;
         // A mapper's reports depend on more than the program's files. `composite` with `"incremental": false` is an
@@ -210,7 +281,9 @@ impl Session {
             root,
             build_info_file,
             cache_file,
+            clock,
             stored,
+            loaded: None,
             request: format!(
                 "syntactic={} semantic={} program={} external={} fast={}",
                 payload.report_syntactic,
@@ -231,6 +304,629 @@ impl Session {
         })
     }
 
+    fn stat_options_hash(&self) -> u128 {
+        let mut h = Xxh3::new();
+        h.update(b"tsrs-lint-stat-v1\0");
+        h.update(self.request.as_bytes());
+        h.update(b"\0");
+        h.update(tsrs_incremental::TSRS_VERSION.as_bytes());
+        h.update(&[
+            u8::from(self.names_packages),
+            u8::from(tsrs_core::lazymembers::enabled()),
+            u8::from(tsrs_compiler::lazy_dts_allowed()),
+            u8::from(tsrs_core::compat::go_compatible_history()),
+            u8::from(tsrs_core::compat::fast_union_traversal()),
+        ]);
+        h.digest128()
+    }
+
+    fn take_loaded(&mut self) -> Loaded {
+        if let Some(loaded) = self.loaded.take() {
+            return loaded;
+        }
+        self.stored.take().and_then(|stored| stored.join().ok()).unwrap_or(Loaded::Missing)
+    }
+
+    /// Attempts to satisfy the lint request before building a full `Program` using `.statcache`:
+    /// - Zero files changed (or all stat-dirty files hash-matched): serves cached frames directly.
+    /// - Small number of pure external modules changed: returns [`StatFastPath::Partial`] to load
+    ///   only their dependency closure.
+    /// - Otherwise: returns [`StatFastPath::Fallback`] leaving `self.loaded` populated for [`Self::lint`].
+    pub(crate) fn try_stat_fast_path(
+        &mut self,
+        config: &ParsedCommandLine,
+        files: &[(String, bool)],
+        fs: &dyn FS,
+        default_lib_path: &str,
+        single_threaded: bool,
+        file_configs: &BTreeMap<String, &[ConfiguredRule]>,
+        writer: &mut dyn Write,
+        unmatched: &mut Vec<String>,
+    ) -> Result<StatFastPath, String> {
+        // Source overrides or project references / content mappers always use the full path.
+        if !self.saves
+            || !config.content_mappers().is_empty()
+            || !config.resolved_project_reference_paths().is_empty()
+        {
+            return Ok(StatFastPath::Fallback);
+        }
+        let loaded = self.take_loaded();
+        let Loaded::Valid(mut stored) = loaded else {
+            self.loaded = Some(loaded);
+            return Ok(StatFastPath::Fallback);
+        };
+        let Some(mut stat_cache) = stored.stat_cache.take() else {
+            self.loaded = Some(Loaded::Valid(stored));
+            return Ok(StatFastPath::Fallback);
+        };
+        let case_sensitive = fs.use_case_sensitive_file_names();
+        let options_hash = self.stat_options_hash();
+        let diff = stat_cache.validate_and_diff(
+            config,
+            fs,
+            &self.root,
+            default_lib_path,
+            options_hash,
+            single_threaded,
+        );
+        let StatDiff::Valid { dirty } = diff else {
+            self.loaded = Some(Loaded::Valid(stored));
+            return Ok(StatFastPath::Fallback);
+        };
+
+        // Verify the request + config + implicit-targets fingerprint matches `.lintcache`.
+        let implicit_paths: Vec<Path> = stat_cache
+            .implicit_targets
+            .iter()
+            .filter_map(|&idx| {
+                stat_cache
+                    .files
+                    .get(idx as usize)
+                    .map(|f| tspath::to_path(&f.file_name, &self.root, case_sensitive))
+            })
+            .collect();
+        let fingerprint = compute_fingerprint(
+            &self.request,
+            &self.root,
+            case_sensitive,
+            &implicit_paths,
+            config,
+            fs,
+        );
+        if fingerprint != stored.cache.fingerprint {
+            self.loaded = Some(Loaded::Valid(stored));
+            return Ok(StatFastPath::Fallback);
+        }
+
+        // Hash-check any stat-dirty files to distinguish genuine edits from touches / racy-clean files.
+        let mut verified_unchanged: Vec<usize> = Vec::new();
+        let mut actually_changed: Vec<usize> = Vec::new();
+        if !dirty.is_empty() {
+            if dirty.len() > MAX_PARTIAL_DIRTY_FILES {
+                self.loaded = Some(Loaded::Valid(stored));
+                return Ok(StatFastPath::Fallback);
+            }
+            let Some(build_info) = stored.ensure_build_info() else {
+                self.loaded = Some(Loaded::Valid(stored));
+                return Ok(StatFastPath::Fallback);
+            };
+            if stat_cache.files.len() != build_info.file_infos.len() {
+                self.loaded = Some(Loaded::Valid(stored));
+                return Ok(StatFastPath::Fallback);
+            }
+            for &idx in &dirty {
+                let Some(text) = fs.read_file(&stat_cache.files[idx].file_name) else {
+                    self.loaded = Some(Loaded::Valid(stored));
+                    return Ok(StatFastPath::Fallback);
+                };
+                let hash = tsrs_incremental::compute_hash(&text, false);
+                let old_version = build_info.file_infos[idx].get_file_info().version;
+                if hash == old_version {
+                    verified_unchanged.push(idx);
+                } else {
+                    actually_changed.push(idx);
+                }
+            }
+        }
+
+        if !actually_changed.is_empty() {
+            // If any changed file is global/script/ambient/augmentation/JS/JSON/etc., do full load.
+            if actually_changed.iter().any(|&idx| stat_cache.files[idx].must_always_load()) {
+                self.loaded = Some(Loaded::Valid(stored));
+                return Ok(StatFastPath::Fallback);
+            }
+            if !verified_unchanged.is_empty() {
+                stat_cache.refresh_verified_clean(&verified_unchanged, self.clock);
+            }
+            self.loaded = Some(Loaded::Valid(stored));
+            return Ok(StatFastPath::Partial {
+                stat_cache: Box::new(stat_cache),
+                actually_changed,
+                extra_seeds: Vec::new(),
+            });
+        }
+
+        // Zero files changed: verify every requested file is reusable in `stored.cache.entries`.
+        let mut path_to_idx: FxHashMap<Path, u32> =
+            FxHashMap::with_capacity_and_hasher(stat_cache.files.len(), rustc_hash::FxBuildHasher);
+        for (i, entry) in stat_cache.files.iter().enumerate() {
+            path_to_idx
+                .insert(tspath::to_path(&entry.file_name, &self.root, case_sensitive), i as u32);
+        }
+        for redirect in &stat_cache.redirects {
+            path_to_idx.insert(
+                tspath::to_path(&redirect.file_name, &self.root, case_sensitive),
+                redirect.target_index,
+            );
+        }
+        let entries_by_idx: FxHashMap<u32, &Entry> =
+            stored.cache.entries.iter().map(|(idx, entry)| (*idx, entry)).collect();
+        let has_moved = stored.cache.root != self.root;
+        let mut listed: FxHashSet<u32> = FxHashSet::default();
+        let mut rule_hashes: FxHashMap<*const ConfiguredRule, u128> = FxHashMap::default();
+        let mut dropped_candidates: Vec<String> = Vec::new();
+        let mut matched_indices: Vec<Option<u32>> = Vec::with_capacity(files.len());
+        let mut unreusable_seeds: Vec<usize> = Vec::new();
+        let mut program_file_count = 0usize;
+
+        for (name, candidate) in files {
+            let path = tspath::to_path(name, &self.root, case_sensitive);
+            let Some(&idx) = path_to_idx.get(&path) else {
+                if *candidate {
+                    dropped_candidates.push(name.clone());
+                } else if tsrs_core::get_script_kind_from_file_name(name)
+                    != tsrs_core::ScriptKind::Unknown
+                {
+                    // Non-candidate script file absent from program: let full path report the error.
+                    self.loaded = Some(Loaded::Valid(stored));
+                    return Ok(StatFastPath::Fallback);
+                } else {
+                    program_file_count += 1;
+                    matched_indices.push(None);
+                }
+                continue;
+            };
+            program_file_count += 1;
+            if !listed.insert(idx) {
+                // Listed twice under two names: let full path handle it.
+                self.loaded = Some(Loaded::Valid(stored));
+                return Ok(StatFastPath::Fallback);
+            }
+            let rules = file_configs.get(name).copied().unwrap_or_default();
+            let rules_hash = *rule_hashes
+                .entry(rules.as_ptr())
+                .or_insert_with(|| hash_rules_with_case(case_sensitive, &self.root, rules));
+            let reusable = entries_by_idx.get(&idx).is_some_and(|entry| {
+                entry.rules == rules_hash
+                    && !entry.frames.iter().any(|frame| {
+                        self.fixes && frame.is_rule_report()
+                            || has_moved && frame.has_absolute_path()
+                    })
+            });
+            if !reusable {
+                unreusable_seeds.push(idx as usize);
+                if unreusable_seeds.len() > MAX_PARTIAL_DIRTY_FILES {
+                    self.loaded = Some(Loaded::Valid(stored));
+                    return Ok(StatFastPath::Fallback);
+                }
+            }
+            matched_indices.push(Some(idx));
+        }
+
+        if !unreusable_seeds.is_empty() {
+            if !verified_unchanged.is_empty() {
+                stat_cache.refresh_verified_clean(&verified_unchanged, self.clock);
+            }
+            self.loaded = Some(Loaded::Valid(stored));
+            return Ok(StatFastPath::Partial {
+                stat_cache: Box::new(stat_cache),
+                actually_changed: Vec::new(),
+                extra_seeds: unreusable_seeds,
+            });
+        }
+
+        // Everything verified clean and reusable! Write cached frames directly.
+        unmatched.extend(dropped_candidates);
+        if program_file_count > 0 {
+            let mut output = Vec::new();
+            for idx in matched_indices.into_iter().flatten() {
+                let entry = entries_by_idx[&idx];
+                if !entry.frames.is_empty() {
+                    let path = cache::json_path(&stat_cache.files[idx as usize].file_name);
+                    for frame in &entry.frames {
+                        frame.write(&path, &mut output);
+                    }
+                }
+            }
+            writer.write_all(&output).map_err(|error| error.to_string())?;
+            self.report_stats(program_file_count, 0);
+        }
+        if !verified_unchanged.is_empty()
+            && self.saves
+            && stat_cache.refresh_verified_clean(&verified_unchanged, self.clock)
+        {
+            stored.cache.stat_cache = stat_cache.encode();
+            let _ = write_file(
+                &self.cache_file,
+                &stored.cache.encode_with_hash(stored.build_info_hash),
+            );
+        }
+        Ok(StatFastPath::Done)
+    }
+
+    /// Runs incremental linting on a stat-first partial `Program` when a small number of pure
+    /// external modules changed, iteratively expanding the loaded closure on export edits while
+    /// reusing already-parsed files across stages.
+    pub(crate) fn lint_partial<B, R>(
+        mut self,
+        files: &[(String, bool)],
+        file_configs: &BTreeMap<String, &[ConfiguredRule]>,
+        writer: &mut dyn Write,
+        unmatched: &mut Vec<String>,
+        stat_cache: &StatCache,
+        actually_changed: &[usize],
+        extra_seeds: &[usize],
+        mut build_program: B,
+        mut run: R,
+    ) -> Result<PartialLintOutcome, String>
+    where
+        B: FnMut(
+            &[PartialFileSpec],
+            &[PartialRedirectSpec],
+            &FxHashSet<usize>,
+            &mut FxHashSet<usize>,
+            &mut FxHashMap<usize, PreparsedFile>,
+            StatStubGraph,
+            usize,
+        ) -> Option<crate::engine::ProgramOwner>,
+        R: FnMut(&'static Program, &[String], &mut dyn Write) -> Result<(), String>,
+    {
+        let Loaded::Valid(mut stored) = self.take_loaded() else {
+            return Ok(PartialLintOutcome::Fallback(self));
+        };
+        if stored.ensure_build_info().is_none_or(|bi| bi.file_infos.len() != stat_cache.files.len())
+        {
+            self.loaded = Some(Loaded::Valid(stored));
+            return Ok(PartialLintOutcome::Fallback(self));
+        }
+        let total_files = stat_cache.files.len();
+        let max_load_files = (total_files / 4).max(2048);
+        let mut seeds = Vec::with_capacity(actually_changed.len() + extra_seeds.len());
+        seeds.extend_from_slice(actually_changed);
+        seeds.extend_from_slice(extra_seeds);
+        let (shell_set, mut demand_set) = stat_cache.initial_shell_and_demand(&seeds);
+        if shell_set.union(&demand_set).count() > max_load_files {
+            self.loaded = Some(Loaded::Valid(stored));
+            return Ok(PartialLintOutcome::Fallback(self));
+        }
+
+        let (specs, redirects, base_graph) = stat_cache.to_partial_inputs();
+        let mut preparsed: FxHashMap<usize, PreparsedFile> = FxHashMap::default();
+        let mut current_module_imports = base_graph.module_imports;
+        let mut current_forward = base_graph.forward;
+        let ambient_files = base_graph.ambient_files;
+        let case_sensitive = stat_cache.case_sensitive;
+        let file_indices: FxHashMap<Path, u32> =
+            specs.iter().enumerate().map(|(i, s)| (s.path.clone(), i as u32)).collect();
+        let mut stub_retries = 0usize;
+
+        loop {
+            let graph = StatStubGraph::new(
+                current_module_imports.clone(),
+                current_forward.clone(),
+                ambient_files.clone(),
+                file_indices.clone(),
+            );
+            let Some(program_owner) = build_program(
+                &specs,
+                &redirects,
+                &shell_set,
+                &mut demand_set,
+                &mut preparsed,
+                graph,
+                max_load_files,
+            ) else {
+                self.loaded = Some(Loaded::Valid(stored));
+                return Ok(PartialLintOutcome::Fallback(self));
+            };
+            let program = program_owner.program();
+
+            // Verify every edited file remained a pure external module (not converted into a script,
+            // global augmentation, ambient module, or `@ts-check` file).
+            let edited_stayed_pure = actually_changed.iter().all(|&idx| {
+                let sf = program.get_source_files()[idx];
+                !sf.is_stat_stub()
+                    && ast::is_external_module(sf)
+                    && matches!(
+                        sf.script_kind.get(),
+                        tsrs_core::ScriptKind::TS | tsrs_core::ScriptKind::TSX
+                    )
+                    && sf.module_augmentations().is_empty()
+                    && sf.ambient_module_names().is_empty()
+                    && sf.pattern_ambient_modules().is_empty()
+                    && sf.global_exports().is_none_or(|g| g.is_empty())
+                    && sf.check_js_directive.get().is_none()
+            });
+            if !edited_stayed_pure || !program.get_program_diagnostics().is_empty() {
+                drop(program_owner);
+                self.loaded = Some(Loaded::Valid(stored));
+                return Ok(PartialLintOutcome::Fallback(self));
+            }
+
+            // Update tracked edges from any newly preparsed files for potential next stage.
+            #[expect(
+                clippy::iter_over_hash_type,
+                reason = "writes independent vector slots by index"
+            )]
+            for (&idx, entry) in &preparsed {
+                current_module_imports[idx].clone_from(&entry.module_import_targets);
+                current_forward[idx].clone_from(&entry.all_targets);
+            }
+
+            let mut program_files = Vec::with_capacity(files.len());
+            let mut dropped_candidates = Vec::new();
+            for (name, candidate) in files {
+                if *candidate && program.get_source_file(name).is_none() {
+                    dropped_candidates.push(name.clone());
+                } else {
+                    program_files.push(name.clone());
+                }
+            }
+            if program_files.is_empty() {
+                unmatched.extend(dropped_candidates);
+                return Ok(PartialLintOutcome::Done);
+            }
+            let Some(requested) =
+                requested_files(program, &self.root, &program_files, file_configs)
+            else {
+                drop(program_owner);
+                self.loaded = Some(Loaded::Valid(stored));
+                return Ok(PartialLintOutcome::Fallback(self));
+            };
+
+            let Some(mut old) = OldState::from_stored(&stored, program) else {
+                drop(program_owner);
+                self.loaded = Some(Loaded::Valid(stored));
+                return Ok(PartialLintOutcome::Fallback(self));
+            };
+            let changed_paths: FxHashSet<Path> = actually_changed
+                .iter()
+                .map(|&idx| program.get_source_files()[idx].path().clone())
+                .collect();
+            let facts = ProgramFacts::new_partial(
+                program,
+                &self.root,
+                &self.request,
+                self.names_packages,
+                stat_cache,
+                &old,
+                &changed_paths,
+            );
+            if stored.cache.fingerprint != facts.fingerprint {
+                drop(program_owner);
+                self.loaded = Some(Loaded::Valid(stored));
+                return Ok(PartialLintOutcome::Fallback(self));
+            }
+
+            let state = new_state(program, Some(old.program));
+            let mut lint_files = |is_linted: &[bool]| {
+                let names: Vec<String> = program_files
+                    .iter()
+                    .zip(is_linted)
+                    .filter(|&(_, &is_linted)| is_linted)
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                let mut output = Vec::new();
+                run(program, &names, &mut output)?;
+                Ok::<_, String>(
+                    frames_by_file(&output, program, &names).map(|found| (names.len(), found)),
+                )
+            };
+
+            let has_changed: Vec<bool> = requested
+                .iter()
+                .map(|file| {
+                    file.as_ref()
+                        .is_some_and(|file| state.snapshot.changed_files_set.has(file.file.path()))
+                })
+                .collect();
+            let Some((changed_count, mut frames)) = lint_files(&has_changed)? else {
+                return Ok(PartialLintOutcome::Rerun);
+            };
+            if program.hit_unloaded_stub() {
+                let hit = program.take_hit_stub_indices();
+                let prev_len = demand_set.len();
+                demand_set.extend(hit);
+                stub_retries += 1;
+                if demand_set.len() == prev_len
+                    || stub_retries > 4
+                    || shell_set.union(&demand_set).count() > max_load_files
+                {
+                    drop(program_owner);
+                    self.loaded = Some(Loaded::Valid(stored));
+                    return Ok(PartialLintOutcome::Fallback(self));
+                }
+                drop(program_owner);
+                continue;
+            }
+
+            let has_circle = |frames: &Vec<Frame>| frames.iter().any(Frame::is_about_circle);
+            let circular: FxHashSet<Path> = old
+                .entries
+                .iter()
+                .map(|(path, entry)| (path, &entry.frames))
+                .chain(&frames)
+                .filter(|(_, frames)| has_circle(frames))
+                .map(|(path, _)| path.clone())
+                .collect();
+
+            let affected = match affected_files_partial(
+                program,
+                &self.root,
+                &old,
+                &state.snapshot,
+                &facts,
+                &circular,
+            ) {
+                AffectedOutcome::NeedMoreFiles(needed) => {
+                    let prev_len = demand_set.len();
+                    demand_set.extend(needed);
+                    if demand_set.len() == prev_len
+                        || shell_set.union(&demand_set).count() > max_load_files
+                    {
+                        drop(program_owner);
+                        self.loaded = Some(Loaded::Valid(stored));
+                        return Ok(PartialLintOutcome::Fallback(self));
+                    }
+                    drop(program_owner);
+                    continue;
+                }
+                AffectedOutcome::Computed(affected) => affected,
+            };
+            if program.hit_unloaded_stub() {
+                let hit = program.take_hit_stub_indices();
+                let prev_len = demand_set.len();
+                demand_set.extend(hit);
+                stub_retries += 1;
+                if demand_set.len() == prev_len
+                    || stub_retries > 4
+                    || shell_set.union(&demand_set).count() > max_load_files
+                {
+                    drop(program_owner);
+                    self.loaded = Some(Loaded::Valid(stored));
+                    return Ok(PartialLintOutcome::Fallback(self));
+                }
+                drop(program_owner);
+                continue;
+            }
+            if affected.files.is_none() {
+                drop(program_owner);
+                self.loaded = Some(Loaded::Valid(stored));
+                return Ok(PartialLintOutcome::Fallback(self));
+            }
+
+            let has_moved = old.root != self.root;
+            let is_reusable = |file: &Requested| {
+                !affected.contains(file.file.path())
+                    && old.entries.get(file.file.path()).is_some_and(|entry| {
+                        entry.rules == file.rules
+                            && !entry.frames.iter().any(|frame| {
+                                self.fixes && frame.is_rule_report()
+                                    || has_moved && frame.has_absolute_path()
+                            })
+                    })
+            };
+            let is_reused: Vec<bool> =
+                requested.iter().map(|file| file.as_ref().is_some_and(is_reusable)).collect();
+
+            // Check whether any non-reused file that needs linting is still a stub.
+            let mut missing_lint_stubs: Vec<usize> = Vec::new();
+            for (file, &reused) in requested.iter().zip(&is_reused) {
+                if !reused
+                    && let Some(req) = file
+                    && let Some(stub) = req.file.stat_stub()
+                {
+                    missing_lint_stubs.push(stub.file_index as usize);
+                }
+            }
+            if !missing_lint_stubs.is_empty() {
+                let prev_len = demand_set.len();
+                demand_set.extend(missing_lint_stubs);
+                if demand_set.len() == prev_len
+                    || shell_set.union(&demand_set).count() > max_load_files
+                {
+                    drop(program_owner);
+                    self.loaded = Some(Loaded::Valid(stored));
+                    return Ok(PartialLintOutcome::Fallback(self));
+                }
+                drop(program_owner);
+                continue;
+            }
+
+            let mut linted_count = changed_count;
+            if is_reused
+                .iter()
+                .zip(&has_changed)
+                .any(|(is_reused, has_changed)| !is_reused && !has_changed)
+            {
+                let changed =
+                    requested.iter().zip(&has_changed).filter(|&(_, &has_changed)| has_changed);
+                let used: Vec<P<SourceFile>> = changed
+                    .filter_map(|(file, _)| Some(file.as_ref()?.file))
+                    .chain(affected.shapes.keys().copied())
+                    .collect();
+                program.renew_checkers(&used);
+                let is_linted: Vec<bool> = is_reused.iter().map(|is_reused| !is_reused).collect();
+                let Some((count, found)) = lint_files(&is_linted)? else {
+                    return Ok(PartialLintOutcome::Rerun);
+                };
+                linted_count = count;
+                frames = found;
+            }
+
+            if program.hit_unloaded_stub() {
+                let hit = program.take_hit_stub_indices();
+                let prev_len = demand_set.len();
+                demand_set.extend(hit);
+                stub_retries += 1;
+                if demand_set.len() == prev_len
+                    || stub_retries > 4
+                    || shell_set.union(&demand_set).count() > max_load_files
+                {
+                    drop(program_owner);
+                    self.loaded = Some(Loaded::Valid(stored));
+                    return Ok(PartialLintOutcome::Fallback(self));
+                }
+                drop(program_owner);
+                continue;
+            }
+
+            let _ = case_sensitive;
+            unmatched.extend(dropped_candidates);
+            let mut output = Vec::new();
+            for (file, &is_reused) in requested.iter().zip(&is_reused) {
+                let Some(Requested { file, .. }) = file else { continue };
+                let frames = if is_reused {
+                    &old.entries[file.path()].frames
+                } else if let Some(frames) = frames.get(file.path()) {
+                    frames
+                } else {
+                    continue;
+                };
+                if !frames.is_empty() {
+                    let path = cache::json_path(file.file_name());
+                    for frame in frames {
+                        frame.write(&path, &mut output);
+                    }
+                }
+            }
+            writer.write_all(&output).map_err(|error| error.to_string())?;
+            self.report_stats(program_files.len(), linted_count);
+
+            let has_changes = affected.files.as_ref().is_none_or(|files| !files.is_empty())
+                || state.snapshot.build_info_emit_pending.get();
+            if self.saves && (has_changes || linted_count > 0) {
+                old.entries.retain(|path, _| !affected.contains(path));
+                let linted = requested.iter().zip(&is_reused).filter(|&(_, &is_reused)| !is_reused);
+                self.update_entries(
+                    &mut old.entries,
+                    linted.filter_map(|(file, _)| file.as_ref()),
+                    std::mem::take(&mut frames),
+                );
+                self.save(
+                    program,
+                    state,
+                    &facts,
+                    affected,
+                    old.parts,
+                    old.entries,
+                    Some(stat_cache),
+                );
+            }
+            return Ok(PartialLintOutcome::Done);
+        }
+    }
+
     /// Lints `files` of `program` and writes the output for all of them. `run` lints the files it is given.
     pub(crate) fn lint(
         mut self,
@@ -247,9 +943,8 @@ impl Session {
         };
         let skip_new_cache =
             self.sparse || is_sparse_partial_request(files.len(), self.root_file_count);
-        let loaded =
-            self.stored.take().and_then(|stored| stored.join().ok()).unwrap_or(Loaded::Missing);
-        let stored = match loaded {
+        let loaded = self.take_loaded();
+        let mut stored = match loaded {
             Loaded::Valid(stored) => Some(*stored),
             Loaded::Unusable => {
                 // `Session::open` already removes unusable caches when `self.sparse`; only handle the case where
@@ -269,8 +964,12 @@ impl Session {
         }
         let facts = ProgramFacts::new(program, &self.root, &self.request, self.names_packages);
         let old = stored
+            .as_mut()
             .filter(|stored| stored.cache.fingerprint == facts.fingerprint)
-            .and_then(|stored| OldState::new(stored, program));
+            .and_then(|stored| {
+                stored.ensure_build_info()?;
+                OldState::from_stored(stored, program)
+            });
         let Some(mut old) = old else {
             let mut output = Vec::new();
             run(files, &mut output)?;
@@ -285,7 +984,7 @@ impl Session {
                 let mut entries = FxHashMap::default();
                 self.update_entries(&mut entries, requested.iter().flatten(), frames);
                 let parts = FxHashMap::default();
-                self.save(program, state, &facts, Affected::default(), parts, entries);
+                self.save(program, state, &facts, Affected::default(), parts, entries, None);
             }
             return Ok(Outcome::Done);
         };
@@ -392,7 +1091,7 @@ impl Session {
                 linted.filter_map(|(file, _)| file.as_ref()),
                 std::mem::take(&mut frames),
             );
-            self.save(program, state, &facts, affected, old.parts, old.entries);
+            self.save(program, state, &facts, affected, old.parts, old.entries, None);
         }
         Ok(Outcome::Done)
     }
@@ -417,7 +1116,8 @@ impl Session {
         }
     }
 
-    /// Writes both files. The results stand without them, so a failure is only a warning.
+    /// Writes both files (and the companion `.statcache` sidecar). The results stand without them,
+    /// so a failure is only a warning.
     fn save(
         &self,
         program: &'static Program,
@@ -426,6 +1126,7 @@ impl Session {
         affected: Affected,
         mut parts: FxHashMap<Path, PartHashes>,
         mut entries: FxHashMap<Path, Entry>,
+        previous_stat_cache: Option<&StatCache>,
     ) {
         let snapshot = state.snapshot;
         update_signatures(program, &self.root, &snapshot, facts, affected, &entries, &mut parts);
@@ -467,6 +1168,16 @@ impl Session {
             if let Some(entry) = entries.remove(file.path()) {
                 cache.entries.push((index as u32, entry));
             }
+        }
+        if let Some(stat_cache) = StatCache::build_from_program(
+            program,
+            program.command_line().get(),
+            &build_info,
+            self.clock,
+            self.stat_options_hash(),
+            previous_stat_cache,
+        ) {
+            cache.stat_cache = stat_cache.encode();
         }
         // The cache last: with an older one, or another run's, the hash in it does not match the build info.
         let write = |name: &FilePath, content: &[u8]| {
@@ -525,9 +1236,13 @@ fn requested_files(
 
 /// In the order the client named them, which is that of two reports on one node.
 fn hash_rules(program: &Program, root: &str, rules: &[ConfiguredRule]) -> u128 {
+    hash_rules_with_case(program.use_case_sensitive_file_names(), root, rules)
+}
+
+fn hash_rules_with_case(case_sensitive: bool, root: &str, rules: &[ConfiguredRule]) -> u128 {
     let mut text = String::new();
     for rule in rules {
-        let options = with_relative_paths(program, root, &rule.options);
+        let options = with_relative_paths(case_sensitive, root, &rule.options);
         text.extend(["\0", &rule.name, "\0", &json::marshal(&options).unwrap_or_default()]);
     }
     xxh3_128(text.as_bytes())
@@ -535,10 +1250,10 @@ fn hash_rules(program: &Program, root: &str, rules: &[ConfiguredRule]) -> u128 {
 
 /// `options` with the files that they name, as `{ from: "file", path }`, relative to the tsconfig's directory. An absolute
 /// path means another file of the project in another checkout.
-fn with_relative_paths(program: &Program, root: &str, options: &Value) -> Value {
+fn with_relative_paths(case_sensitive: bool, root: &str, options: &Value) -> Value {
     match options {
         Value::Array(values) => Value::Array(
-            values.iter().map(|value| with_relative_paths(program, root, value)).collect(),
+            values.iter().map(|value| with_relative_paths(case_sensitive, root, value)).collect(),
         ),
         Value::Object(object) => {
             let names_file =
@@ -548,9 +1263,9 @@ fn with_relative_paths(program: &Program, root: &str, options: &Value) -> Value 
                 *value = match value {
                     Value::String(path) if names_file && key == "path" && !path.is_empty() => {
                         let path = tspath::get_normalized_absolute_path(path, root);
-                        Value::String(relative_name(program, root, &path))
+                        Value::String(relative_name_with_case(case_sensitive, root, &path))
                     }
-                    _ => with_relative_paths(program, root, value),
+                    _ => with_relative_paths(case_sensitive, root, value),
                 };
             }
             Value::Object(object)
@@ -781,6 +1496,161 @@ impl ProgramFacts {
         facts
     }
 
+    /// Faster `ProgramFacts` builder for a stat-first partial `Program`: reuses cached `outside`,
+    /// `imported`, and `implicit` facts for unloaded stat-stub files while computing full facts
+    /// for all loaded files.
+    fn new_partial(
+        program: &'static Program,
+        root: &str,
+        request: &str,
+        names_packages: bool,
+        stat_cache: &StatCache,
+        old: &OldState,
+        changed_paths: &FxHashSet<Path>,
+    ) -> ProgramFacts {
+        let resolve = |file: P<SourceFile>, specifier: P<Node>| {
+            let module = program.get_resolved_module_from_module_specifier(file, specifier)?;
+            module_file(program, module.resolved_file_name)
+        };
+        let source_files = program.get_source_files();
+        let ambient_module_names: FxHashSet<&str> = source_files
+            .iter()
+            .filter(|sf| !sf.is_stat_stub())
+            .flat_map(|&file| {
+                let top_level = (!ast::is_external_or_common_js_module(file))
+                    .then(|| {
+                        file.statements()
+                            .nodes()
+                            .iter()
+                            .copied()
+                            .filter(|&statement| ast::is_module_with_string_literal_name(statement))
+                            .filter_map(|statement| statement.name().map(|name| name.text()))
+                    })
+                    .into_iter()
+                    .flatten();
+                file.ambient_module_names().iter().copied().chain(top_level)
+            })
+            .collect();
+        let augmentations_with_alias: FxHashSet<P<SourceFile>> = source_files
+            .iter()
+            .filter(|sf| !sf.is_stat_stub())
+            .flat_map(|&file| file.module_augmentations().iter().map(move |&name| (file, name)))
+            .filter(|(_, name)| {
+                ast::is_string_literal(*name)
+                    && !ambient_module_names.contains(name.text())
+                    && name.parent().is_some_and(has_alias)
+            })
+            .filter_map(|(file, name)| resolve(file, name))
+            .collect();
+
+        let mut facts = ProgramFacts {
+            fingerprint: 0,
+            outside: FxHashMap::default(),
+            imported: FxHashSet::default(),
+            importing_scripts: FxHashMap::default(),
+            reach: FxHashMap::default(),
+        };
+        let mut implicit: FxHashSet<Path> = FxHashSet::default();
+        for &idx in &stat_cache.implicit_targets {
+            if let Some(&sf) = source_files.get(idx as usize) {
+                implicit.insert(sf.path().clone());
+            }
+        }
+
+        for (i, &file) in source_files.iter().enumerate() {
+            if file.is_stat_stub() {
+                if let Some(&digest) = old.outside.get(file.path())
+                    && digest != 0
+                {
+                    facts.outside.insert(file, digest);
+                }
+                for &target in &stat_cache.files[i].module_import_targets {
+                    if let Some(&target_sf) = source_files.get(target as usize) {
+                        facts.imported.insert(target_sf);
+                    }
+                }
+                continue;
+            }
+            let mut outside = 0u64;
+            if names_packages && let Some(name) = unexpected_package_name(program, file.file_name())
+            {
+                outside = xxh3_64(name.as_bytes());
+            }
+            let augmented: Vec<_> = file
+                .module_augmentations()
+                .iter()
+                .filter(|name| ast::is_string_literal(**name))
+                .map(|&name| {
+                    if ambient_module_names.contains(name.text()) {
+                        return None;
+                    }
+                    Some((resolve(file, name)?, name.parent()?))
+                })
+                .collect();
+            let is_global = |node: &P<Node>| node.kind() == Kind::NamespaceExportDeclaration;
+            if file.is_declaration_file() && file.statements().nodes().iter().any(is_global) {
+                facts.reach.insert(file.path().clone(), Vec::new());
+            } else if !augmented.is_empty() {
+                if !changed_paths.contains(file.path())
+                    && let Some(old_reached) = old.reach.get(file.path())
+                    && !old_reached.iter().any(|p| changed_paths.contains(p))
+                {
+                    facts.reach.insert(file.path().clone(), old_reached.clone());
+                } else {
+                    let modules = augmented.into_iter().collect::<Option<_>>();
+                    let modules = modules.and_then(|modules| {
+                        augmented_files(program, modules, &augmentations_with_alias)
+                    });
+                    facts.reach.insert(file.path().clone(), modules.unwrap_or_default());
+                }
+            }
+            if let Some(modules) = program.get_resolved_modules().get(file.path()) {
+                let (jsx_runtime, _) = program.get_jsx_runtime_import_specifier(file.path());
+                let helpers = program
+                    .get_import_helpers_import_specifier(file.path())
+                    .map_or("", |specifier| specifier.text());
+                for (specifier, module) in modules {
+                    let (name, mode) = (specifier.name(), specifier.mode);
+                    let target = module_file(program, module.resolved_file_name);
+                    if target.is_none() || file.is_js() {
+                        let is_outside = target.is_none();
+                        let target = relative_name(program, root, module.resolved_file_name);
+                        let text = format!("{name}\0{mode:?}\0{is_outside}\0{target}");
+                        outside = outside.wrapping_add(xxh3_64(text.as_bytes()));
+                    }
+                    if let Some(target) = target {
+                        if name == jsx_runtime || name == helpers {
+                            implicit.insert(target.path().clone());
+                        }
+                        if file.is_js() {
+                            facts
+                                .importing_scripts
+                                .entry(target.path().clone())
+                                .or_default()
+                                .push(file.path().clone());
+                        }
+                        facts.imported.insert(target);
+                    }
+                }
+            }
+            if outside != 0 {
+                facts.outside.insert(file, outside);
+            }
+        }
+
+        let implicit_list: Vec<Path> = implicit.iter().cloned().collect();
+        facts.reach.extend(implicit.into_iter().map(|path| (path, Vec::new())));
+        facts.fingerprint = compute_fingerprint(
+            request,
+            root,
+            program.use_case_sensitive_file_names(),
+            &implicit_list,
+            program.command_line().get(),
+            program.host().fs(),
+        );
+        facts
+    }
+
     /// The files that refer to `path`.
     fn referring_files(&self, references: &ReferenceMap, path: &Path) -> Vec<Path> {
         let mut files = references.get_referenced_by(path);
@@ -795,6 +1665,31 @@ impl ProgramFacts {
             || !ast::is_external_or_common_js_module(file)
             || !file.module_augmentations().is_empty()
     }
+}
+
+fn compute_fingerprint(
+    request: &str,
+    root: &str,
+    case_sensitive: bool,
+    implicit: &[Path],
+    config: &ParsedCommandLine,
+    fs: &dyn FS,
+) -> u128 {
+    let mut texts: Vec<String> =
+        implicit.iter().map(|path| relative_name_with_case(case_sensitive, root, path)).collect();
+    let names = std::iter::once(config.config_name().to_owned());
+    texts.extend(names.chain(config.extended_source_files()).map(|name| {
+        let text = fs.read_file(&name).unwrap_or_default();
+        format!("{}\0{text}", relative_name_with_case(case_sensitive, root, &name))
+    }));
+    texts.sort_unstable();
+    let mut hash = Xxh3::new();
+    hash.update(request.as_bytes());
+    for text in &texts {
+        hash.update(&(text.len() as u64).to_le_bytes());
+        hash.update(text.as_bytes());
+    }
+    hash.digest128()
 }
 
 /// The files whose declarations the augmentations add to: the modules that they name, and where those have the names from
@@ -821,6 +1716,10 @@ fn augmented_files(
     }
     let mut seen: FxHashSet<(P<SourceFile>, Option<Name>)> = FxHashSet::default();
     while let Some((module, name)) = next.pop() {
+        if let Some(stub) = module.stat_stub() {
+            program.note_stat_stub_hit_index(stub.file_index);
+            return None;
+        }
         if with_alias.contains(&module) {
             return None;
         }
@@ -860,48 +1759,43 @@ struct OldState {
 }
 
 impl OldState {
-    fn new(stored: Stored, program: &'static Program) -> Option<OldState> {
-        struct Reader(std::cell::RefCell<Option<BuildInfo>>);
-        impl BuildInfoReader for Reader {
-            fn read_build_info(&self, _: &ParsedCommandLine) -> Option<BuildInfo> {
-                self.0.take()
-            }
-        }
-        let Stored { build_info, cache } = stored;
-        if !has_valid_ids(&build_info) {
+    fn from_stored(stored: &Stored, program: &'static Program) -> Option<OldState> {
+        let Stored { build_info, cache, .. } = stored;
+        let build_info = build_info.as_ref()?;
+        if !has_valid_ids(build_info) {
             return None;
         }
-        let old = tsrs_incremental::read_build_info_program(
+        let old = tsrs_incremental::program_from_build_info(
+            build_info,
             program.command_line(),
-            &Reader(std::cell::RefCell::new(Some(build_info))),
             &**program.host(),
         )?;
         let path = |file: u32| old.snapshot.file_order.get(file as usize).cloned();
         Some(OldState {
             program: old,
-            root: cache.root,
+            root: cache.root.clone(),
             outside: cache
                 .outside
-                .into_iter()
-                .map(|(file, digest)| Some((path(file)?, digest)))
+                .iter()
+                .map(|&(file, digest)| Some((path(file)?, digest)))
                 .collect::<Option<_>>()?,
             reach: cache
                 .reach
-                .into_iter()
+                .iter()
                 .map(|(file, targets)| {
-                    Some((path(file)?, targets.into_iter().map(path).collect::<Option<_>>()?))
+                    Some((path(*file)?, targets.iter().map(|&t| path(t)).collect::<Option<_>>()?))
                 })
                 .collect::<Option<_>>()?,
-            ambient: cache.ambient.into_iter().map(path).collect::<Option<_>>()?,
+            ambient: cache.ambient.iter().map(|&f| path(f)).collect::<Option<_>>()?,
             parts: cache
                 .parts
-                .into_iter()
-                .map(|(file, parts)| Some((path(file)?, parts)))
+                .iter()
+                .map(|(file, parts)| Some((path(*file)?, parts.clone())))
                 .collect::<Option<_>>()?,
             entries: cache
                 .entries
-                .into_iter()
-                .map(|(file, entry)| Some((path(file)?, entry)))
+                .iter()
+                .map(|(file, entry)| Some((path(*file)?, entry.clone())))
                 .collect::<Option<_>>()?,
         })
     }
@@ -1043,7 +1937,8 @@ fn update_signatures(
         .iter()
         .copied()
         .filter(|&file| {
-            facts.is_visible(file)
+            !file.is_stat_stub()
+                && facts.is_visible(file)
                 && !shapes.contains_key(&file)
                 && needed.as_ref().is_some_and(|needed| needed.contains(file.path()))
         })

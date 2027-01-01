@@ -2047,14 +2047,14 @@ fn go_associations_with_adjacency(
     for (i, file) in files.iter().enumerate() {
         let base_weight = get_checker_association_base_weight(
             file.node_count.get() as i64,
-            file.text().len() as i64,
+            file.text_len_for_weight() as i64,
         );
         total_base_weight += base_weight;
         if file.is_declaration_file.get() {
             declaration_base_weight += base_weight;
         }
         base_weights[i] = base_weight;
-        import_counts[i] = file.imports().len() as i64;
+        import_counts[i] = file.imports_len_for_weight() as i64;
         is_declaration_file[i] = file.is_declaration_file.get();
     }
     let policy =
@@ -2856,6 +2856,13 @@ fn get_import_adjacency(program: &Program, concurrent: bool) -> Vec<Vec<usize>> 
 
 // The in-program files each program file imports (resolved, other than itself), by file index.
 fn get_import_targets(program: &Program, concurrent: bool) -> Vec<Vec<usize>> {
+    if let Some(graph) = &program.stat_stub_graph {
+        return graph
+            .module_imports
+            .iter()
+            .map(|targets| targets.iter().map(|&idx| idx as usize).collect())
+            .collect();
+    }
     let files = &program.files;
     let mut file_indices: FxHashMap<P<SourceFile>, usize> = FxHashMap::default();
     file_indices.extend(files.iter().enumerate().map(|(i, &file)| (file, i)));

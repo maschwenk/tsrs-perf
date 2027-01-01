@@ -10,7 +10,9 @@ use tsrs_core::tspath::{self, ComparePathsOptions, Path};
 use tsrs_core::{CompilerOptions, P, Tristate};
 use tsrs_diagnostics as diagnostics;
 
-use crate::affectedfileshandler::collect_all_affected_files;
+use crate::affectedfileshandler::{
+    PartialAffectedOutcome, collect_all_affected_files, collect_all_affected_files_partial,
+};
 use crate::emit::{
     EmitOnly, EmitOptions, EmitResult, ProgramLike, WriteFileData, handle_no_emit_options,
 };
@@ -392,6 +394,47 @@ impl Program {
         self.program.unwrap()
     }
 
+    /// Runs affected-file propagation and semantic type checking on a stat-first partial program
+    /// before anything is emitted or reported, returning any unloaded stat-stub indices that must
+    /// be hydrated or [`PartialAffectedOutcome::Fallback`] if a full program load is required.
+    pub fn prepare_partial_affected(&self, ctx: &Context) -> PartialAffectedOutcome {
+        self.panic_if_no_program("PreparePartialAffected");
+        if self.snapshot.options().no_check.is_true() {
+            return PartialAffectedOutcome::Ready;
+        }
+        if self.snapshot.can_use_incremental_state() {
+            match collect_all_affected_files_partial(ctx, self) {
+                PartialAffectedOutcome::Ready => {}
+                other => return other,
+            }
+            if ctx.err().is_some() {
+                return PartialAffectedOutcome::Ready;
+            }
+        }
+        let mut missing_stubs = Vec::new();
+        for &file in self.p().get_source_files() {
+            if self.snapshot.semantic_diagnostics_per_file.load(file.path()).is_none()
+                && let Some(stub) = file.stat_stub()
+            {
+                missing_stubs.push(stub.file_index as usize);
+            }
+        }
+        if !missing_stubs.is_empty() {
+            missing_stubs.sort_unstable();
+            missing_stubs.dedup();
+            return PartialAffectedOutcome::NeedMoreFiles(missing_stubs);
+        }
+        self.collect_semantic_diagnostics_of_affected_files(ctx, None);
+        if self.p().hit_unloaded_stub() {
+            let hit = self.p().take_hit_stub_indices();
+            if !hit.is_empty() {
+                return PartialAffectedOutcome::NeedMoreFiles(hit);
+            }
+            return PartialAffectedOutcome::Fallback;
+        }
+        PartialAffectedOutcome::Ready
+    }
+
     // program.go:160
     fn get_semantic_diagnostics_impl(
         &self,
@@ -701,6 +744,16 @@ impl Program {
         let program = self.p();
         let mut package_jsons: Vec<String> = Vec::new();
         let mut missing_package_jsons: Vec<String> = Vec::new();
+        if program.is_partial() {
+            if let Some(old_pkgs) = self.snapshot.package_jsons_from_old_state.borrow().as_ref() {
+                package_jsons.extend(old_pkgs.iter().cloned());
+            }
+            if let Some(old_missing) =
+                self.snapshot.missing_package_jsons_from_old_state.borrow().as_ref()
+            {
+                missing_package_jsons.extend(old_missing.iter().cloned());
+            }
+        }
         let config = tspath::get_directory_path(program.command_line().config_name());
         if !config.is_empty() {
             let mut entries = Vec::new();

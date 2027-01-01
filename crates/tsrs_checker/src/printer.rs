@@ -1083,6 +1083,18 @@ impl Checker {
                     }
                     return None;
                 }
+                if let Some(stub) = file.stat_stub() {
+                    let target = if stub.has_alias_exports || stub.has_exports {
+                        Some(self.get_symbol_target_for_alias_lookup(symbol))
+                    } else {
+                        None
+                    };
+                    if stub.has_alias_exports {
+                        let decl_files = declaring_source_files(target.unwrap_or(symbol));
+                        let _ = self.program.can_skip_stat_stub_alias_exporter(file, &decl_files);
+                    }
+                    return None;
+                }
                 let sym = self.get_symbol_of_declaration(file.as_node()).unwrap();
                 let ref_ = self.get_alias_for_symbol_in_container(sym, symbol);
                 ref_?;
@@ -1354,6 +1366,16 @@ impl Checker {
             // asked then, as before. Unlike the loop in get_alternative_containing_modules, asking it would resolve
             // nothing here: `symbol`'s target was resolved above.
             if self.is_unreadable_check_leaf(files[i as usize]) {
+                still_pending.push(i);
+                continue;
+            }
+            if let Some(stub) = files[i as usize].stat_stub() {
+                if stub.has_alias_exports {
+                    let decl_files = declaring_source_files(target);
+                    let _ = self
+                        .program
+                        .can_skip_stat_stub_alias_exporter(files[i as usize], &decl_files);
+                }
                 still_pending.push(i);
                 continue;
             }
@@ -2508,4 +2530,16 @@ impl ExportsByTarget {
             .filter(|&(i, &(t, _))| i == 0 || self.entries[i - 1].0 != t)
             .map(|(_, &(t, _))| t)
     }
+}
+
+fn declaring_source_files(symbol: P<Symbol>) -> Vec<P<SourceFile>> {
+    let mut files = Vec::new();
+    for &decl in symbol.declarations() {
+        if let Some(file) = ast::get_source_file_of_node(decl)
+            && !files.contains(&file)
+        {
+            files.push(file);
+        }
+    }
+    files
 }

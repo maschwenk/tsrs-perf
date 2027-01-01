@@ -237,11 +237,31 @@ impl ToProgramSnapshot {
         // references. The module resolution is the old program's, and the reparsed file has the same imports, module
         // augmentation and ambient module names: every module symbol has the same declaring files. Looking up the
         // imports of every file again took 11 ms of a 50 ms one-file watch cycle on a 9.4k-file project.
+        // Pre-hash the small loaded subset of a partial program so unchanged shell/dependency files
+        // keep their cached references without invoking `checker_references_of` across unloaded stubs.
+        let partial_unchanged_versions: rustc_hash::FxHashMap<Path, String> =
+            if self.program.is_partial()
+                && let Some(old) = old
+            {
+                files
+                    .iter()
+                    .filter(|sf| !sf.is_stat_stub())
+                    .filter_map(|&sf| {
+                        let old_info = old.file_infos.load(sf.path())?;
+                        let version = self.snapshot.compute_hash(sf.text());
+                        (old_info.version == version).then(|| (sf.path().clone(), version))
+                    })
+                    .collect()
+            } else {
+                rustc_hash::FxHashMap::default()
+            };
         let keeps_references = |file: P<SourceFile>| {
-            old_compiler_program.is_some_and(|old_program| {
-                self.program.is_reuse_of(old_program)
-                    && old_program.get_source_file_by_path(file.path()) == Some(file)
-            })
+            file.is_stat_stub()
+                || partial_unchanged_versions.contains_key(file.path())
+                || old_compiler_program.is_some_and(|old_program| {
+                    self.program.is_reuse_of(old_program)
+                        && old_program.get_source_file_by_path(file.path()) == Some(file)
+                })
         };
         let new_options = self.snapshot.options();
         let canonical_diagnostics = self.program.uses_canonical_diagnostics();
@@ -249,9 +269,10 @@ impl ToProgramSnapshot {
         let empty_ambient_module_files: AmbientModuleFiles =
             Arc::new((Vec::new(), rustc_hash::FxHashSet::default(), Arc::new(Set::default())));
         let needs_checker_references = |file: P<SourceFile>| {
-            include_ambient_references
-                || !file.imports().is_empty()
-                || !file.module_augmentations().is_empty()
+            !file.is_stat_stub()
+                && (include_ambient_references
+                    || !file.imports().is_empty()
+                    || !file.module_augmentations().is_empty())
         };
         // programtosnapshot.go:91: Go queues the per-file work on a work group and lets each function store into the
         // snapshot's sync maps. Here the per-file work runs on the program's worker pool and only reads shared state;
@@ -261,18 +282,35 @@ impl ToProgramSnapshot {
          -> (FileInfo, Option<std::sync::Arc<RefSet>>, FileChange) {
             // programtosnapshot.go:94
             let old_file_info = old.and_then(|old| old.file_infos.load(file.path()));
-            let version = match reused_version(old_compiler_program, old_file_info.as_ref(), file) {
-                Some(version) => version,
-                None if !file.content_mapper().is_empty() => self.snapshot.compute_hash(&format!(
-                    "{}\x00{}",
-                    file.original_text(),
-                    file.content_mapper_transform_identity()
-                )),
-                None => self.snapshot.compute_hash(file.text()),
+            let is_stub = file.is_stat_stub();
+            let version = if is_stub {
+                old_file_info
+                    .as_ref()
+                    .expect("stat-skipped stub file must exist in old build info")
+                    .version
+                    .clone()
+            } else if let Some(cached) = partial_unchanged_versions.get(file.path()) {
+                cached.clone()
+            } else {
+                match reused_version(old_compiler_program, old_file_info.as_ref(), file) {
+                    Some(version) => version,
+                    None if !file.content_mapper().is_empty() => {
+                        self.snapshot.compute_hash(&format!(
+                            "{}\x00{}",
+                            file.original_text(),
+                            file.content_mapper_transform_identity()
+                        ))
+                    }
+                    None => self.snapshot.compute_hash(file.text()),
+                }
             };
             let implied_node_format =
                 self.program.get_source_file_meta_data(file.path()).implied_node_format;
-            let affects_global_scope = file_affects_global_scope(file);
+            let affects_global_scope = if is_stub {
+                old_file_info.as_ref().is_some_and(|info| info.affects_global_scope)
+            } else {
+                file_affects_global_scope(file)
+            };
             // tsrs-only: the same version has the same text, so the old state's answer still holds.
             let declares_interface = canonical_diagnostics.then(|| {
                 old_file_info

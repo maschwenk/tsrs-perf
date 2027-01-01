@@ -305,11 +305,19 @@ pub struct ConfigHost {
     existing_options: Option<CompilerOptions>,
     shared: Arc<Shared>,
     incremental: Option<incremental::Settings>,
+    scan_clock: tsrs_incremental::SnapshotClock,
 }
 
 impl ConfigHost {
     pub fn new(fs: Arc<dyn FS>, cwd: String) -> Self {
-        Self { fs, cwd, existing_options: None, shared: Arc::default(), incremental: None }
+        Self {
+            fs,
+            cwd,
+            existing_options: None,
+            shared: Arc::default(),
+            incremental: None,
+            scan_clock: tsrs_incremental::SnapshotClock::now(),
+        }
     }
 }
 
@@ -419,6 +427,7 @@ fn run_with_mode(
     writer: &mut dyn Write,
     one_shot: bool,
 ) -> Result<(), String> {
+    let scan_clock = tsrs_incremental::SnapshotClock::now();
     let overrides = Arc::new(SourceOverrides::new(
         &payload.source_overrides,
         osvfs::fs().use_case_sensitive_file_names(),
@@ -503,17 +512,24 @@ fn run_with_mode(
             .run_external_code
             .then(|| CompilerOptions { run_external_code: Tristate::True, ..Default::default() }),
         incremental,
+        scan_clock,
         ..ConfigHost::new(Arc::clone(&fs), cwd.into())
     };
     let region = tsrs_core::arena::Region::new_scratch(1 << 20);
     run_in_region(payload, options, cwd, writer, &fs, &host, &region, one_shot)
 }
 
-struct ProgramOwner {
+pub(crate) struct ProgramOwner {
     program: &'static Program,
     free_on_drop: bool,
     // Dropped after the program is freed.
     _content_mappers: Option<ContentMappers>,
+}
+
+impl ProgramOwner {
+    pub(crate) fn program(&self) -> &'static Program {
+        self.program
+    }
 }
 
 impl Drop for ProgramOwner {
@@ -959,11 +975,193 @@ fn lint_program(
         }
         return Ok(());
     }
-    let session = incremental.and_then(|settings| {
-        incremental::Session::open(settings, &mut config, payload, options, &host.cwd, files.len())
+    let mut session = incremental.and_then(|settings| {
+        incremental::Session::open(
+            settings,
+            &mut config,
+            payload,
+            options,
+            &host.cwd,
+            files.len(),
+            host.scan_clock,
+        )
     });
+    if let Some(mut sess) = session.take() {
+        let (_, single_threaded) = concurrency.resolve(config.compiler_options().unwrap().checkers);
+        let is_single_threaded = single_threaded
+            .default_if_unknown(config.compiler_options().unwrap().single_threaded)
+            .is_true();
+        match sess.try_stat_fast_path(
+            &config,
+            files,
+            &**fs,
+            &bundled::default_lib_path(),
+            is_single_threaded,
+            file_configs,
+            writer,
+            unmatched,
+        )? {
+            incremental::StatFastPath::Done => return Ok(()),
+            incremental::StatFastPath::Partial { stat_cache, actually_changed, extra_seeds } => {
+                let unmatched_before = unmatched.len();
+                let mut partial_timings = BTreeMap::new();
+                let config_dir = tspath::get_directory_path(config_path);
+                let partial_regions = free_program.then(RequestRegions::default);
+                let (checkers, _) =
+                    concurrency.resolve(config.compiler_options().unwrap().checkers);
+                if let Some(checkers) = checkers {
+                    config.parsed_config.compiler_options = Some(P::new(CompilerOptions {
+                        checkers: Some(checkers),
+                        ..(*config.compiler_options().unwrap()).clone()
+                    }));
+                }
+                let config_p = P::new(config);
+                config_p.file_names_by_path();
+                let outcome = sess.lint_partial(
+                    files,
+                    file_configs,
+                    writer,
+                    unmatched,
+                    &stat_cache,
+                    &actually_changed,
+                    &extra_seeds,
+                    |specs, redirects, shell_set, demand_set, preparsed, graph, max_load_files| {
+                        create_partial_program(
+                            config_p,
+                            Arc::clone(fs),
+                            &config_dir,
+                            &host.cwd,
+                            concurrency,
+                            partial_regions.as_ref().map(|r| Arc::clone(&r.loaders)),
+                            shared,
+                            specs,
+                            redirects,
+                            shell_set,
+                            demand_set,
+                            preparsed,
+                            graph,
+                            max_load_files,
+                        )
+                    },
+                    |program_ref, target_files, out| {
+                        run_program(
+                            program_ref,
+                            target_files,
+                            payload,
+                            options,
+                            out,
+                            file_configs,
+                            &mut partial_timings,
+                        )
+                    },
+                )?;
+                match outcome {
+                    incremental::PartialLintOutcome::Done => {
+                        merge_timings(timings, partial_timings);
+                        return Ok(());
+                    }
+                    incremental::PartialLintOutcome::Rerun => {
+                        drop(partial_regions);
+                        unmatched.truncate(unmatched_before);
+                        return lint_program(
+                            config_path,
+                            None,
+                            files,
+                            payload,
+                            options,
+                            None,
+                            concurrency,
+                            free_program,
+                            writer,
+                            fs,
+                            host,
+                            shared,
+                            file_configs,
+                            timings,
+                            unmatched,
+                        );
+                    }
+                    incremental::PartialLintOutcome::Fallback(returned_sess) => {
+                        drop(partial_regions);
+                        unmatched.truncate(unmatched_before);
+                        return lint_program_with_config(
+                            config_path,
+                            config_p,
+                            files,
+                            payload,
+                            options,
+                            Some(returned_sess),
+                            incremental,
+                            concurrency,
+                            free_program,
+                            writer,
+                            fs,
+                            host,
+                            shared,
+                            file_configs,
+                            timings,
+                            unmatched,
+                            regions,
+                        );
+                    }
+                }
+            }
+            incremental::StatFastPath::Fallback => {
+                session = Some(sess);
+            }
+        }
+    }
+    let (checkers, _) = concurrency.resolve(config.compiler_options().unwrap().checkers);
+    if let Some(checkers) = checkers {
+        config.parsed_config.compiler_options = Some(P::new(CompilerOptions {
+            checkers: Some(checkers),
+            ..(*config.compiler_options().unwrap()).clone()
+        }));
+    }
+    let config_p = P::new(config);
+    config_p.file_names_by_path();
+    lint_program_with_config(
+        config_path,
+        config_p,
+        files,
+        payload,
+        options,
+        session,
+        incremental,
+        concurrency,
+        free_program,
+        writer,
+        fs,
+        host,
+        shared,
+        file_configs,
+        timings,
+        unmatched,
+        regions,
+    )
+}
+
+fn lint_program_with_config(
+    config_path: &str,
+    config: P<ParsedCommandLine>,
+    files: &[(String, bool)],
+    payload: &Payload,
+    options: Options,
+    session: Option<incremental::Session>,
+    incremental: Option<&incremental::Settings>,
+    concurrency: ProgramConcurrency,
+    free_program: bool,
+    writer: &mut dyn Write,
+    fs: &Arc<dyn FS>,
+    host: &ConfigHost,
+    shared: &Arc<Shared>,
+    file_configs: &BTreeMap<String, &[ConfiguredRule]>,
+    timings: &mut BTreeMap<String, (u64, u64)>,
+    unmatched: &mut Vec<String>,
+    regions: Option<RequestRegions>,
+) -> Result<(), String> {
     let root_file_count = config.file_names().len();
-    let program = create_program(
+    let program = create_program_from_p(
         config,
         Arc::clone(fs),
         &tspath::get_directory_path(config_path),
@@ -1125,8 +1323,7 @@ fn create_program(
     shared: &Arc<Shared>,
     keep_non_root_ts_local: bool,
 ) -> ProgramOwner {
-    let (checkers, single_threaded) =
-        concurrency.resolve(config.compiler_options().unwrap().checkers);
+    let (checkers, _) = concurrency.resolve(config.compiler_options().unwrap().checkers);
     if let Some(checkers) = checkers {
         config.parsed_config.compiler_options = Some(P::new(CompilerOptions {
             checkers: Some(checkers),
@@ -1134,6 +1331,35 @@ fn create_program(
         }));
     }
     let config = P::new(config);
+    // Built here, not lazily inside a shared file's region.
+    config.file_names_by_path();
+    create_program_from_p(
+        config,
+        fs,
+        cwd,
+        request_cwd,
+        references,
+        concurrency,
+        leaf_files,
+        loader_regions,
+        shared,
+        keep_non_root_ts_local,
+    )
+}
+
+fn create_program_from_p(
+    config: P<ParsedCommandLine>,
+    fs: Arc<dyn FS>,
+    cwd: &str,
+    request_cwd: &str,
+    references: bool,
+    concurrency: ProgramConcurrency,
+    leaf_files: tsrs_compiler::LeafMode,
+    loader_regions: Option<Arc<tsrs_compiler::ProgramRegions>>,
+    shared: &Arc<Shared>,
+    keep_non_root_ts_local: bool,
+) -> ProgramOwner {
+    let (_, single_threaded) = concurrency.resolve(config.compiler_options().unwrap().checkers);
     let package_json_cache = shared.package_json_cache(request_cwd, &*fs);
     // As in the CLI, `TSRS_LIB_PATH` overrides where the default libraries are read from.
     let host = tsrs_compiler::new_compiler_host(
@@ -1144,8 +1370,6 @@ fn create_program(
         None,
         None,
     );
-    // Built here, not lazily inside a shared file's region.
-    config.file_names_by_path();
     let mut host = Host {
         host,
         shared: Arc::clone(shared),
@@ -1214,6 +1438,87 @@ fn create_program(
     let program = tsrs_compiler::new_program(&Context::default(), options)
         .expect("a program without cancellation is always created");
     ProgramOwner { program, free_on_drop, _content_mappers: content_mappers }
+}
+
+fn create_partial_program(
+    config: P<ParsedCommandLine>,
+    fs: Arc<dyn FS>,
+    cwd: &str,
+    request_cwd: &str,
+    concurrency: ProgramConcurrency,
+    loader_regions: Option<Arc<tsrs_compiler::ProgramRegions>>,
+    shared: &Arc<Shared>,
+    specs: &[tsrs_compiler::PartialFileSpec],
+    redirects: &[tsrs_compiler::partial::PartialRedirectSpec],
+    shell_set: &FxHashSet<usize>,
+    demand_set: &mut FxHashSet<usize>,
+    preparsed: &mut FxHashMap<usize, tsrs_compiler::PreparsedFile>,
+    graph: tsrs_compiler::StatStubGraph,
+    max_load_files: usize,
+) -> Option<ProgramOwner> {
+    let (_, single_threaded) = concurrency.resolve(config.compiler_options().unwrap().checkers);
+    let package_json_cache = shared.package_json_cache(request_cwd, &*fs);
+    let host = tsrs_compiler::new_compiler_host(
+        cwd,
+        fs,
+        &bundled::default_lib_path(),
+        Some(Arc::clone(shared) as Arc<dyn ExtendedConfigCache + Send>),
+        None,
+        None,
+    );
+    let host = Arc::new(Host {
+        host,
+        shared: Arc::clone(shared),
+        config,
+        content_mapper_project: None,
+        keep_non_root_ts_local: false,
+    });
+    let free_on_drop = loader_regions.is_some();
+    let mut options = ProgramOptions::new(config, host);
+    options.single_threaded = single_threaded;
+    options.min_parallel_round_files = concurrency.min_parallel_round_files;
+    options.use_source_of_project_reference = true;
+    options.regions = loader_regions;
+    options.borrow_import_names = !free_on_drop;
+    options.suggestions = false;
+    options.leaf_files = tsrs_compiler::LeafMode::Off;
+    options.checker_regions = free_on_drop;
+    options.parallel_pool_drop = true;
+    let shared_resolutions = share_module_resolution().then(|| {
+        let sources_for_references = !config
+            .compiler_options()
+            .unwrap()
+            .disable_source_of_project_reference_redirect
+            .is_true();
+        format!("{sources_for_references} []")
+    });
+    let shared = Arc::clone(shared);
+    options.create_module_resolver = Some(Arc::new(move |mut resolver_options| {
+        resolver_options.package_json_cache = Some(package_json_cache);
+        if let Some(references) = &shared_resolutions {
+            resolver_options.shared_module_resolution_cache =
+                Some(shared.module_resolution_cache(&resolver_options, references));
+        }
+        Box::new(tsrs_module::new_resolver(resolver_options))
+    }));
+    match tsrs_compiler::new_partial_program(
+        &Context::default(),
+        options,
+        specs,
+        redirects,
+        shell_set,
+        demand_set,
+        preparsed,
+        graph,
+        max_load_files,
+    )
+    .expect("a program without cancellation is always created")
+    {
+        tsrs_compiler::PartialProgramOutcome::Built(program) => {
+            Some(ProgramOwner { program, free_on_drop, _content_mappers: None })
+        }
+        tsrs_compiler::PartialProgramOutcome::FallbackRequired => None,
+    }
 }
 
 /// The threads a request may run at once: `RAYON_NUM_THREADS`, or the available cores.

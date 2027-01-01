@@ -330,6 +330,10 @@ pub struct Program {
     // the file list and the resolution data with its copy of the package.json cache table, about 40 KB per edit on a
     // 4k-file project. Last: the fields above point into it.
     own_region: Option<tsrs_core::arena::Region>,
+    // tsrs-only: present on a stat-first partial program (`partial.rs`).
+    pub(crate) stat_stub_graph: Option<Arc<crate::partial::StatStubGraph>>,
+    pub(crate) hit_unloaded_stub: std::sync::atomic::AtomicBool,
+    pub(crate) hit_stub_indices: Mutex<Vec<usize>>,
 }
 
 impl std::ops::Deref for Program {
@@ -344,6 +348,66 @@ impl Program {
         self.canonical_diagnostics
             && !tsrs_core::compat::go_compatible_history()
             && self.compiler_checker_pool().is_some()
+    }
+
+    pub fn is_partial(&self) -> bool {
+        self.stat_stub_graph.is_some()
+    }
+
+    pub fn hit_unloaded_stub(&self) -> bool {
+        self.hit_unloaded_stub.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn note_stat_stub_hit_index(&self, file_index: u32) {
+        self.hit_unloaded_stub.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.hit_stub_indices.lock().unwrap().push(file_index as usize);
+    }
+
+    pub fn take_hit_stub_indices(&self) -> Vec<usize> {
+        let mut indices = std::mem::take(&mut *self.hit_stub_indices.lock().unwrap());
+        indices.sort_unstable();
+        indices.dedup();
+        indices
+    }
+
+    pub fn has_processing_diagnostics(&self) -> bool {
+        !self.processing_diagnostics.lock().unwrap().is_empty()
+    }
+
+    pub fn has_redirect_files(&self) -> bool {
+        !self.redirect_files_by_path.is_empty() || !self.redirect_targets_map.is_empty()
+    }
+
+    /// Returns all package-deduplicated redirect entries `(file_name, target_path, index,
+    /// is_found_searching_node_modules)` sorted deterministically by `index`.
+    pub fn get_redirect_files(&self) -> Vec<(String, Path, usize, bool)> {
+        let mut out: Vec<(String, Path, usize, bool)> =
+            Vec::with_capacity(self.redirect_files_by_path.len());
+        #[expect(clippy::iter_over_hash_type, reason = "sorted by redirect index below")]
+        for rf in self.redirect_files_by_path.values() {
+            let in_nm = self.source_files_found_searching_node_modules.contains(&rf.path);
+            out.push((rf.file_name.clone(), rf.target.clone(), rf.index, in_nm));
+        }
+        out.sort_unstable_by_key(|&(_, _, index, _)| index);
+        out
+    }
+
+    pub fn get_missing_files(&self) -> &[String] {
+        &self.missing_files
+    }
+
+    pub fn get_type_resolutions_in_file(
+        &self,
+    ) -> &FxHashMap<Path, ModeAwareCache<P<ResolvedTypeReferenceDirective>>> {
+        &self.type_resolutions_in_file
+    }
+
+    pub fn is_found_searching_node_modules(&self, path: &Path) -> bool {
+        self.source_files_found_searching_node_modules.contains(path)
+    }
+
+    pub fn get_file_include_reasons(&self, path: &Path) -> Option<&[P<FileIncludeReason>]> {
+        self.file_include_data.file_include_reasons.get(path).map(Vec::as_slice)
     }
 
     pub(crate) fn file_exists(&self, path: &str) -> bool {
@@ -619,8 +683,19 @@ pub fn new_program(ctx: &Context, opts: ProgramOptions) -> Result<&'static Progr
             .single_threaded
             .default_if_unknown(opts.config.compiler_options().unwrap().single_threaded)
             .is_true();
-    let (mut processed, resolution_data, module_resolution_error) =
+    let (processed, resolution_data, module_resolution_error) =
         process_all_program_files(ctx, &opts, single_threaded)?;
+    finish_new_program(ctx, opts, processed, resolution_data, module_resolution_error, None)
+}
+
+pub fn finish_new_program(
+    ctx: &Context,
+    opts: ProgramOptions,
+    mut processed: ProcessedFiles,
+    resolution_data: P<module::ResolutionData>,
+    module_resolution_error: Option<String>,
+    partial_graph: Option<(Arc<crate::partial::StatStubGraph>, Arc<[Vec<usize>]>)>,
+) -> Result<&'static Program, ContextError> {
     let project_reference_file_mapper: &'static ProjectReferenceFileMapper =
         processed.project_reference_file_mapper.take().unwrap();
     let processing_diagnostics =
@@ -628,6 +703,14 @@ pub fn new_program(ctx: &Context, opts: ProgramOptions) -> Result<&'static Progr
     let files = std::mem::take(&mut processed.files);
     let files_by_path = std::mem::take(&mut processed.files_by_path);
     let host = Arc::clone(&opts.host);
+    let (stat_stub_graph, precomputed_adjacency) = match partial_graph {
+        Some((graph, adj)) => (Some(graph), Some(adj)),
+        None => (None, None),
+    };
+    let tsgo_import_adjacency = OnceLock::new();
+    if let Some(adj) = precomputed_adjacency {
+        let _ = tsgo_import_adjacency.set(adj);
+    }
     let mut p = Program {
         opts: opts.program_config(),
         // Go's NewProgram compares paths with the host's case sensitivity (`caseSensitivity`), which has no current
@@ -666,7 +749,7 @@ pub fn new_program(ctx: &Context, opts: ProgramOptions) -> Result<&'static Progr
         js_emit_const_enum_names: OnceLock::new(),
         leaf_referred: OnceLock::new(),
         tsgo_check_slots: OnceLock::new(),
-        tsgo_import_adjacency: OnceLock::new(),
+        tsgo_import_adjacency,
         checker_recycling: opts.checker_recycling,
         canonical_diagnostics: opts.canonical_diagnostics,
         checker_regions: opts.checker_regions,
@@ -677,6 +760,9 @@ pub fn new_program(ctx: &Context, opts: ProgramOptions) -> Result<&'static Progr
         replaced_synthetic_imports: FxHashMap::default(),
         reused_from: 0,
         own_region: None,
+        stat_stub_graph,
+        hit_unloaded_stub: std::sync::atomic::AtomicBool::new(false),
+        hit_stub_indices: Mutex::new(Vec::new()),
     };
     // Go initializes the checker pool before verifying options; the pool factory takes the program by
     // `&'static`, so here it runs after verification, once the program is leaked. Neither pool reads anything
@@ -963,6 +1049,9 @@ impl Program {
             replaced_synthetic_imports: self.replaced_synthetic_imports.clone(),
             reused_from: std::ptr::from_ref(self) as usize,
             own_region,
+            stat_stub_graph: None,
+            hit_unloaded_stub: std::sync::atomic::AtomicBool::new(false),
+            hit_stub_indices: Mutex::new(Vec::new()),
         };
         try_reuse(&result.unresolved_imports, &self.unresolved_imports);
         try_reuse(&result.tsgo_import_adjacency, &self.tsgo_import_adjacency);
