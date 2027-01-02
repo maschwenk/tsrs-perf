@@ -407,7 +407,7 @@ impl BuildTask {
     pub(crate) fn build_project(
         &'static self,
         ctx: &Context,
-        orchestrator: &'static Orchestrator,
+        orchestrator: &Orchestrator,
         path: &Path,
     ) {
         // Go defers unblockDownstream: a cancelled build releases its downstream tasks too.
@@ -418,7 +418,7 @@ impl BuildTask {
     fn build_project_worker(
         &'static self,
         ctx: &Context,
-        orchestrator: &'static Orchestrator,
+        orchestrator: &Orchestrator,
         path: &Path,
     ) {
         // Wait on upstream tasks to complete
@@ -597,11 +597,9 @@ impl BuildTask {
             return;
         }
         orchestrator.freer.run(move || {
-            // Without a region (the test harness) the snapshot is kept, as in `compile_and_emit`.
             if let Some((incremental, Some(diagnostics))) = incremental {
-                // SAFETY: the task's kept state, taken above. The signature job, which reads it too, does not run
-                // during a cycle, and the next one starts from the tasks of the new graph.
-                unsafe { tsrs_incremental::Program::drop_replaced(incremental) };
+                // The last reference: the signature job, which has one while it runs, does not run during a cycle.
+                drop(incremental);
                 drop(diagnostics);
             }
             // The last reference: the cycle that built it has reported.
@@ -639,9 +637,7 @@ impl BuildTask {
         regions: Option<Arc<tsrs_compiler::ProgramRegions>>,
     ) {
         // The compiler program goes with it: once its task is built nothing else refers to it.
-        // SAFETY: nothing reads the incremental program or its snapshot again (see above; it was not made for the test
-        // harness, `frees_built_programs`).
-        unsafe { tsrs_incremental::Program::drop_replaced(program) };
+        drop(program);
         // The diagnostics were detached in `build_or_clean_project` before this runs, so the loader regions can be
         // dropped regardless of whether any diagnostics were reported.
         drop(regions);
@@ -858,12 +854,7 @@ impl BuildTask {
     }
 
     // buildtask.go:225
-    fn compile_and_emit(
-        &'static self,
-        ctx: &Context,
-        orchestrator: &'static Orchestrator,
-        path: &Path,
-    ) {
+    fn compile_and_emit(&'static self, ctx: &Context, orchestrator: &Orchestrator, path: &Path) {
         self.errors.lock().unwrap().clear();
         let build_options = &orchestrator.opts.command.build_options;
         if build_options.verbose.is_true() {
@@ -893,8 +884,8 @@ impl BuildTask {
         let builder = Arc::clone(&self.result.lock().unwrap().as_ref().unwrap().builder);
         let trace_builder = Arc::clone(&builder);
         let compiler_host: Arc<dyn tsrs_compiler::CompilerHost> = Arc::new(CompilerHostImpl {
-            host,
-            pnp: host.pnp_project(path),
+            pnp: orchestrator.host().pnp_project(path),
+            host: orchestrator.shared_host(),
             trace: tsc::get_trace_with_writer_from_sys(
                 Arc::new(move |t: &str| trace_builder.lock().unwrap().push_str(t)),
                 false,
@@ -994,7 +985,7 @@ impl BuildTask {
             tsrs_incremental::new_program(
                 Arc::clone(&program),
                 old_program.as_deref(),
-                Box::new(IncrementalHost(host)),
+                Box::new(IncrementalHost(orchestrator.shared_host())),
                 Some(std::time::Instant::now),
                 orchestrator.opts.testing.is_some(),
             )
@@ -1002,18 +993,9 @@ impl BuildTask {
         if let Some(region) = &snapshot_diagnostics {
             let _scope = region.enter();
             incremental_program.copy_diagnostics();
-            let unused =
-                kept.filter(|kept| !old_program.as_ref().is_some_and(|old| Arc::ptr_eq(old, kept)));
-            if let Some(old_program) = old_program {
-                // SAFETY: `incremental_program` was made from it, and nothing else holds it: it is the task's kept
-                // state (taken above) or was read from the build info for this build alone.
-                unsafe { tsrs_incremental::Program::drop_replaced(old_program) };
-            }
-            if let Some(kept) = unused {
-                // SAFETY: the task's kept state, taken above, which nothing else holds, and which this build did not
-                // use.
-                unsafe { tsrs_incremental::Program::drop_replaced(kept) };
-            }
+            // The last references to the program this one was made from and to the task's kept one (often the same).
+            drop(old_program);
+            drop(kept);
         }
         {
             let mut result = self.result.lock().unwrap();

@@ -15,14 +15,14 @@ use super::host::{HostImpl, PnpProject};
 
 pub struct CompilerHostImpl {
     pub(crate) pnp: Option<Arc<PnpProject>>,
-    pub(crate) host: &'static HostImpl,
+    pub(crate) host: Arc<HostImpl>,
     pub(crate) trace: Box<dyn Fn(&'static Message, &[&dyn std::fmt::Display]) + Send + Sync>,
     pub(crate) content_mapper_project: Option<Arc<dyn Project>>,
 }
 
 impl CompilerHost for CompilerHostImpl {
     fn fs(&self) -> &dyn FS {
-        self.pnp.as_ref().map_or_else(|| CompilerHost::fs(self.host), |p| p.compiler.fs())
+        self.pnp.as_ref().map_or_else(|| CompilerHost::fs(&*self.host), |p| p.compiler.fs())
     }
 
     fn pnp_api(&self) -> Option<&tsrs_pnp::pnpapi::PnpApi> {
@@ -34,7 +34,7 @@ impl CompilerHost for CompilerHostImpl {
     }
 
     fn get_current_directory(&self) -> &str {
-        CompilerHost::get_current_directory(self.host)
+        CompilerHost::get_current_directory(&*self.host)
     }
 
     fn trace(&self, msg: &'static Message, args: &[&dyn std::fmt::Display]) {
